@@ -227,6 +227,26 @@
 
   const NOTIF_INBOX_KEY = 'mb_notif_inbox';
   const activeInAppPushes = new Map();
+  // Не допускаем параллельных PushManager.subscribe() на одном устройстве.
+  let webPushSubscriptionPromise = null;
+  let messengerServiceWorkerReady = null;
+
+  function isNativeCapacitorPlatform() {
+    try {
+      return Boolean(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform());
+    } catch { return false; }
+  }
+
+  function pushErrorDescription(error) {
+    const name = String(error?.name || 'Error');
+    const message = String(error?.message || error || 'неизвестная ошибка');
+    if (/push service error|service not available|could not connect to push server/i.test(message)) {
+      return `${name}: Chrome получил ошибку от Push Service ещё до обращения к Supabase. Возможна проблема регистрации на устройстве, ответ сервиса или доступ к Google Push Service; настройки Edge Function/VAPID здесь не участвуют`;
+    }
+    if (name === 'NotAllowedError') return `${name}: браузер не разрешил создать Push-подписку. Нажмите кнопку подключения непосредственно на этой странице`;
+    if (name === 'InvalidStateError') return `${name}: Service Worker ещё не активен или уже выполняется другая операция подписки. Перезагрузите страницу один раз`;
+    return `${name}: ${message}`;
+  }
 
   function loadNotifInbox() {
     try { return JSON.parse(localStorage.getItem(NOTIF_INBOX_KEY) || '{}') || {}; } catch { return {}; }
@@ -363,31 +383,49 @@
   }
 
   function updateNotifPromptUI() {
-    const supported = 'Notification' in window;
-    const perm = supported ? Notification.permission : 'unsupported';
+    const native = isNativeCapacitorPlatform();
+    const supported = native || ('Notification' in window);
+    const perm = ('Notification' in window) ? Notification.permission : 'unsupported';
     const dismissed = localStorage.getItem('mb_notif_dismissed') === '1';
-    $('#notif-prompt-banner')?.classList.toggle('hidden', !(supported && perm === 'default' && !dismissed));
-    $('#mobile-notif-btn')?.classList.toggle('hidden', !(supported && perm === 'default'));
+    const prompt = $('#notif-prompt-banner');
+    const mobileBtn = $('#mobile-notif-btn');
     const statusEl = $('#notif-perm-status');
-    if (statusEl) {
-      statusEl.textContent = !supported
-        ? 'Этот браузер не поддерживает системные уведомления'
-        : perm === 'granted'
-          ? 'Разрешены в браузере. Проверяем фоновую Push-подписку…'
-          : perm === 'denied'
-            ? 'Заблокированы в настройках браузера — разрешите для этого сайта'
-            : 'Нажмите переключатель, чтобы разрешить системные уведомления';
-      if (supported && perm === 'granted' && 'serviceWorker' in navigator && 'PushManager' in window) {
-        navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((sub) => {
+
+    // Native APK получает токен через Capacitor FCM, а не через Web Push.
+    if (native) {
+      prompt?.classList.add('hidden');
+      mobileBtn?.classList.add('hidden');
+      return;
+    }
+
+    prompt?.classList.toggle('hidden', !(supported && perm === 'default' && !dismissed));
+    mobileBtn?.classList.toggle('hidden', !(supported && (perm === 'default' || perm === 'granted')));
+    if (mobileBtn) mobileBtn.title = perm === 'granted' ? 'Проверить или подключить Push на этом устройстве' : 'Включить уведомления';
+
+    if (!statusEl) return;
+    statusEl.textContent = !supported
+      ? 'Этот браузер не поддерживает системные уведомления'
+      : perm === 'granted'
+        ? 'Разрешение выдано. Проверяем Push-подписку на этом устройстве…'
+        : perm === 'denied'
+          ? 'Заблокированы в настройках браузера — разрешите для этого сайта'
+          : 'Нажмите переключатель, чтобы разрешить системные уведомления';
+
+    if (supported && perm === 'granted' && 'serviceWorker' in navigator && 'PushManager' in window) {
+      const ready = messengerServiceWorkerReady || navigator.serviceWorker.ready;
+      Promise.resolve(ready)
+        .then((reg) => reg.pushManager?.getSubscription())
+        .then((sub) => {
           if (!statusEl.isConnected) return;
-          const configured = Boolean(window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY);
           statusEl.textContent = sub
             ? 'Разрешены. Фоновая Push-подписка активна на этом устройстве'
-            : configured
-              ? 'Разрешены, но Push-подписка ещё не создана. Нажмите «Включить»'
-              : 'Разрешены только системные уведомления открытого приложения; серверный Push ещё не настроен';
-        }).catch(() => {});
-      }
+            : 'Разрешение есть, но Push-подписка не создана. Нажмите на колокольчик или «Тест уведомления» для подключения';
+          // При выданном разрешении показываем понятный способ создать отсутствующую подписку.
+          mobileBtn?.classList.toggle('hidden', Boolean(sub));
+        })
+        .catch((error) => {
+          if (statusEl.isConnected) statusEl.textContent = `Не удалось проверить Push-подписку: ${pushErrorDescription(error)}`;
+        });
     }
   }
 
@@ -397,25 +435,42 @@
     return Uint8Array.from([...raw].map((ch) => ch.charCodeAt(0)));
   }
 
-  // Не запускаем два PushManager.subscribe одновременно из автозапуска/кнопки.
-  let webPushSubscriptionPromise = null;
-  async function ensureWebPushSubscription() {
+  // Создание новой подписки допускается только из обработчика реального нажатия.
+  // При входе в аккаунт функция лишь синхронизирует уже существующую подписку.
+  async function ensureWebPushSubscription({ allowCreate = false } = {}) {
+    if (isNativeCapacitorPlatform()) return false;
+    const publicKey = window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY || '';
+    if (!publicKey) return false;
+    if (!window.isSecureContext) throw new Error('Push доступен только на HTTPS');
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false;
+
     if (webPushSubscriptionPromise) return webPushSubscriptionPromise;
     webPushSubscriptionPromise = (async () => {
-      const publicKey = window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY || '';
-      if (!publicKey) return false;
-      if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false;
-      const registration = await navigator.serviceWorker.ready;
+      const registration = await (messengerServiceWorkerReady || navigator.serviceWorker.ready);
+      if (!registration?.pushManager) throw new Error('У активного Service Worker нет PushManager');
+
       let subscription = await registration.pushManager.getSubscription();
       if (!subscription) {
+        if (!allowCreate) return false;
+        const applicationServerKey = urlBase64ToUint8Array(publicKey);
+        if (applicationServerKey.length !== 65 || applicationServerKey[0] !== 4) {
+          throw new Error('Некорректный публичный VAPID-ключ: ожидается 65 байт формата P-256');
+        }
+        // Важно: этот вызов выполняется сразу в пользовательском сценарии,
+        // до записи настроек и прочих сетевых запросов.
         subscription = await registration.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(publicKey),
+          applicationServerKey,
         });
       }
-      const result = await api('/api/push/subscription', { method: 'POST', body: subscription.toJSON() });
-      return Boolean(result.ok);
+
+      const result = await api('/api/push/subscription', {
+        method: 'POST',
+        body: subscription.toJSON(),
+      });
+      return Boolean(result?.ok);
     })();
+
     try {
       return await webPushSubscriptionPromise;
     } finally {
@@ -424,21 +479,45 @@
   }
 
   async function requestAndEnableNotifications() {
-    if (!('Notification' in window)) { toast('Браузер не поддерживает системные уведомления', 'error'); return false; }
-    const perm = await Notification.requestPermission();
-    updateNotifPromptUI();
-    if (perm === 'granted') {
-      await saveSettingPatch({ desktopNotifications: true });
-      let pushReady = false;
-      try { pushReady = await ensureWebPushSubscription(); }
-      catch (err) { console.warn('[Web Push] Subscription failed:', err); }
-      if (pushReady) toast('Системные уведомления и push-подписка включены', 'success');
-      else toast('Уведомления включены для открытого приложения. Для push при закрытом браузере настройте VAPID и Edge Function.', 'info');
-      sendSystemNotification('Мессенджер Б', 'Уведомления подключены');
-      return true;
+    if (isNativeCapacitorPlatform()) {
+      toast('Для Android-приложения уведомления подключаются через Firebase. Откройте настройки уведомлений приложения.', 'info');
+      return false;
     }
-    toast('Разрешение на уведомления не выдано', 'error');
-    return false;
+    if (!('Notification' in window)) { toast('Браузер не поддерживает системные уведомления', 'error'); return false; }
+
+    const perm = Notification.permission === 'granted'
+      ? 'granted'
+      : await Notification.requestPermission();
+    updateNotifPromptUI();
+
+    if (perm !== 'granted') {
+      toast('Разрешение на уведомления не выдано', 'error');
+      return false;
+    }
+
+    // Не ставим сетевой saveSettingPatch перед subscribe(): на мобильных
+    // браузерах это может потерять transient user activation от нажатия.
+    let pushReady = false;
+    let pushError = null;
+    try {
+      pushReady = await ensureWebPushSubscription({ allowCreate: true });
+    } catch (error) {
+      pushError = error;
+      console.warn('[Web Push] User-initiated subscription failed:', error);
+    }
+
+    await saveSettingPatch({ desktopNotifications: true });
+    updateNotifPromptUI();
+
+    if (pushReady) {
+      toast('Системные уведомления и фоновая Push-подписка включены', 'success');
+    } else if (pushError) {
+      toast(`Разрешение браузера сохранено, но Push не подключился: ${pushErrorDescription(pushError)}`, 'error');
+    } else {
+      toast('Разрешение выдано, но браузер пока не создал Push-подписку. Нажмите «Тест уведомления» и посмотрите причину.', 'info');
+    }
+    sendSystemNotification('Мессенджер Б', 'Уведомления подключены');
+    return true;
   }
 
   async function api(url, options = {}) {
@@ -2467,8 +2546,10 @@
 
     hydrateSettingsUI(); updateNotifPromptUI(); renderEmojiGrid(); connectRealtime();
     await refreshAllData();
-    if (window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY && 'Notification' in window && Notification.permission === 'granted') {
-      ensureWebPushSubscription().catch((err) => console.warn('[Web Push] Post-login subscription sync:', err));
+    if (!isNativeCapacitorPlatform() && window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY && 'Notification' in window && Notification.permission === 'granted') {
+      ensureWebPushSubscription({ allowCreate: false })
+        .then(() => updateNotifPromptUI())
+        .catch((err) => console.warn('[Web Push] Existing subscription sync failed:', err));
     }
     const requestedChatId = Number(new URLSearchParams(location.search).get('openChat'));
     const requestedChat = requestedChatId ? state.chats.find((c) => c.id === requestedChatId) : null;
@@ -2480,11 +2561,22 @@
   }
 
   async function boot() {
-    if ('serviceWorker' in navigator) {
-      // Регистрируем прежний стабильный путь. Подписку синхронизируем один раз
-      // после входа или по явному нажатию пользователя, не из двух автозапусков.
-      navigator.serviceWorker.register('/sw.js')
-        .catch((err) => console.warn('[Service Worker] Registration failed:', err));
+    if ('serviceWorker' in navigator && !isNativeCapacitorPlatform()) {
+      messengerServiceWorkerReady = navigator.serviceWorker.register('/sw.js?v=20')
+        .then(() => navigator.serviceWorker.ready)
+        .then((registration) => {
+          updateNotifPromptUI();
+          return registration;
+        })
+        .catch((err) => {
+          console.warn('[Service Worker] Registration failed:', err);
+          const statusEl = $('#notif-perm-status');
+          if (statusEl) statusEl.textContent = `Service Worker не запустился: ${err?.name || 'Error'} — ${err?.message || err}`;
+          throw err;
+        });
+      // Не создаём Push-подписку автоматически. Это должно происходить
+      // только из явного нажатия пользователя на колокольчик/кнопку.
+      messengerServiceWorkerReady.catch(() => {});
     }
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault(); state.deferredInstallPrompt = e;
@@ -2803,26 +2895,55 @@
   $('#blocked-users-list').addEventListener('click', async (e) => { const b = e.target.closest('[data-unblock]'); if (b) { await api(`/api/privacy/block/${b.dataset.unblock}`, { method: 'DELETE' }); toast('Разблокирован', 'success'); loadPrivacyLists(); } });
   $('#notif-sound').addEventListener('change', (e) => saveSettingPatch({ soundEnabled: e.target.checked }));
   $('#notif-desktop').addEventListener('change', async (e) => {
-    if (e.target.checked && 'Notification' in window && Notification.permission !== 'granted') {
+    const enabled = Boolean(e.target.checked);
+    if (!enabled) {
+      await saveSettingPatch({ desktopNotifications: false });
+      updateNotifPromptUI();
+      return;
+    }
+    if (isNativeCapacitorPlatform()) return; // Native FCM is handled by fcm-bridge.js.
+    if (!('Notification' in window)) {
+      e.target.checked = false;
+      toast('Этот браузер не поддерживает системные уведомления', 'error');
+      return;
+    }
+    if (Notification.permission !== 'granted') {
       const ok = await requestAndEnableNotifications();
       if (!ok) e.target.checked = false;
       return;
     }
-    saveSettingPatch({ desktopNotifications: e.target.checked });
+    // Включение переключателя — явное действие пользователя: можно создать
+    // отсутствующую подписку, но только один раз и до сетевого сохранения.
+    try {
+      const pushReady = await ensureWebPushSubscription({ allowCreate: true });
+      await saveSettingPatch({ desktopNotifications: true });
+      updateNotifPromptUI();
+      if (pushReady) toast('Системные Push-уведомления включены', 'success');
+      else toast('Разрешение включено, но Push-подписка пока не создана. Проверьте статус ниже.', 'error');
+    } catch (error) {
+      await saveSettingPatch({ desktopNotifications: true });
+      updateNotifPromptUI();
+      toast(`Не удалось подключить Push: ${pushErrorDescription(error)}`, 'error');
+    }
   });
   $('#btn-test-sound').addEventListener('click', playNotificationSound);
   $('#btn-test-notif')?.addEventListener('click', async () => {
     if (!('Notification' in window)) { toast('Браузер не поддерживает уведомления', 'error'); return; }
-    if (Notification.permission !== 'granted') {
-      const enabled = await requestAndEnableNotifications();
-      if (!enabled) return;
-    }
     try {
-      const pushReady = await ensureWebPushSubscription();
-      if (!pushReady) { toast('Сначала настройте VAPID и включите Push-подписку', 'error'); return; }
+      let pushReady = false;
+      if (Notification.permission !== 'granted') {
+        const enabled = await requestAndEnableNotifications();
+        if (!enabled) return;
+        // requestAndEnableNotifications уже сделал единственную попытку создания.
+        // Здесь только проверяем и синхронизируем результат, не повторяя subscribe().
+        pushReady = await ensureWebPushSubscription({ allowCreate: false });
+      } else {
+        pushReady = await ensureWebPushSubscription({ allowCreate: true });
+      }
+      if (!pushReady) { toast('Push-подписка не создана. Посмотрите причину в статусе уведомлений выше.', 'error'); return; }
       await api('/api/push/test', { method: 'POST', body: {} });
       toast('Тестовый Push отправлен на ваши устройства', 'success');
-    } catch (err) { toast(err.message || 'Тестовый Push не отправлен', 'error'); }
+    } catch (err) { toast(`Тестовый Push не отправлен: ${pushErrorDescription(err)}`, 'error'); }
   });
   $('#mobile-notif-btn')?.addEventListener('click', requestAndEnableNotifications);
   $('#btn-enable-notif-banner')?.addEventListener('click', requestAndEnableNotifications);
