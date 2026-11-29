@@ -397,20 +397,30 @@
     return Uint8Array.from([...raw].map((ch) => ch.charCodeAt(0)));
   }
 
+  // Не запускаем два PushManager.subscribe одновременно из автозапуска/кнопки.
+  let webPushSubscriptionPromise = null;
   async function ensureWebPushSubscription() {
-    const publicKey = window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY || '';
-    if (!publicKey) return false;
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false;
-    const registration = await navigator.serviceWorker.ready;
-    let subscription = await registration.pushManager.getSubscription();
-    if (!subscription) {
-      subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(publicKey),
-      });
+    if (webPushSubscriptionPromise) return webPushSubscriptionPromise;
+    webPushSubscriptionPromise = (async () => {
+      const publicKey = window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY || '';
+      if (!publicKey) return false;
+      if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false;
+      const registration = await navigator.serviceWorker.ready;
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(publicKey),
+        });
+      }
+      const result = await api('/api/push/subscription', { method: 'POST', body: subscription.toJSON() });
+      return Boolean(result.ok);
+    })();
+    try {
+      return await webPushSubscriptionPromise;
+    } finally {
+      webPushSubscriptionPromise = null;
     }
-    const result = await api('/api/push/subscription', { method: 'POST', body: subscription.toJSON() });
-    return Boolean(result.ok);
   }
 
   async function requestAndEnableNotifications() {
@@ -2471,13 +2481,10 @@
 
   async function boot() {
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js?v=19').then(async () => {
-        const publicKey = window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY || '';
-        if (publicKey && 'Notification' in window && Notification.permission === 'granted') {
-          try { await ensureWebPushSubscription(); } catch (err) { console.warn('[Web Push] Subscription sync:', err); }
-          updateNotifPromptUI();
-        }
-      }).catch((err) => console.warn('[Service Worker] Registration failed:', err));
+      // Регистрируем прежний стабильный путь. Подписку синхронизируем один раз
+      // после входа или по явному нажатию пользователя, не из двух автозапусков.
+      navigator.serviceWorker.register('/sw.js')
+        .catch((err) => console.warn('[Service Worker] Registration failed:', err));
     }
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault(); state.deferredInstallPrompt = e;
