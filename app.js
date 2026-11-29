@@ -17,6 +17,10 @@
     { id: 5, short: 'Пт', full: 'Пятница' },
     { id: 6, short: 'Сб', full: 'Суббота' },
   ];
+  const MONTHS_RU_MAP = {
+    январ: 0, феврал: 1, март: 2, апрел: 3, ма: 4, июн: 5,
+    июл: 6, август: 7, сентябр: 8, октябр: 9, ноябр: 10, декабр: 11,
+  };
 
   const ico = (name, size = 16, cls = '') => (window.mbIcon ? window.mbIcon(name, size, cls) : '');
   const ROLE_LABELS = { admin: 'Администратор', teacher: 'Классный руководитель', leader: 'Староста', student: 'Ученик' };
@@ -51,7 +55,7 @@
     loadingOlder: false,
     replyTo: null,
     editingMsg: null,
-    activityMap: new Map(), // chatId -> Map<userId, {name, action, timer}>
+    activityMap: new Map(),
     drafts: loadDrafts(),
     schedule: [],
     selectedDay: (() => { const d = new Date().getDay(); return d >= 1 && d <= 6 ? d : 1; })(),
@@ -193,7 +197,7 @@
     return `<button type="button" class="btn btn-sm ${compact ? 'btn-ghost' : 'btn-primary'}" data-add-friend="${escapeHtml(user.id)}" title="Добавить в друзья">${ico('userPlus', 14)}${compact ? '' : ' Добавить в друзья'}</button>`;
   }
 
-  // ==================== AUDIO & NOTIFICATIONS ====================
+  // ==================== AUDIO & GROUPED NOTIFICATIONS ====================
   let sharedAudioCtx = null;
   function unlockAudio() {
     try {
@@ -221,46 +225,139 @@
     } catch {}
   }
 
+  const NOTIF_INBOX_KEY = 'mb_notif_inbox';
+  const activeInAppPushes = new Map();
+
+  function loadNotifInbox() {
+    try { return JSON.parse(localStorage.getItem(NOTIF_INBOX_KEY) || '{}') || {}; } catch { return {}; }
+  }
+  function saveNotifInbox(inbox) {
+    try { localStorage.setItem(NOTIF_INBOX_KEY, JSON.stringify(inbox)); } catch {}
+  }
+
+  function clearChatNotifications(chatId) {
+    if (chatId === null || chatId === undefined) return;
+    const key = String(chatId);
+    const inbox = loadNotifInbox();
+    if (inbox[key]) {
+      delete inbox[key];
+      saveNotifInbox(inbox);
+    }
+    const inApp = activeInAppPushes.get(key);
+    if (inApp) {
+      clearTimeout(inApp.timer);
+      inApp.el.remove();
+      activeInAppPushes.delete(key);
+    }
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.ready
+        .then((reg) => reg.getNotifications({ tag: 'chat-' + key }))
+        .then((list) => list.forEach((n) => n.close()))
+        .catch(() => {});
+    }
+  }
+
   function showInAppPush(chat, message, isMention = false) {
+    const key = String(chat?.id || message.senderId || 'general');
+    const hidePreview = Boolean(state.settings?.hideNotifPreview);
+    const senderName = message.sender?.displayName || '';
+    const rawContent = message.content || (message.msgType === 'voice' ? 'Голосовое сообщение' : message.msgType === 'image' ? 'Фото' : message.msgType === 'poll' ? 'Опрос' : 'Вложение');
+    const lineText = hidePreview
+      ? 'Новое сообщение'
+      : ((senderName && chat?.type !== 'dm' ? senderName + ': ' : '') + rawContent);
+
+    const baseTitle = isMention
+      ? `Вас упомянул(а) ${senderName || 'участник'}`
+      : (chat?.title || senderName || 'Новое сообщение');
+
+    const existing = activeInAppPushes.get(key);
+    if (existing && existing.el.isConnected) {
+      clearTimeout(existing.timer);
+      existing.lines.push(lineText);
+      const count = existing.lines.length;
+      const previewLines = existing.lines.slice(-3);
+      const titleEl = existing.el.querySelector('.push-title');
+      const bodyEl = existing.el.querySelector('.push-body');
+      if (titleEl) titleEl.textContent = `${baseTitle} (${count})`;
+      if (bodyEl) {
+        bodyEl.style.whiteSpace = 'pre-line';
+        bodyEl.textContent = hidePreview ? `Новых сообщений: ${count}` : previewLines.join('\n');
+      }
+      existing.timer = setTimeout(() => {
+        existing.el.remove();
+        activeInAppPushes.delete(key);
+      }, 4800);
+      return;
+    }
+
     const el = document.createElement('div');
     el.className = 'toast push-card';
-    const title = isMention
-      ? `Вас упомянул(а) ${message.sender?.displayName || 'участник'}`
-      : (chat?.title || message.sender?.displayName || 'Новое сообщение');
-    const bodyText = state.settings?.hideNotifPreview
-      ? 'Новое сообщение'
-      : ((message.sender?.displayName && chat?.type !== 'dm' ? message.sender.displayName + ': ' : '') + (message.content || 'Вложение'));
     el.innerHTML = renderAvatarHtml(message.sender || chat, 'avatar-sm') +
-      `<div style="min-width:0;flex:1"><div class="push-title">${escapeHtml(title)}</div><div class="push-body">${escapeHtml(bodyText)}</div></div>`;
+      `<div style="min-width:0;flex:1"><div class="push-title">${escapeHtml(baseTitle)}</div><div class="push-body">${escapeHtml(lineText)}</div></div>`;
+
+    const entry = {
+      el,
+      lines: [lineText],
+      timer: setTimeout(() => {
+        el.remove();
+        activeInAppPushes.delete(key);
+      }, 4800),
+    };
+    activeInAppPushes.set(key, entry);
+
     el.onclick = () => {
+      clearTimeout(entry.timer);
+      activeInAppPushes.delete(key);
       el.remove();
       if (chat?.id) { switchSection('chats'); openChat(chat.id); }
     };
     $('#toast-container').appendChild(el);
-    setTimeout(() => el.remove(), 4500);
   }
 
   async function sendSystemNotification(title, body, chatId = null) {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    const key = chatId !== null && chatId !== undefined ? String(chatId) : 'general';
+    const tag = chatId !== null && chatId !== undefined ? ('chat-' + key) : 'messenger-b';
+    const hidePreview = Boolean(state.settings?.hideNotifPreview);
+    const lineText = hidePreview ? 'Новое сообщение' : String(body || 'Новое сообщение');
+
+    const inbox = loadNotifInbox();
+    const list = Array.isArray(inbox[key]) ? inbox[key] : [];
+    list.push({ title, text: lineText, ts: Date.now() });
+    if (list.length > 25) list.splice(0, list.length - 25);
+    inbox[key] = list;
+    saveNotifInbox(inbox);
+
+    const count = list.length;
+    const groupedTitle = count > 1 ? `${title} (${count} новых)` : title;
+    let groupedBody = lineText;
+    if (hidePreview) {
+      groupedBody = count > 1 ? `Новых сообщений: ${count}` : 'Новое сообщение';
+    } else if (count > 1) {
+      const recent = list.slice(-4).map((x) => x.text);
+      if (count > 4) recent.unshift(`… ещё ${count - 4} сообщ.`);
+      groupedBody = recent.join('\n');
+    }
+
     const opts = {
-      body: state.settings?.hideNotifPreview ? 'Новое сообщение' : body,
+      body: groupedBody,
       icon: '/icons/icon.svg',
       badge: '/icons/icon.svg',
-      tag: chatId ? ('chat-' + chatId) : 'messenger-b',
+      tag,
       renotify: true,
-      data: { chatId },
+      data: { chatId, count, lines: list.slice(-4).map((x) => x.text) },
     };
     try {
       if ('serviceWorker' in navigator) {
         const reg = await navigator.serviceWorker.ready;
         if (reg && typeof reg.showNotification === 'function') {
-          await reg.showNotification(title, opts);
+          await reg.showNotification(groupedTitle, opts);
           return;
         }
       }
     } catch {}
     try {
-      const n = new Notification(title, opts);
+      const n = new Notification(groupedTitle, opts);
       n.onclick = () => { window.focus(); if (chatId) { switchSection('chats'); openChat(chatId); } n.close(); };
     } catch {}
   }
@@ -465,13 +562,8 @@
             if (!isWindowInactive && (notViewingChat || isMention)) {
               showInAppPush(chat, message, isMention);
             }
-            if (isWindowInactive && 'Notification' in window && Notification.permission === 'granted' && state.settings?.desktopNotifications !== false) {
-              const title = isMention
-                ? `Вас упомянул(а) ${message.sender?.displayName || 'участник'}`
-                : (chat?.title || message.sender?.displayName || 'Мессенджер Б');
-              const body = (message.sender?.displayName && chat?.type !== 'dm' ? message.sender.displayName + ': ' : '') + (message.content || 'Новое вложение');
-              sendSystemNotification(title, body, chatId);
-            }
+            // Системные уведомления создаёт только серверный Push через Service Worker.
+            // Здесь оставляем только in-app toast, чтобы одно сообщение не считалось дважды.
           }
         }
         break;
@@ -782,6 +874,7 @@
     saveCurrentDraft();
     const token = ++state.chatOpenToken;
     state.activeChatId = Number(chatId);
+    clearChatNotifications(state.activeChatId);
     state.replyTo = null; state.editingMsg = null; state.searchMode = false;
     $('#in-chat-search-bar').classList.add('hidden');
     $('#emoji-picker').classList.add('hidden');
@@ -883,6 +976,7 @@
   }
 
   async function markChatRead(chatId, messageId) {
+    clearChatNotifications(chatId);
     const chat = state.chats.find((c) => c.id === chatId);
     if (chat) { chat.unreadCount = 0; renderChatList(); updateNavBadges(); }
     try { await api(`/api/chats/${chatId}/read`, { method: 'POST', body: { messageId } }); } catch {}
@@ -1785,7 +1879,7 @@
     }
   }
 
-  // ==================== FRIENDS (DISCORD-STYLE), SCHEDULE, HOMEWORK, WIDGETS ====================
+  // ==================== FRIENDS, SCHEDULE, HOMEWORK, WIDGETS ====================
   function renderFriendSearchResult(user) {
     const box = $('#friend-search-result');
     if (!box) return;
@@ -1920,13 +2014,99 @@
     };
   }
 
+  function parseIsoDateTs(isoStr) {
+    if (!isoStr) return Number.MAX_SAFE_INTEGER;
+    const value = String(isoStr).trim();
+    const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (match) {
+      const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+      const date = new Date(year, month - 1, day);
+      if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return Number.MAX_SAFE_INTEGER;
+      return date.getTime();
+    }
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed;
+  }
+
+  function makeHomeworkDateTs(year, monthIndex, day) {
+    if (!Number.isInteger(year) || !Number.isInteger(monthIndex) || !Number.isInteger(day)) return null;
+    if (monthIndex < 0 || monthIndex > 11 || day < 1 || day > 31) return null;
+    const date = new Date(year, monthIndex, day);
+    if (date.getFullYear() !== year || date.getMonth() !== monthIndex || date.getDate() !== day) return null;
+    return date.getTime();
+  }
+
+  function extractHomeworkTextDateTs(hw) {
+    const dueTs = parseIsoDateTs(hw?.dueDate);
+    const referenceDate = dueTs !== Number.MAX_SAFE_INTEGER ? new Date(dueTs) : new Date();
+    const refYear = referenceDate.getFullYear();
+    const refMonth = referenceDate.getMonth();
+    const text = `${hw?.description || ''}\n${hw?.title || ''}`;
+
+    const ruRegex = /(дата\s*:\s*)?(\d{1,2})\s+(январ[ьяюе]|феврал[ьяюе]|март[ауе]?|апрел[ьяюе]|ма[йяюе]|июн[ьяюе]|июл[ьяюе]|август[ауе]?|сентябр[ьяюе]|октябр[ьяюе]|ноябр[ьяюе]|декабр[ьяюе])(?:\s+(\d{4}))?/gi;
+    const ruMatches = Array.from(text.matchAll(ruRegex));
+    const explicitRu = ruMatches.find((m) => Boolean(m[1]));
+    const pickedRu = explicitRu || (dueTs === Number.MAX_SAFE_INTEGER ? ruMatches[0] : null);
+    if (pickedRu) {
+      const day = Number(pickedRu[2]);
+      const rawMonth = pickedRu[3].toLowerCase();
+      const monthKey = Object.keys(MONTHS_RU_MAP).find((key) => rawMonth.startsWith(key));
+      if (monthKey !== undefined) {
+        const month = MONTHS_RU_MAP[monthKey];
+        let year = pickedRu[4] ? Number(pickedRu[4]) : refYear;
+        if (!pickedRu[4] && refMonth <= 2 && month >= 8) year--;
+        const ts = makeHomeworkDateTs(year, month, day);
+        if (ts !== null) return ts;
+      }
+    }
+
+    // Поддерживаем ДД.ММ, ДД/ММ и ДД.ММ.ГГГГ как с префиксом «Дата:», так и без него.
+    const numericRegex = /(дата\s*:\s*)?(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?/gi;
+    const numericMatches = Array.from(text.matchAll(numericRegex));
+    const explicitNumeric = numericMatches.find((m) => Boolean(m[1]));
+    const pickedNumeric = explicitNumeric || (dueTs === Number.MAX_SAFE_INTEGER ? numericMatches[0] : null);
+    if (pickedNumeric) {
+      const day = Number(pickedNumeric[2]);
+      const month = Number(pickedNumeric[3]) - 1;
+      let year = refYear;
+      if (pickedNumeric[4]) {
+        const parsedYear = Number(pickedNumeric[4]);
+        year = pickedNumeric[4].length === 2 ? 2000 + parsedYear : parsedYear;
+      } else if (refMonth <= 2 && month >= 8) {
+        year--;
+      }
+      const ts = makeHomeworkDateTs(year, month, day);
+      if (ts !== null) return ts;
+    }
+    return null;
+  }
+
+  function getHomeworkSortTs(hw) {
+    // Поле «Срок сдачи» является главным и совпадает с тем, что показано в карточке ДЗ.
+    // Дату из описания используем только для старых записей без корректного срока.
+    const dueTs = parseIsoDateTs(hw?.dueDate);
+    if (dueTs !== Number.MAX_SAFE_INTEGER) return dueTs;
+    const textTs = extractHomeworkTextDateTs(hw);
+    return textTs === null ? Number.MAX_SAFE_INTEGER : textTs;
+  }
+
   function renderHomework() {
     const total = state.homework.length, done = state.homework.filter((h) => h.completed).length;
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
     $('#homework-progress-summary').textContent = total > 0 ? `Выполнено ${done} из ${total} заданий (${pct}%)` : 'Домашних заданий пока нет';
     $('#homework-progress-bar').style.width = `${pct}%`;
-    const filtered = state.homework.filter((h) => (state.hwFilter === 'active' ? !h.completed : state.hwFilter === 'completed' ? h.completed : true));
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const filtered = state.homework
+      .filter((h) => (state.hwFilter === 'active' ? !h.completed : state.hwFilter === 'completed' ? h.completed : true))
+      .slice()
+      .sort((a, b) => {
+        const diff = getHomeworkSortTs(a) - getHomeworkSortTs(b);
+        if (diff !== 0) return diff;
+        const dueDiff = parseIsoDateTs(a.dueDate) - parseIsoDateTs(b.dueDate);
+        if (dueDiff !== 0) return dueDiff;
+        return Number(a.id || 0) - Number(b.id || 0);
+      });
+    const today = new Date();
+    const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
     const canEdit = ['admin', 'teacher', 'leader'].includes(state.user?.role);
     const list = $('#homework-list');
     if (filtered.length === 0) { list.innerHTML = '<div class="settings-card muted">В этой категории заданий нет.</div>'; return; }
@@ -2291,7 +2471,7 @@
 
   async function boot() {
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js').then(async () => {
+      navigator.serviceWorker.register('/sw.js?v=19').then(async () => {
         const publicKey = window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY || '';
         if (publicKey && 'Notification' in window && Notification.permission === 'granted') {
           try { await ensureWebPushSubscription(); } catch (err) { console.warn('[Web Push] Subscription sync:', err); }
@@ -2494,7 +2674,7 @@
   $('#btn-voice-send').addEventListener('click', () => stopVoiceRecording(true));
   $('#btn-create-poll').addEventListener('click', openPollModal);
 
-  // Friends (Discord-style) events
+  // Friends events
   $('#friend-search-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const q = $('#friend-search-input').value.trim().replace(/^@/, '');

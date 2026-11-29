@@ -748,6 +748,10 @@
       if (method === 'POST' && pathname === '/api/push/test') {
         const { data, error } = await sb.functions.invoke('send-web-push', { body: { test: true } });
         if (error) return jsonRes({ error: error.message || 'Не удалось вызвать Push Function' }, 502);
+        if (data?.failed > 0 && data?.sent === 0) {
+          const detail = data?.failures?.[0]?.message || 'Нет успешно отправленных Push-уведомлений';
+          return jsonRes({ error: detail, channels: data?.channels || {} }, 502);
+        }
         return jsonRes(data || { ok: true });
       }
 
