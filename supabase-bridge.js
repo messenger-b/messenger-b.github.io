@@ -1268,8 +1268,8 @@
         }
         const maxBytes = field === 'charter' ? 100 * 1024 * 1024 : 10 * 1024 * 1024;
         if (file.size <= 0 || file.size > maxBytes) return jsonRes({ error: 'Размер файла превышает допустимый лимит' }, 400);
-        const isImage = file.type.startsWith('image/');
-        if ((field === 'charter' && file.type !== 'application/pdf') || (field !== 'charter' && !isImage)) {
+        const allowedImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/heic'];
+        if ((field === 'charter' && file.type !== 'application/pdf') || (field !== 'charter' && !allowedImageTypes.includes(file.type))) {
           return jsonRes({ error: field === 'charter' ? 'Устав должен быть PDF' : 'Загрузите изображение' }, 400);
         }
         const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'bin';
