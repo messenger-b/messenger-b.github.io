@@ -936,7 +936,8 @@
       if (!previousId || !message || !message.id || String(previousId) === String(message.id)) continue;
       if (String(message.senderId) === String(state.user.id)) continue;
       if (Number(chat.id) === Number(state.activeChatId) && state.activeSection === 'chats') continue;
-      if (chat.muted || !markMessageNotified(message.id)) continue;
+      const isMention = Boolean(state.user.username && new RegExp('@' + state.user.username + '\\b', 'i').test(message.content || ''));
+      if ((chat.muted && !isMention) || !markMessageNotified(message.id)) continue;
 
       if (state.settings.soundEnabled !== false) playNotificationSound();
       const senderName = message.senderName || (chat.type === 'dm' ? chat.title : 'Участник');
@@ -947,7 +948,7 @@
         content: message.content || (message.msgType === 'image' ? 'Фото' : message.msgType === 'voice' ? 'Голосовое сообщение' : 'Новое сообщение'),
       };
       if (!document.hidden && document.hasFocus()) {
-        showInAppPush(chat, syntheticMessage);
+        showInAppPush(chat, syntheticMessage, isMention);
       } else {
         const body = state.settings.hideNotifPreview ? 'Новое сообщение' : senderName + ': ' + syntheticMessage.content;
         sendRealtimeFallbackNotification(chat.title || senderName, body, chat.id);
