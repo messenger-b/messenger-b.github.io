@@ -3286,10 +3286,16 @@
     if (uploadSubmit) { await uploadAlceAttachment(uploadSubmit.dataset.alceUploadSubmit, $('#alce-upload-' + uploadSubmit.dataset.alceUploadSubmit)); return; }
     const fileButton = e.target.closest('[data-alce-file]');
     if (fileButton) {
+      const fileTab = window.open('about:blank', '_blank');
+      if (fileTab) fileTab.opener = null;
       try {
         const result = await api('/api/alce/applications/' + fileButton.dataset.alceFile + '/files/' + fileButton.dataset.alceFileIndex);
-        window.open(result.url, '_blank', 'noopener,noreferrer');
-      } catch (error) { toast(error.message || 'Не удалось открыть документ', 'error'); }
+        if (fileTab) fileTab.location.href = result.url;
+        else toast('Разрешите всплывающие окна, чтобы открыть приватный документ', 'info');
+      } catch (error) {
+        try { fileTab?.close(); } catch {}
+        toast(error.message || 'Не удалось открыть документ', 'error');
+      }
       return;
     }
     const review = e.target.closest('[data-alce-review]');
