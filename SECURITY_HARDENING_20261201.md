@@ -134,3 +134,20 @@ The previous messages UPDATE policy let any global admin or class teacher modify
 - global admin/teacher role alone does not permit editing another user's DM or a user-group message where they are only a member.
 
 A synthetic SQL predicate test (no messages read, inserted or updated) ran as authenticated admin: other user's message in an admin-member DM = denied; own message in that DM = allowed; other user's message in official class channel = allowed. The production RLS policy was applied; no real messages were used for tests.
+
+
+## Table grants and PIN hash hardening — 2026-12-01
+
+Additional production migration: `revoke_nonclient_table_grants_and_protect_pin_hash_20261201` (database version `20261130164626`), GitHub file `supabase/migrations/20261130164626_revoke_nonclient_table_grants_and_protect_pin_hash_20261201.sql`.
+
+Changes:
+- Revoked TRUNCATE, REFERENCES, TRIGGER and MAINTAIN from anon/authenticated on all tables in public. These privileges are not used by the browser and TRUNCATE is not protected by row-level security.
+- Removed table-level SELECT/INSERT/UPDATE on user_settings from authenticated and re-granted only the explicit client settings allowlist used by SETTINGS_COLUMNS.
+- app_lock_pin is no longer directly selectable, insertable or updatable through PostgREST. The PIN hash is handled by set_my_app_lock_pin / verify_my_app_lock_pin / has_my_app_lock_pin SECURITY DEFINER RPCs.
+- The user_settings own-row RLS policy remains unchanged.
+
+Checks:
+- Catalog reports zero anon/authenticated TRUNCATE, REFERENCES, TRIGGER or MAINTAIN table grants in public.
+- authenticated has no table-level SELECT/INSERT/UPDATE on user_settings; app_lock_pin column SELECT and UPDATE are false; safe theme SELECT/UPDATE are true.
+- The current client SETTINGS_COLUMNS query returned the caller's own settings row under authenticated role, and a no-op UPDATE of the caller's own theme column succeeded inside a rolled-back transaction.
+- A direct set/verify PIN runtime test was not performed; function source and SECURITY DEFINER ownership were reviewed, but do not claim a post-migration PIN RPC end-to-end test.
