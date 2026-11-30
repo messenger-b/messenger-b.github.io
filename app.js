@@ -3011,7 +3011,8 @@
       }
       if (ev.data?.type === 'PUSH_FOREGROUND' && ev.data.payload) {
         const payload = ev.data.payload;
-        if (!markMessageNotified(payload.messageId)) return;
+        const notificationKey = payload.eventId || (payload.messageId ? `message:${payload.messageId}` : null);
+        if (!markMessageNotified(notificationKey)) return;
         const chatId = Number(payload.chatId || 0);
         const chat = state.chats.find((c) => Number(c.id) === chatId) || null;
         if (chatId && state.activeSection === 'chats' && Number(state.activeChatId) === chatId && !document.hidden) return;
