@@ -151,3 +151,6 @@ Checks:
 - authenticated has no table-level SELECT/INSERT/UPDATE on user_settings; app_lock_pin column SELECT and UPDATE are false; safe theme SELECT/UPDATE are true.
 - The current client SETTINGS_COLUMNS query returned the caller's own settings row under authenticated role, and a no-op UPDATE of the caller's own theme column succeeded inside a rolled-back transaction.
 - A direct set/verify PIN runtime test was not performed; function source and SECURITY DEFINER ownership were reviewed, but do not claim a post-migration PIN RPC end-to-end test.
+
+
+Additional PIN-state check: aggregate-only query found 0 configured app-lock PINs in user_settings, 0 bcrypt hashes and 0 legacy non-bcrypt values. No PIN values were retrieved. The legacy plaintext compatibility branch therefore has no current configured PIN records to migrate at this snapshot.
