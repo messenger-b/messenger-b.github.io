@@ -955,6 +955,7 @@
       if (String(message.senderId) === String(state.user.id)) continue;
       if (Number(chat.id) === Number(state.activeChatId) && state.activeSection === 'chats') continue;
       const isMention = Boolean(state.user.username && new RegExp('@' + state.user.username + '\\b', 'i').test(message.content || ''));
+      markLiveMessageHandled(message.id);
       if ((chat.muted && !isMention) || !markMessageNotified(message.id)) continue;
 
       if (state.settings.soundEnabled !== false) playNotificationSound();
