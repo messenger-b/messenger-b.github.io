@@ -8,7 +8,7 @@ Supabase Dashboard → Storage → New bucket:
 
 - Name: `alce-private`
 - Public bucket: **OFF / Private**
-- File size limit: 100 MB
+- File size limit: 50 MB (проект Supabase Free; глобальный лимит тарифа)
 - Allowed MIME types: `image/jpeg,image/png,image/webp,image/heic,application/pdf`
 
 Не меняйте настройки существующего bucket `messenger-files`.
