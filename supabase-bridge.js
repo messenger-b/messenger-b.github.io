@@ -1188,8 +1188,9 @@
             if (textField('fullName', 160).length < 3) throw new Error('Укажите имя и фамилию');
             if (textField('pseudonym', 80).length < 2) throw new Error('Укажите псевдоним');
             const birthDate = textField('birthDate', 10);
-            if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || Number.isNaN(Date.parse(birthDate))) throw new Error('Укажите корректную дату рождения');
-            textField('contact', 180);
+            const parsedBirthDate = /^\d{4}-\d{2}-\d{2}$/.test(birthDate) ? new Date(birthDate + 'T00:00:00Z') : null;
+            if (!parsedBirthDate || Number.isNaN(parsedBirthDate.getTime()) || parsedBirthDate.toISOString().slice(0, 10) !== birthDate) throw new Error('Укажите корректную дату рождения');
+            if (textField('contact', 180).length < 3) throw new Error('Укажите способ связи и получения паспорта');
             textField('signatureText', 500);
           } else if (serviceType === 'legal_entity') {
             passportCode();
