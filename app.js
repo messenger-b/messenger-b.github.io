@@ -94,10 +94,59 @@
   let liveSyncInFlight = false;
   let liveMessageSyncTimer = null;
   let liveMessageSyncInFlight = false;
+  let mobileChatHistoryActive = false;
 
   // ==================== HELPERS ====================
   function loadDrafts() { try { return JSON.parse(localStorage.getItem('mb_drafts') || '{}'); } catch { return {}; } }
   function saveDrafts() { try { localStorage.setItem('mb_drafts', JSON.stringify(state.drafts)); } catch {} }
+
+  function closeMobileChatView() {
+    saveCurrentDraft();
+    $('#section-chats').classList.remove('mobile-chat-open');
+    $('#app-shell').classList.remove('in-mobile-chat');
+    closeContextMenu();
+    renderChatList();
+  }
+
+  function backToChatList() {
+    if (mobileChatHistoryActive) {
+      history.back();
+      return;
+    }
+    closeMobileChatView();
+  }
+
+  window.addEventListener('popstate', () => {
+    if (!mobileChatHistoryActive) return;
+    mobileChatHistoryActive = false;
+    closeMobileChatView();
+  });
+
+  function ensureMobileChatHistory(chatId) {
+    if (!window.matchMedia('(max-width: 820px)').matches || mobileChatHistoryActive) return;
+    try {
+      history.pushState({ ...(history.state || {}), mbMobileChat: true, mbChatId: Number(chatId) }, '', location.href);
+      mobileChatHistoryActive = true;
+    } catch (error) {
+      console.warn('[Navigation] Could not add mobile chat history entry:', error);
+    }
+  }
+
+  // Keep the app shell inside the visible mobile viewport when the OS keyboard
+  // opens or the browser chrome changes size (notably installed iOS web apps).
+  function syncMobileViewportHeight() {
+    const viewport = window.visualViewport;
+    if (!viewport || !window.matchMedia('(max-width: 820px)').matches) {
+      document.documentElement.style.removeProperty('--mb-app-height');
+      return;
+    }
+    const height = Math.round(viewport.height);
+    if (height > 0) document.documentElement.style.setProperty('--mb-app-height', height + 'px');
+  }
+  window.addEventListener('resize', syncMobileViewportHeight, { passive: true });
+  window.visualViewport?.addEventListener('resize', syncMobileViewportHeight, { passive: true });
+  window.visualViewport?.addEventListener('scroll', syncMobileViewportHeight, { passive: true });
+  syncMobileViewportHeight();
 
   function escapeHtml(str) {
     return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -1212,6 +1261,7 @@
     $('#chat-active-container').classList.remove('hidden');
     $('#section-chats').classList.add('mobile-chat-open');
     $('#app-shell').classList.add('in-mobile-chat');
+    ensureMobileChatHistory(chatId);
 
     const cachedMessages = state.messageCache.get(Number(chatId));
     state.messages = cachedMessages ? cachedMessages.messages.slice() : [];
@@ -1224,7 +1274,8 @@
       state.chatMessagesReady = true;
       renderMessages(true);
     } else renderMessagesLoading();
-    input.focus();
+    // Avoid opening the mobile keyboard just because a chat was selected.
+    if (window.matchMedia('(min-width: 821px)').matches) input.focus();
 
     const [_, chatInfo] = await Promise.all([
       loadMessages(Number(chatId), { requestToken: token }).catch((err) => {
@@ -1387,6 +1438,8 @@
               <div class="voice-meta"><span class="voice-time">${formatSeconds(m.voiceDuration)}</span><button type="button" class="voice-speed-btn">1x</button></div>
             </div>
           </div>`;
+        } else if (m.msgType === 'file' && m.attachment && /^video\//i.test(m.attachment.mimeType || '')) {
+          bodyHtml += `<video class="msg-video" controls playsinline preload="metadata"><source src="${escapeHtml(m.attachment.url)}" type="${escapeHtml(m.attachment.mimeType)}" />Ваш браузер не поддерживает воспроизведение видео.</video>`;
         } else if (m.msgType === 'file' && m.attachment) {
           bodyHtml += `<a class="msg-file-card" href="${escapeHtml(withDownloadParam(m.attachment.url))}" download="${escapeHtml(m.attachment.name)}">
             <span class="msg-file-icon">${ico('file', 22)}</span>
@@ -1725,6 +1778,13 @@
     } catch (err) { toast(err.message, 'error'); }
   }
 
+  // Sequential upload is intentional: the bridge associates the most recently
+  // uploaded object with the next message request.
+  async function uploadAndSendFiles(files) {
+    const queue = Array.from(files || []).filter((file) => file instanceof File);
+    for (const file of queue) await uploadAndSendFile(file, false);
+  }
+
   async function startVoiceRecording() {
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       toast('Запись голосовых не поддерживается в этом браузере', 'error'); return;
@@ -1929,8 +1989,8 @@
     `;
     menu.classList.remove('hidden');
     const rect = menu.getBoundingClientRect();
-    menu.style.left = `${Math.min(x, window.innerWidth - rect.width - 12)}px`;
-    menu.style.top = `${Math.min(y, window.innerHeight - rect.height - 12)}px`;
+    menu.style.left = `${Math.max(12, Math.min(x, window.innerWidth - rect.width - 12))}px`;
+    menu.style.top = `${Math.max(12, Math.min(y, window.innerHeight - rect.height - 12))}px`;
     menu.dataset.msgId = String(msgId);
   }
   function closeContextMenu() { $('#msg-context-menu').classList.add('hidden'); }
@@ -3165,7 +3225,7 @@
   });
   $('#chat-list').addEventListener('click', (e) => { const item = e.target.closest('.chat-item'); if (item) openChat(Number(item.dataset.chatId)); });
   $('#btn-new-chat').addEventListener('click', openNewChatModal);
-  $('#mobile-back-btn').addEventListener('click', () => { saveCurrentDraft(); $('#section-chats').classList.remove('mobile-chat-open'); $('#app-shell').classList.remove('in-mobile-chat'); renderChatList(); });
+  $('#mobile-back-btn').addEventListener('click', backToChatList);
 
   $('#btn-chat-info').addEventListener('click', openChatInfoModal);
   $('#chat-header-info').addEventListener('click', openChatInfoModal);
@@ -3189,6 +3249,87 @@
     $('#btn-scroll-bottom')?.classList.toggle('hidden', (sc.scrollHeight - sc.scrollTop - sc.clientHeight) < 260);
   });
   $('#btn-scroll-bottom')?.addEventListener('click', () => { const sc = $('#messages-scroll'); sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' }); });
+
+  let messagePointerGesture = null;
+
+  function resetMessagePointerGesture() {
+    const gesture = messagePointerGesture;
+    if (!gesture) return;
+    if (gesture.timer) clearTimeout(gesture.timer);
+    gesture.row.classList.remove('is-swiping');
+    gesture.row.style.removeProperty('--mb-swipe-offset');
+    gesture.row.style.removeProperty('--mb-swipe-progress');
+    messagePointerGesture = null;
+  }
+
+  $('#messages-list').addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' || e.button !== 0) return;
+    const row = e.target.closest('.msg-row[data-msg-id]');
+    if (!row || !e.target.closest('.msg-bubble')) return;
+    if (e.target.closest('button, a, input, video, audio, .msg-reactions, .msg-reply-box, [data-lightbox]')) return;
+    const msg = state.messages.find((item) => String(item.id) === String(row.dataset.msgId));
+    if (!msg || msg.deleted || msg.pending) return;
+    resetMessagePointerGesture();
+    const gesture = {
+      pointerId: e.pointerId, row, msgId: String(msg.id),
+      startX: e.clientX, startY: e.clientY, timer: null,
+      swiping: false, longPressed: false, cancelled: false,
+    };
+    messagePointerGesture = gesture;
+    gesture.timer = window.setTimeout(() => {
+      if (messagePointerGesture !== gesture || gesture.cancelled || gesture.swiping || gesture.longPressed) return;
+      gesture.longPressed = true;
+      try { navigator.vibrate?.(8); } catch {}
+      openMessageContextMenu(gesture.msgId, gesture.startX, gesture.startY);
+    }, 520);
+  });
+
+  document.addEventListener('pointermove', (e) => {
+    const gesture = messagePointerGesture;
+    if (!gesture || e.pointerId !== gesture.pointerId) return;
+    const dx = e.clientX - gesture.startX;
+    const dy = e.clientY - gesture.startY;
+    if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+      gesture.cancelled = true;
+      if (gesture.timer) clearTimeout(gesture.timer);
+      return;
+    }
+    if (dx < -10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      gesture.cancelled = true;
+      if (gesture.timer) clearTimeout(gesture.timer);
+      return;
+    }
+    if (dx > 10 && dx > Math.abs(dy) * 1.15) {
+      if (gesture.timer) clearTimeout(gesture.timer);
+      gesture.swiping = true;
+      gesture.row.classList.add('is-swiping');
+      const progress = Math.min(1, dx / 76);
+      gesture.row.style.setProperty('--mb-swipe-offset', Math.min(76, dx) + 'px');
+      gesture.row.style.setProperty('--mb-swipe-progress', String(progress));
+    }
+  });
+
+  document.addEventListener('pointerup', (e) => {
+    const gesture = messagePointerGesture;
+    if (!gesture || e.pointerId !== gesture.pointerId) return;
+    if (gesture.timer) clearTimeout(gesture.timer);
+    const dx = e.clientX - gesture.startX;
+    const dy = e.clientY - gesture.startY;
+    const shouldReply = gesture.swiping && !gesture.longPressed && dx >= 68 && Math.abs(dy) < 42;
+    const msg = shouldReply ? state.messages.find((item) => String(item.id) === gesture.msgId && !item.deleted && !item.pending) : null;
+    gesture.row.classList.remove('is-swiping');
+    gesture.row.style.removeProperty('--mb-swipe-offset');
+    gesture.row.style.removeProperty('--mb-swipe-progress');
+    messagePointerGesture = null;
+    if (msg) {
+      state.replyTo = msg;
+      state.editingMsg = null;
+      updateComposerContext();
+      $('#message-input').focus();
+    }
+  });
+
+  document.addEventListener('pointercancel', resetMessagePointerGesture);
 
   $('#messages-list').addEventListener('click', async (e) => {
     const mention = e.target.closest('[data-mention]');
@@ -3239,7 +3380,12 @@
   });
   $('#messages-list').addEventListener('contextmenu', (e) => {
     const row = e.target.closest('.msg-row'); if (!row) return;
-    e.preventDefault(); openMessageContextMenu(row.dataset.msgId, e.clientX, e.clientY);
+    e.preventDefault();
+    if (messagePointerGesture?.row === row) {
+      if (messagePointerGesture.timer) clearTimeout(messagePointerGesture.timer);
+      messagePointerGesture.longPressed = true;
+    }
+    openMessageContextMenu(row.dataset.msgId, e.clientX, e.clientY);
   });
 
   $('#msg-context-menu').addEventListener('click', async (e) => {
@@ -3287,10 +3433,16 @@
   $('#emoji-grid').addEventListener('click', (e) => { const c = e.target.closest('[data-ins-emoji]'); if (c) insertAtCursor(msgInput, c.dataset.insEmoji); });
   $('#btn-send-msg').addEventListener('click', sendCurrentMessage);
   $('#composer-context-cancel').addEventListener('click', () => { state.replyTo = null; if (state.editingMsg) { state.editingMsg = null; msgInput.value = state.drafts[state.activeChatId] || ''; toggleSendVoiceButton(); } updateComposerContext(); });
+  $('#btn-attach-media').addEventListener('click', () => $('#media-upload-input').click());
+  $('#media-upload-input').addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length) await uploadAndSendFiles(files);
+  });
   $('#btn-attach-file').addEventListener('click', () => $('#file-upload-input').click());
   $('#file-upload-input').addEventListener('change', (e) => { const f = e.target.files?.[0]; if (f) uploadAndSendFile(f, false); e.target.value = ''; });
   $('#chat-pane').addEventListener('dragover', (e) => e.preventDefault());
-  $('#chat-pane').addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer?.files?.[0]; if (f && state.activeChatId) uploadAndSendFile(f, false); });
+  $('#chat-pane').addEventListener('drop', (e) => { e.preventDefault(); const files = Array.from(e.dataTransfer?.files || []); if (files.length && state.activeChatId) uploadAndSendFiles(files); });
   $('#btn-voice-record').addEventListener('click', startVoiceRecording);
   $('#btn-voice-cancel').addEventListener('click', () => stopVoiceRecording(false));
   $('#btn-voice-send').addEventListener('click', () => stopVoiceRecording(true));
