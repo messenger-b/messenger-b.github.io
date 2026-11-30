@@ -236,3 +236,11 @@ Executed synthetic tests in rolled-back transactions (no real user messages/file
 - 11 options accepted; duplicate options rejected.
 - get_chat_activity returned 1 row for a member and 0 rows for a non-member (only counts were selected; no real message content was output).
 - Catalog confirms authenticated cannot SELECT/INSERT/DELETE poll_votes; authenticated can SELECT polls but cannot INSERT/UPDATE polls. All four RPCs are authenticated-only; anon EXECUTE=false.
+
+
+## Final poll-hardening branch snapshot
+
+- Current branch head: `b78583c881c08107cd2aa829c53dd1ed604d9de3`.
+- PR #4 remains open, draft, unmerged, mergeable=true; 15 changed files; no GitHub Actions run for the checked head.
+- Applied migrations now extend through `20261130170753`; current public SECURITY DEFINER inventory is 38 total, 38 empty search_path, missing=0, anon EXECUTE=0, authenticated EXECUTE=30.
+- messenger-files is still public=true; the Storage policy migration remains staged only.
