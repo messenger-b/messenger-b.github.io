@@ -185,3 +185,11 @@ Executed checks: function exists and is SECURITY DEFINER with empty search_path;
 - Security Advisor currently reports 25 authenticated-executable SECURITY DEFINER warnings and one Auth warning for disabled leaked-password protection. The previous count of 24 predates creation of the guarded set_chat_pinned_message RPC.
 - Current Storage buckets: alce-private is private with 0 objects; messenger-files remains public with 15 objects.
 - Aggregate PIN state: 0 configured app-lock PINs, 0 bcrypt hashes, 0 legacy plaintext values.
+
+
+## Final PR snapshot
+
+- PR: https://github.com/messenger-b/messenger-b.github.io/pull/4
+- Current branch head at final snapshot: `2344089bbb72d1ae1950acda3142f95083044804`.
+- PR #4: open, draft, unmerged, mergeable=true; 12 changed files; no CI workflow run was present for the checked head.
+- Production main was not changed by this branch. GitHub Pages therefore does not yet include branch documentation/migrations; applied Supabase migrations are already live.
