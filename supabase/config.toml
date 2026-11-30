@@ -1,0 +1,6 @@
+project_id = "snpdhynodoetuknfvpob"
+
+[functions.mcp-secure]
+# OAuth discovery requests must reach the function without an existing JWT.
+# withOAuthProtectedResource + withSupabase({ auth: "user" }) validate access.
+verify_jwt = false
