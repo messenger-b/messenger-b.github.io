@@ -1112,6 +1112,43 @@
       const alceLegalCategories = ['OG', 'PP', 'PM', 'CA', 'SA', 'SC', 'COI', 'MG', 'BU', 'RC'];
       const alceActs = ['Гражданство', 'Юридическое лицо', 'Служебный статус'];
 
+      if (method === 'GET' && pathname === '/api/alce/reviewer-scope') {
+        const { data, error } = await sb.from('alce_reviewers')
+          .select('service_type').eq('user_id', me.id).eq('is_active', true);
+        if (error) return jsonRes({ error: error.message }, 403);
+        return jsonRes({ services: (data || []).map((row) => row.service_type) });
+      }
+
+      if (method === 'GET' && pathname === '/api/alce/reviewers') {
+        if (me.role !== 'admin') return jsonRes({ error: 'Доступ только для администратора' }, 403);
+        const { data, error } = await sb.from('alce_reviewers')
+          .select('id, user_id, service_type, is_active, profiles(username, display_name)')
+          .order('created_at', { ascending: false });
+        if (error) return jsonRes({ error: error.message }, 403);
+        return jsonRes({ reviewers: data || [] });
+      }
+
+      if (method === 'POST' && pathname === '/api/alce/reviewers') {
+        if (me.role !== 'admin') return jsonRes({ error: 'Доступ только для администратора' }, 403);
+        const userId = String(body.userId || '');
+        const serviceType = body.serviceType ? String(body.serviceType) : null;
+        if (!userId || (serviceType && !alceTypes.includes(serviceType))) {
+          return jsonRes({ error: 'Выберите пользователя и допустимое направление' }, 400);
+        }
+        const { data, error } = await sb.from('alce_reviewers')
+          .insert({ user_id: userId, service_type: serviceType, is_active: true })
+          .select('id, user_id, service_type, is_active').single();
+        if (error) return jsonRes({ error: error.message }, 400);
+        return jsonRes({ reviewer: data }, 201);
+      }
+
+      if (method === 'DELETE' && (m = pathname.match(/^\/api\/alce\/reviewers\/(\d+)$/))) {
+        if (me.role !== 'admin') return jsonRes({ error: 'Доступ только для администратора' }, 403);
+        const { error } = await sb.from('alce_reviewers').delete().eq('id', Number(m[1]));
+        if (error) return jsonRes({ error: error.message }, 400);
+        return jsonRes({ ok: true });
+      }
+
       if (method === 'GET' && pathname === '/api/alce/applications') {
         let q = sb.from('alce_applications')
           .select('id, tracking_code, applicant_id, service_type, form_data, attachment_paths, status, assigned_reviewer_id, public_message, created_at, updated_at')
@@ -1141,7 +1178,7 @@
         try {
           const passportCode = () => {
             const value = textField('passportCode', 80);
-            if (!/^7Б-[A-Z0-9-]{3,30}$/i.test(value)) throw new Error('Укажите корректный код паспорта 7Б (формат 7Б-XXXX)');
+            if (value.length < 2) throw new Error('Укажите код паспорта гражданина 7 «Б» класса');
             return value;
           };
 
