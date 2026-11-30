@@ -193,3 +193,16 @@ Executed checks: function exists and is SECURITY DEFINER with empty search_path;
 - Current branch head at final snapshot: `2344089bbb72d1ae1950acda3142f95083044804`.
 - PR #4: open, draft, unmerged, mergeable=true; 12 changed files; no CI workflow run was present for the checked head.
 - Production main was not changed by this branch. GitHub Pages therefore does not yet include branch documentation/migrations; applied Supabase migrations are already live.
+
+
+## Group leave/remove RPC restored and secured — 2026-12-01
+
+Additional production migration: `secure_remove_group_member_rpc_20261201` (database version `20261130165845`), GitHub file `supabase/migrations/20261130165845_secure_remove_group_member_rpc_20261201.sql`.
+
+The bridge's DELETE /api/chats/{id}/members/{userId} route called `remove_group_member`, but no matching function existed in the live public schema or repository SQL. The migration restores it with conservative authority rules:
+- regular member may leave their own user-created group;
+- owner may remove admins/members; group admin may remove regular members only;
+- no one may remove the owner;
+- owner cannot self-leave until an explicit ownership-transfer flow is defined (no transfer RPC/UI existed, and no new owner is invented).
+
+Executed in rolled-back transactions against the existing group membership metadata (no message/file content used): owner removes regular member = success; regular member self-leave = success; regular member removing another = denied; owner self-leave = denied. No membership changes persisted.
