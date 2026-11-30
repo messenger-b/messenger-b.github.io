@@ -1,0 +1,152 @@
+
+> messenger-b@2.0.0 test
+> node --test tests/*.test.mjs
+
+TAP version 13
+# Subtest: desktop chat message list spans the full chat pane
+ok 1 - desktop chat message list spans the full chat pane
+  ---
+  duration_ms: 1.316326
+  type: 'test'
+  ...
+# Subtest: desktop composer width follows the expanded chat layout
+ok 2 - desktop composer width follows the expanded chat layout
+  ---
+  duration_ms: 0.181613
+  type: 'test'
+  ...
+# Subtest: mobile rules remain separately scoped
+ok 3 - mobile rules remain separately scoped
+  ---
+  duration_ms: 0.239059
+  type: 'test'
+  ...
+# Subtest: settings expose a direct background Push connect action
+ok 4 - settings expose a direct background Push connect action
+  ---
+  duration_ms: 1.052971
+  type: 'test'
+  ...
+# Subtest: Push test click attempts subscription creation and reports AbortError accurately
+ok 5 - Push test click attempts subscription creation and reports AbortError accurately
+  ---
+  duration_ms: 0.549004
+  type: 'test'
+  ...
+# Subtest: asset cache and query versions are bumped together
+ok 6 - asset cache and query versions are bumped together
+  ---
+  duration_ms: 0.128873
+  type: 'test'
+  ...
+# Subtest: all browser JavaScript parses
+ok 7 - all browser JavaScript parses
+  ---
+  duration_ms: 14.506541
+  type: 'test'
+  ...
+# Subtest: fresh schema embeds exactly the upgrade migration
+ok 8 - fresh schema embeds exactly the upgrade migration
+  ---
+  duration_ms: 0.215072
+  type: 'test'
+  ...
+# Subtest: client RPC calls are all granted explicitly by the migration
+ok 9 - client RPC calls are all granted explicitly by the migration
+  ---
+  duration_ms: 1.195985
+  type: 'test'
+  ...
+# Subtest: public signup never promotes the first registrant
+ok 10 - public signup never promotes the first registrant
+  ---
+  duration_ms: 1.150667
+  type: 'test'
+  ...
+# Subtest: private Storage is enforced by membership-scoped object policies
+ok 11 - private Storage is enforced by membership-scoped object policies
+  ---
+  duration_ms: 0.528052
+  type: 'test'
+  ...
+# Subtest: anonymous poll vote rows are never queried by the browser
+ok 12 - anonymous poll vote rows are never queried by the browser
+  ---
+  duration_ms: 0.401943
+  type: 'test'
+  ...
+# Subtest: poll message and metadata are created atomically
+ok 13 - poll message and metadata are created atomically
+  ---
+  duration_ms: 0.344417
+  type: 'test'
+  ...
+# Subtest: PIN is hashed, rate-limited, and excluded from normal settings reads
+ok 14 - PIN is hashed, rate-limited, and excluded from normal settings reads
+  ---
+  duration_ms: 0.798999
+  type: 'test'
+  ...
+# Subtest: Web Push subscription is created only on explicit action and native APK uses FCM
+ok 15 - Web Push subscription is created only on explicit action and native APK uses FCM
+  ---
+  duration_ms: 0.469224
+  type: 'test'
+  ...
+# Subtest: Android notification channel matches server FCM payload
+ok 16 - Android notification channel matches server FCM payload
+  ---
+  duration_ms: 0.965669
+  type: 'test'
+  ...
+# Subtest: server push is scoped to chat members and has a per-device idempotency ledger
+ok 17 - server push is scoped to chat members and has a per-device idempotency ledger
+  ---
+  duration_ms: 0.704497
+  type: 'test'
+  ...
+# Subtest: Service Worker groups by stable chat tag and suppresses duplicate message IDs
+ok 18 - Service Worker groups by stable chat tag and suppresses duplicate message IDs
+  ---
+  duration_ms: 0.414412
+  type: 'test'
+  ...
+# Subtest: unread activity counts messages after a NULL/zero read cursor
+ok 19 - unread activity counts messages after a NULL/zero read cursor
+  ---
+  duration_ms: 0.351668
+  type: 'test'
+  ...
+# Subtest: privilege hardening revokes broad EXECUTE and re-grants only allowlisted RPCs
+ok 20 - privilege hardening revokes broad EXECUTE and re-grants only allowlisted RPCs
+  ---
+  duration_ms: 0.903265
+  type: 'test'
+  ...
+# Subtest: client config contains only the publishable key, not server credentials
+ok 21 - client config contains only the publishable key, not server credentials
+  ---
+  duration_ms: 4.740885
+  type: 'test'
+  ...
+# Subtest: homework date parser handles Russian months and numeric dates safely
+ok 22 - homework date parser handles Russian months and numeric dates safely
+  ---
+  duration_ms: 4.152953
+  type: 'test'
+  ...
+# Subtest: homework date parser is loaded before the main application
+ok 23 - homework date parser is loaded before the main application
+  ---
+  duration_ms: 1.20618
+  type: 'test'
+  ...
+1..23
+# tests 23
+# suites 0
+# pass 23
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 150.240669

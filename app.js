@@ -78,6 +78,9 @@
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
   let webPushSubscribePromise = null;
+  let notifStatusCheckId = 0;
+  let lastWebPushError = '';
+  let webPushServerSaved = null;
   let appLocked = false;
   let initializedAppUserId = null;
   let appInitPromise = null;
@@ -307,29 +310,93 @@
     const supported = 'Notification' in window;
     const perm = supported ? Notification.permission : 'unsupported';
     const dismissed = localStorage.getItem('mb_notif_dismissed') === '1';
+    const enablePushBtn = $('#btn-enable-push');
+    const statusEl = $('#notif-perm-status');
+    const checkId = ++notifStatusCheckId;
+
     $('#notif-prompt-banner')?.classList.toggle('hidden', !(supported && perm === 'default' && !dismissed));
     $('#mobile-notif-btn')?.classList.toggle('hidden', !(supported && perm === 'default'));
-    const statusEl = $('#notif-perm-status');
-    if (statusEl) {
-      statusEl.textContent = !supported
-        ? 'Этот браузер не поддерживает системные уведомления'
-        : perm === 'granted'
-          ? 'Разрешены в браузере. Проверяем фоновую Push-подписку…'
-          : perm === 'denied'
-            ? 'Заблокированы в настройках браузера — разрешите для этого сайта'
-            : 'Нажмите переключатель, чтобы разрешить системные уведомления';
-      if (supported && perm === 'granted' && 'serviceWorker' in navigator && 'PushManager' in window) {
-        navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((sub) => {
-          if (!statusEl.isConnected) return;
-          const configured = Boolean(window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY);
-          statusEl.textContent = sub
-            ? 'Разрешены. Фоновая Push-подписка активна на этом устройстве'
-            : configured
-              ? 'Разрешены, но Push-подписка ещё не создана. Нажмите «Включить»'
-              : 'Разрешены только системные уведомления открытого приложения; серверный Push ещё не настроен';
-        }).catch(() => {});
-      }
+    if (enablePushBtn) enablePushBtn.classList.add('hidden');
+
+    if (!statusEl) return;
+    if (!supported) {
+      statusEl.textContent = 'Этот браузер не поддерживает системные уведомления.';
+      return;
     }
+    if (window.__MB_NATIVE_PUSH__) {
+      statusEl.textContent = 'Нативные уведомления Android управляются через Firebase FCM.';
+      return;
+    }
+    if (perm === 'denied') {
+      statusEl.textContent = 'Уведомления заблокированы в браузере. Разрешите их в настройках сайта.';
+      return;
+    }
+    if (perm !== 'granted') {
+      statusEl.textContent = 'Нажмите переключатель, чтобы разрешить системные уведомления.';
+      return;
+    }
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      statusEl.textContent = 'Браузер разрешает уведомления только пока приложение открыто: Web Push не поддерживается.';
+      return;
+    }
+
+    statusEl.textContent = 'Разрешение браузера получено. Проверяем фоновую Push-подписку…';
+    const publicKey = window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY || '';
+    if (!publicKey) {
+      statusEl.textContent = 'Разрешение браузера получено, но публичный VAPID-ключ не задан. Фоновый Push не настроен.';
+      return;
+    }
+
+    navigator.serviceWorker.ready
+      .then(async (registration) => {
+        const subscription = await registration.pushManager.getSubscription();
+        if (checkId !== notifStatusCheckId || !statusEl.isConnected) return;
+        if (subscription) {
+          if (webPushServerSaved === true) {
+            lastWebPushError = '';
+            statusEl.textContent = 'Фоновая Push-подписка создана и привязана к Supabase.';
+            if (enablePushBtn) enablePushBtn.classList.add('hidden');
+          } else {
+            statusEl.textContent = lastWebPushError
+              ? `Подписка браузера есть, но Supabase её не сохранил: ${lastWebPushError}`
+              : 'Подписка найдена в браузере. Нажмите кнопку ниже, чтобы проверить привязку к серверу.';
+            if (enablePushBtn) {
+              enablePushBtn.textContent = 'Повторно привязать Push';
+              enablePushBtn.classList.remove('hidden');
+            }
+          }
+        } else {
+          if (enablePushBtn) enablePushBtn.textContent = 'Подключить фоновый Push';
+          statusEl.textContent = lastWebPushError
+            ? `Подписка не создана: ${lastWebPushError}`
+            : 'Разрешение браузера есть, но фоновая Push-подписка не создана. Нажмите «Подключить фоновый Push».'.replace(/\.$/, '');
+          if (enablePushBtn) enablePushBtn.classList.remove('hidden');
+        }
+      })
+      .catch((error) => {
+        if (checkId !== notifStatusCheckId || !statusEl.isConnected) return;
+        lastWebPushError = describeWebPushError(error);
+        statusEl.textContent = `Не удалось проверить Service Worker: ${lastWebPushError}`;
+        if (enablePushBtn) enablePushBtn.classList.remove('hidden');
+      });
+  }
+
+  function describeWebPushError(error) {
+    const name = String(error?.name || 'Error');
+    const message = String(error?.message || error || 'Неизвестная ошибка');
+    if (name === 'AbortError' || /push service/i.test(message)) {
+      return 'Chrome отклонил регистрацию на стороне Push Service (AbortError). Запрос ещё не дошёл до Supabase. Проверьте Сервисы Google Play и попробуйте повторить подключение в Chrome без VPN или прокси.';
+    }
+    if (name === 'NotAllowedError') {
+      return 'Браузер не разрешил создать Push-подписку. Проверьте разрешение уведомлений для этого сайта.';
+    }
+    if (name === 'InvalidAccessError' || /applicationServerKey|vapid/i.test(message)) {
+      return 'Браузер отклонил VAPID-ключ. Проверьте, что в config.js указан именно публичный VAPID-ключ.';
+    }
+    if (/claim_push_subscription|function .* not found|schema cache/i.test(message)) {
+      return `Push-подписка создана браузером, но Supabase не сохранил её: ${message}`;
+    }
+    return `${name}: ${message}`;
   }
 
   function urlBase64ToUint8Array(base64String) {
@@ -351,17 +418,27 @@
       let subscription = await registration.pushManager.getSubscription();
       if (!subscription && create) {
         // This is reached only from the user's explicit enable action.
+        const applicationServerKey = urlBase64ToUint8Array(publicKey);
+        if (applicationServerKey.length !== 65 || applicationServerKey[0] !== 4) {
+          throw new Error('Публичный VAPID-ключ должен быть uncompressed P-256 (65 байт).');
+        }
         subscription = await registration.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(publicKey),
+          applicationServerKey,
         });
       }
       if (!subscription) return false;
       const result = await api('/api/push/subscription', { method: 'POST', body: subscription.toJSON() });
-      return Boolean(result.ok);
+      webPushServerSaved = Boolean(result.ok);
+      if (!webPushServerSaved) throw new Error('Supabase не подтвердил сохранение Push-подписки.');
+      return true;
     })();
 
     try { return await webPushSubscribePromise; }
+    catch (error) {
+      webPushServerSaved = false;
+      throw error;
+    }
     finally { webPushSubscribePromise = null; }
   }
 
@@ -390,15 +467,54 @@
     catch (err) { console.warn('[Notifications] Не удалось сохранить настройку:', err); }
 
     if (pushReady) {
+      lastWebPushError = '';
       toast('Системные уведомления и фоновая Push-подписка включены', 'success');
     } else if (subscriptionError) {
-      const message = String(subscriptionError?.message || subscriptionError || 'ошибка браузера');
-      toast(`Открытые уведомления включены, но Push не зарегистрирован: ${message}`, 'error');
+      const message = describeWebPushError(subscriptionError);
+      lastWebPushError = message;
+      const statusEl = $('#notif-perm-status');
+      if (statusEl) statusEl.textContent = message;
+      updateNotifPromptUI();
+      toast(`Открытые уведомления доступны, но фоновый Push не подключён. ${message}`, 'error');
     } else {
-      toast('Уведомления включены для открытого приложения. Фоновая Push-подписка пока не создана.', 'info');
+      toast('Разрешение на уведомления включено. Фоновая Push-подписка пока не создана — подключите её отдельной кнопкой.', 'info');
     }
+    updateNotifPromptUI();
     sendSystemNotification('Мессенджер Б', 'Уведомления подключены');
     return true;
+  }
+
+  async function enableWebPushFromSettings() {
+    if (window.__MB_NATIVE_PUSH__) {
+      if (typeof window.__enableNativePush === 'function') return window.__enableNativePush();
+      toast('Нативный модуль Firebase не найден в этой сборке Android.', 'error');
+      return false;
+    }
+    if (!('Notification' in window)) {
+      toast('Этот браузер не поддерживает системные уведомления.', 'error');
+      return false;
+    }
+    if (Notification.permission !== 'granted') return requestAndEnableNotifications();
+
+    try {
+      const ready = await ensureWebPushSubscription({ create: true });
+      if (!ready) {
+        updateNotifPromptUI();
+        toast('Push-подписка не создана. Проверьте публичный VAPID-ключ и поддержку Web Push в браузере.', 'error');
+        return false;
+      }
+      lastWebPushError = '';
+      await saveSettingPatch({ desktopNotifications: true });
+      updateNotifPromptUI();
+      toast('Фоновая Push-подписка создана и сохранена в Supabase.', 'success');
+      return true;
+    } catch (error) {
+      const message = describeWebPushError(error);
+      lastWebPushError = message;
+      updateNotifPromptUI();
+      toast(message, 'error');
+      return false;
+    }
   }
 
   async function api(url, options = {}) {
@@ -2392,7 +2508,13 @@
       initializedAppUserId = userId;
 
       if (window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY && 'Notification' in window && Notification.permission === 'granted') {
-        ensureWebPushSubscription({ create: false }).catch((err) => console.warn('[Web Push] Existing subscription sync:', err));
+        ensureWebPushSubscription({ create: false })
+          .then(() => updateNotifPromptUI())
+          .catch((err) => {
+            lastWebPushError = describeWebPushError(err);
+            console.warn('[Web Push] Existing subscription sync:', err);
+            updateNotifPromptUI();
+          });
       }
       const requestedChatId = Number(new URLSearchParams(location.search).get('openChat'));
       const requestedChat = requestedChatId ? state.chats.find((c) => Number(c.id) === requestedChatId) : null;
@@ -2811,6 +2933,7 @@
     saveSettingPatch({ desktopNotifications: e.target.checked });
   });
   $('#btn-test-sound').addEventListener('click', playNotificationSound);
+  $('#btn-enable-push')?.addEventListener('click', enableWebPushFromSettings);
   $('#btn-test-notif')?.addEventListener('click', async () => {
     if (!('Notification' in window)) { toast('Браузер не поддерживает уведомления', 'error'); return; }
     if (Notification.permission !== 'granted') {
@@ -2818,14 +2941,23 @@
       if (!enabled) return;
     }
     try {
-      const pushReady = await ensureWebPushSubscription();
-      if (!pushReady) { toast('Сначала настройте VAPID и включите Push-подписку', 'error'); return; }
+      const pushReady = await ensureWebPushSubscription({ create: true });
+      if (!pushReady) {
+        updateNotifPromptUI();
+        toast('Фоновая Push-подписка отсутствует. Нажмите «Подключить фоновый Push» и проверьте состояние браузера.', 'error');
+        return;
+      }
       const result = await api('/api/push/test', { method: 'POST', body: {} });
       const sent = Number(result?.sent || 0);
       const failed = Number(result?.failed || 0);
       if (sent > 0) toast(`Push принят каналами доставки: ${sent}. Ошибок: ${failed}.`, failed ? 'info' : 'success');
       else toast('Подписка есть, но ни один Push не был доставлен. Проверьте конфигурацию VAPID/FCM и журналы Edge Function.', 'error');
-    } catch (err) { toast(err.message || 'Тестовый Push не отправлен', 'error'); }
+    } catch (err) {
+      const message = describeWebPushError(err);
+      lastWebPushError = message;
+      updateNotifPromptUI();
+      toast(message || 'Тестовый Push не отправлен', 'error');
+    }
   });
   $('#mobile-notif-btn')?.addEventListener('click', requestAndEnableNotifications);
   $('#btn-enable-notif-banner')?.addEventListener('click', requestAndEnableNotifications);

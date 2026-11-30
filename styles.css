@@ -986,3 +986,56 @@ body.compact .chat-item .avatar { width: 38px; height: 38px; font-size: 14px; }
   .chat-header-name-row h3 { font-size: 14px; }
   .msg-bubble { max-width: calc(100vw - 64px); font-size: 14px; }
 }
+
+
+/* ==================== DESKTOP BROWSER — FULL-WIDTH CHAT ==================== */
+@media (min-width: 821px) and (hover: hover) and (pointer: fine) {
+  /* The old 800px message column left most of a widescreen chat unused.
+     Let incoming and outgoing rows sit on the actual left/right edges. */
+  .messages-scroll {
+    padding-inline: clamp(22px, 2.4vw, 54px);
+    padding-top: 18px;
+    padding-bottom: 14px;
+  }
+  .messages-list {
+    width: 100%;
+    max-width: none;
+    margin-inline: 0;
+    gap: 7px;
+  }
+  .msg-row {
+    width: fit-content;
+    max-width: min(88%, 1420px);
+    gap: 10px;
+  }
+  .msg-row.in { margin-right: auto; }
+  .msg-row.out { margin-left: auto; }
+  .msg-bubble {
+    min-width: 104px;
+    max-width: min(100%, 1240px);
+    padding: 10px 15px 8px;
+  }
+  .msg-row.group-middle .msg-bubble,
+  .msg-row.group-end .msg-bubble { padding-top: 8px; }
+  .msg-image {
+    max-width: min(42vw, 520px);
+    max-height: 520px;
+  }
+  .voice-player { min-width: 260px; max-width: min(42vw, 560px); }
+  .poll-card { min-width: 280px; max-width: min(100%, 560px); }
+  .msg-reply-text { max-width: min(46vw, 680px); }
+  .composer-wrap { padding-inline: clamp(18px, 2.4vw, 54px); }
+  .composer-shell { width: min(100%, 1120px); max-width: 1120px; }
+}
+
+@media (min-width: 821px) and (max-width: 1100px) and (hover: hover) and (pointer: fine) {
+  .messages-scroll { padding-inline: 18px; }
+  .msg-row { max-width: 92%; }
+  .msg-image { max-width: min(48vw, 420px); }
+  .composer-shell { max-width: 920px; }
+}
+
+
+/* Push diagnostics remain readable on both browser and mobile settings views. */
+#notif-perm-status { display: block; max-width: 820px; line-height: 1.45; overflow-wrap: anywhere; }
+#btn-enable-push { white-space: normal; }
