@@ -214,3 +214,25 @@ Executed in rolled-back transactions against the existing group membership metad
 - SECURITY DEFINER inventory is now 34 total, 34 empty search_path, 0 missing, anon EXECUTE=0, authenticated EXECUTE=26.
 - PR #4 latest branch head at this update: `a9bb9c518eef0d96373d22772a88295252f1fa07`; open/draft/unmerged, mergeable=true, 13 changed files; no Actions run.
 - Group owner cannot leave until a transfer-ownership workflow is explicitly defined; do not auto-assign a new owner.
+
+
+## Poll privacy and missing poll/activity RPCs — 2026-12-01
+
+Two production migrations applied:
+- `secure_poll_rpcs_and_aggregate_anonymous_votes_20261201` (version `20261130170520`), GitHub file `supabase/migrations/20261130170520_secure_poll_rpcs_and_aggregate_anonymous_votes_20261201.sql`.
+- `remove_unconfirmed_poll_option_limits_20261201` (version `20261130170753`), GitHub file `supabase/migrations/20261130170753_remove_unconfirmed_poll_option_limits_20261201.sql`.
+
+Findings and fixes:
+- The bridge called create_poll_message, toggle_poll_vote, get_poll_results and get_chat_activity, but none existed in the live public schema. All four RPCs are now implemented with empty search_path and authenticated-only EXECUTE.
+- Previous poll_votes SELECT policy exposed raw user_id rows to any chat member, including for anonymous polls. Direct SELECT/INSERT/UPDATE/DELETE on poll_votes is now revoked from authenticated. Vote identities are never returned by the browser API; get_poll_results returns only per-option totals, the caller's own option indices, and total voter count.
+- Direct INSERT/UPDATE/DELETE on polls is revoked; metadata SELECT remains for chat members. Poll creation now occurs atomically through create_poll_message after checking can_post_in_chat, same-chat reply target, nonempty unique options and valid JSON.
+- toggle_poll_vote verifies chat membership, non-deleted/open poll, valid option index, and enforces single-choice vs multiple-choice behavior under a row lock.
+- get_chat_activity returns last-message summary/unread count only for chat memberships supplied by the caller; non-members receive no rows. This replaces the bridge's N+1 fallback queries when the RPC exists.
+- The follow-up removed arbitrary maximum option count/text length because the current poll UI does not specify those limits. Minimum two options, nonempty strings and uniqueness remain.
+
+Executed synthetic tests in rolled-back transactions (no real user messages/files used and no test rows persisted):
+- Anonymous single-choice poll: two members voted different options; each caller received only their own my_votes, vote_counts [1,1], total_voters 2.
+- Anonymous multiple-choice poll: one member voted two options; counts [1,1], my_votes [0,1], total_voters 1; toggling one option off updated to [0,1] and my_votes [1].
+- 11 options accepted; duplicate options rejected.
+- get_chat_activity returned 1 row for a member and 0 rows for a non-member (only counts were selected; no real message content was output).
+- Catalog confirms authenticated cannot SELECT/INSERT/DELETE poll_votes; authenticated can SELECT polls but cannot INSERT/UPDATE polls. All four RPCs are authenticated-only; anon EXECUTE=false.
