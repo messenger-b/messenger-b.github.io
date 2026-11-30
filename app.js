@@ -57,6 +57,9 @@
     schedule: [],
     selectedDay: (() => { const d = new Date().getDay(); return d >= 1 && d <= 6 ? d : 1; })(),
     homework: [],
+    alceApplications: [],
+    alceReviewerServices: [],
+    alceActiveService: null,
     hwFilter: 'active',
     deferredInstallPrompt: null,
     mediaRecorder: null,
@@ -1038,6 +1041,7 @@
       if (state.activeSection === 'widgets') tasks.push(loadFriends());
       if (state.activeSection === 'schedule') tasks.push(loadSchedule());
       if (state.activeSection === 'homework') tasks.push(loadHomework());
+      if (state.activeSection === 'alce') tasks.push(loadAlceApplications());
       await Promise.allSettled(tasks);
     } finally {
       liveSyncInFlight = false;
@@ -2420,6 +2424,180 @@
     }).join('');
   }
 
+  // ==================== ALCE APPLICATIONS ====================
+  const ALCE_SERVICE_LABELS = {
+    passport: 'Внутренний паспорт',
+    legal_entity: 'Оформление юридического лица',
+    employment: 'Трудоустройство в государственных службах',
+    civil_status_recall: 'Отзыв актов гражданского состояния',
+  };
+  const ALCE_STATUS_LABELS = {
+    submitted: 'Подано', in_review: 'На рассмотрении', needs_info: 'Нужны сведения',
+    approved: 'Одобрено', rejected: 'Отклонено', withdrawn: 'Отозвано',
+  };
+  const ALCE_SERVICE_OPTIONS = [
+    'Аппарат Президента', 'Аппарат государственного секретаря',
+    'Департамент цифрового развития', 'Департамент внутренних дел',
+    'Департамент образования', 'Дипломатическая служба',
+    'Военная служба', 'Модерация',
+  ];
+  const ALCE_ACT_OPTIONS = ['Гражданство', 'Юридическое лицо', 'Служебный статус'];
+  const ALCE_CATEGORY_OPTIONS = [
+    ['OG', 'Группа организаций (OG)'], ['PP', 'Политическая партия (PP)'],
+    ['PM', 'Политическое движение (PM)'], ['CA', 'Конкурсная ассоциация (CA)'],
+    ['SA', 'Спортивная ассоциация (SA)'], ['SC', 'Спортивный комитет (SC)'],
+    ['COI', 'Сообщество по интересам (COI)'], ['MG', 'Медиа-группа (MG)'],
+    ['BU', 'Вещательный союз (BU)'], ['RC', 'Религиозное сообщество (RC)'],
+  ];
+
+  async function loadAlceApplications() {
+    const data = await api('/api/alce/applications');
+    state.alceApplications = data.applications || [];
+    renderAlceApplications();
+  }
+
+  async function loadAlceReviewerScope() {
+    try {
+      const data = await api('/api/alce/reviewer-scope');
+      state.alceReviewerServices = data.services || [];
+    } catch { state.alceReviewerServices = []; }
+  }
+
+  function renderAlceApplications() {
+    const list = $('#alce-applications-list');
+    if (!list) return;
+    if (!state.alceApplications.length) {
+      list.innerHTML = '<div class="muted small">Заявлений пока нет. Выберите услугу выше, чтобы подать первое обращение.</div>';
+      return;
+    }
+    list.innerHTML = state.alceApplications.map((app) => {
+      const form = app.form_data || {};
+      const detail = app.service_type === 'legal_entity' ? form.organizationName
+        : app.service_type === 'passport' ? form.fullName
+        : app.service_type === 'employment' ? (Array.isArray(form.services) ? form.services.join(', ') : '')
+        : (Array.isArray(form.acts) ? form.acts.join(', ') : '');
+      const status = ALCE_STATUS_LABELS[app.status] || app.status;
+      const reviewer = state.alceReviewerServices.some((x) => !x || x === app.service_type);
+      const isAssigned = !app.assigned_reviewer_id || app.assigned_reviewer_id === state.user?.id;
+      return `<article class="alce-application-card">
+        <div class="alce-application-top"><div><div class="alce-tracking">${escapeHtml(app.tracking_code)}</div><strong>${escapeHtml(ALCE_SERVICE_LABELS[app.service_type] || app.service_type)}</strong></div>
+          <span class="alce-status alce-status-${escapeHtml(app.status)}">${escapeHtml(status)}</span></div>
+        <p class="muted small">${escapeHtml(detail || 'Заявление отправлено')} · ${escapeHtml(formatShortDateTime(toMsSafe(app.created_at)))}</p>
+        ${app.public_message ? `<div class="alce-public-message">${escapeHtml(app.public_message)}</div>` : ''}
+        <div class="inline-actions"><button type="button" class="btn btn-sm btn-ghost" data-alce-events="${escapeHtml(app.id)}">История обработки</button>
+        ${reviewer && isAssigned && state.alceReviewerServices.length ? `<button type="button" class="btn btn-sm btn-primary" data-alce-review="${escapeHtml(app.id)}">Обработать</button>` : ''}</div>
+        <div class="alce-events hidden" id="alce-events-${escapeHtml(app.id)}"></div>
+        <div class="alce-review-panel hidden" id="alce-review-${escapeHtml(app.id)}">
+          <label class="field"><span>Новый статус</span><select class="select-input" data-alce-status><option value="in_review">На рассмотрении</option><option value="needs_info">Запросить сведения</option><option value="approved">Одобрить</option><option value="rejected">Отклонить</option><option value="withdrawn">Отозвать</option></select></label>
+          <label class="field"><span>Сообщение заявителю</span><textarea rows="2" data-alce-public-message maxlength="1000" placeholder="Комментарий или перечень недостающих сведений"></textarea></label>
+          <button type="button" class="btn btn-primary btn-sm" data-alce-save-review="${escapeHtml(app.id)}">Сохранить решение</button>
+        </div>
+      </article>`;
+    }).join('');
+  }
+
+  function toMsSafe(value) {
+    const stamp = value ? new Date(value).getTime() : Date.now();
+    return Number.isFinite(stamp) ? stamp : Date.now();
+  }
+
+  function renderAlceForm(serviceType) {
+    const container = $('#alce-form-container');
+    if (!container) return;
+    state.alceActiveService = serviceType;
+    const passportField = `<label class="field"><span>Код паспорта гражданина 7 «Б» класса *</span><input type="text" name="passportCode" maxlength="80" required placeholder="Код из внутреннего паспорта"></label>`;
+    let fields = '';
+    if (serviceType === 'passport') {
+      fields = `<div class="form-grid-2"><label class="field"><span>Имя и фамилия *</span><input name="fullName" type="text" maxlength="160" required autocomplete="name"></label>
+        <label class="field"><span>Псевдоним *</span><input name="pseudonym" type="text" maxlength="80" required></label></div>
+        <div class="form-grid-2"><label class="field"><span>Дата рождения *</span><input name="birthDate" type="date" required></label>
+        <label class="field"><span>Контакт для получения документа</span><input name="contact" type="text" maxlength="180" placeholder="Как с вами связаться"></label></div>
+        <label class="field"><span>Фото для паспорта *</span><input name="photo" type="file" accept="image/*" data-alce-file="photo" required><small class="muted">Квадратное фото 1:1, до 10 МБ.</small></label>
+        <label class="field"><span>Подпись (изображение, необязательно)</span><input name="signature" type="file" accept="image/*" data-alce-file="signature"><small class="muted">Можно приложить изображение подписи.</small></label>
+        <label class="field"><span>Подпись текстом (необязательно)</span><input name="signatureText" type="text" maxlength="500" placeholder="Введите подпись текстом"></label>`;
+    } else if (serviceType === 'legal_entity') {
+      fields = `${passportField}<label class="field"><span>Название организации *</span><input name="organizationName" type="text" maxlength="120" required></label>
+        <label class="field"><span>Категория организации *</span><select class="select-input" name="category" required><option value="">Выберите категорию</option>${ALCE_CATEGORY_OPTIONS.map(([code,label]) => `<option value="${code}">${escapeHtml(label)}</option>`).join('')}</select></label>
+        <label class="field"><span>Сколько допускается руководителей? *</span><select class="select-input" name="leaderCount" required><option value="">Выберите вариант</option><option value="one">Один руководитель (только я)</option><option value="multiple">Несколько руководителей (я и другие)</option></select></label>
+        <label class="field" id="alce-col-leaders-wrap"><span>Коды паспортов остальных руководителей</span><textarea name="coLeaderPassportCodes" rows="2" maxlength="600" placeholder="Укажите коды, если руководителей несколько"></textarea></label>
+        <label class="field"><span>Право избрания руководства *</span><select class="select-input" name="leadershipElection" required><option value="">Выберите вариант</option><option value="elected">Руководство в организации избирается</option><option value="not_elected">Руководство к организации не избирается</option></select></label>
+        <label class="field"><span>Логотип организации *</span><input name="logo" type="file" accept="image/*" data-alce-file="logo" required><small class="muted">Изображение 1:1, до 10 МБ.</small></label>
+        <label class="field"><span>Устав организации (PDF) *</span><input name="charter" type="file" accept="application/pdf,.pdf" data-alce-file="charter" required><small class="muted">Подробно опишите деятельность, символику и внутреннее устройство. До 100 МБ.</small></label>`;
+    } else if (serviceType === 'employment') {
+      fields = `${passportField}<fieldset class="alce-checks"><legend>Интересующие виды государственной службы *</legend>${ALCE_SERVICE_OPTIONS.map((item, index) => `<label><input type="checkbox" name="services" value="${escapeHtml(item)}"><span>${escapeHtml(item)}</span></label>`).join('')}</fieldset>`;
+    } else {
+      fields = `${passportField}<fieldset class="alce-checks"><legend>Какие акты хотите отозвать? *</legend>${ALCE_ACT_OPTIONS.map((item) => `<label><input type="checkbox" name="acts" value="${escapeHtml(item)}"><span>${escapeHtml(item)}</span></label>`).join('')}</fieldset>
+        <label class="field"><span>Причина отзыва *</span><textarea name="reason" rows="4" maxlength="3000" required placeholder="Подробно опишите причину отзыва актов"></textarea></label>`;
+    }
+    container.innerHTML = `<form id="alce-application-form" class="settings-card alce-form" data-service-type="${serviceType}">
+      <div class="alce-form-head"><div><span class="muted small">Новое заявление</span><h3>${escapeHtml(ALCE_SERVICE_LABELS[serviceType])}</h3></div><button type="button" class="icon-btn" data-alce-close title="Закрыть">${ico('close',18)}</button></div>
+      ${fields}<div class="alce-form-actions"><button type="button" class="btn btn-ghost" data-alce-close>Отмена</button><button type="submit" class="btn btn-primary">Отправить заявление</button></div>
+      <p class="muted small">Перед отправкой проверьте данные. После регистрации обращения появится номер и история статусов.</p></form>`;
+    container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  async function submitAlceApplication(form) {
+    const serviceType = form.dataset.serviceType;
+    const formData = new FormData(form);
+    const values = {};
+    for (const [key, value] of formData.entries()) {
+      if (value instanceof File) continue;
+      if (key === 'services' || key === 'acts') { (values[key] ||= []).push(String(value)); }
+      else values[key] = String(value).trim();
+    }
+    const requiredFiles = Array.from(form.querySelectorAll('input[data-alce-file][required]'));
+    for (const input of requiredFiles) {
+      if (!input.files || !input.files[0]) { toast('Прикрепите файл: ' + input.name, 'error'); input.focus(); return; }
+    }
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true; submit.textContent = 'Отправка…';
+    try {
+      const result = await api('/api/alce/applications', { method: 'POST', body: { serviceType, formData: values } });
+      let filesFailed = false;
+      for (const input of form.querySelectorAll('input[data-alce-file]')) {
+        const file = input.files?.[0];
+        if (!file) continue;
+        const fd = new FormData(); fd.append('field', input.dataset.alceFile); fd.append('file', file, file.name);
+        try { await api('/api/alce/applications/' + result.application.id + '/files', { method: 'POST', body: fd }); }
+        catch (error) { filesFailed = true; toast('Заявление создано, но файл «' + input.name + '» не загрузился: ' + error.message, 'error'); }
+      }
+      $('#alce-form-container').innerHTML = ''; state.alceActiveService = null;
+      toast(filesFailed ? 'Заявление зарегистрировано. Проверьте раздел вложений и отправьте недостающие файлы.' : 'Заявление зарегистрировано: ' + result.application.tracking_code, 'success');
+      await loadAlceApplications();
+    } catch (error) {
+      toast(error.message || 'Не удалось отправить заявление', 'error');
+      submit.disabled = false; submit.textContent = 'Отправить заявление';
+    }
+  }
+
+  async function showAlceEvents(applicationId) {
+    const box = $('#alce-events-' + applicationId);
+    if (!box) return;
+    if (!box.classList.contains('hidden')) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden'); box.innerHTML = '<span class="muted small">Загрузка истории…</span>';
+    try {
+      const data = await api('/api/alce/applications/' + applicationId + '/events');
+      box.innerHTML = (data.events || []).map((event) => `<div class="alce-event"><span class="alce-event-dot"></span><div><strong>${escapeHtml(event.message)}</strong><small>${escapeHtml(formatShortDateTime(toMsSafe(event.created_at)))}</small></div></div>`).join('') || '<span class="muted small">История пока пуста.</span>';
+    } catch (error) { box.innerHTML = `<span class="form-error">${escapeHtml(error.message)}</span>`; }
+  }
+
+  async function saveAlceReview(applicationId) {
+    const panel = $('#alce-review-' + applicationId);
+    if (!panel) return;
+    const status = panel.querySelector('[data-alce-status]').value;
+    const publicMessage = panel.querySelector('[data-alce-public-message]').value;
+    try {
+      await api('/api/alce/applications/' + applicationId, { method: 'PATCH', body: { status, publicMessage, assignedReviewerId: state.user.id } });
+      toast('Статус заявления обновлён', 'success');
+      await loadAlceApplications();
+    } catch (error) { toast(error.message || 'Не удалось обработать заявление', 'error'); }
+  }
+
+  async function openAlceSection() {
+    $('#alce-form-container').innerHTML = '';
+    await Promise.all([loadAlceReviewerScope(), loadAlceApplications()]);
+  }
+
   // ==================== SETTINGS & ADMIN ====================
   function hydrateSettingsUI() {
     const u = state.user, s = state.settings;
@@ -2680,6 +2858,7 @@
     else if (section === 'schedule') renderSchedule();
     else if (section === 'homework') renderHomework();
     else if (section === 'widgets') { loadFriends(); renderClassmates(); }
+    else if (section === 'alce') { openAlceSection().catch((err) => toast(err.message, 'error')); }
   }
 
   function clearPrivateAppState() {
@@ -3005,6 +3184,29 @@
   $('#btn-voice-send').addEventListener('click', () => stopVoiceRecording(true));
   $('#btn-create-poll').addEventListener('click', openPollModal);
 
+  // Alce forms and application review UI
+  $('#section-alce')?.addEventListener('click', async (e) => {
+    const start = e.target.closest('[data-alce-start]');
+    if (start) { renderAlceForm(start.dataset.alceStart); return; }
+    if (e.target.closest('[data-alce-close]')) { $('#alce-form-container').innerHTML = ''; state.alceActiveService = null; return; }
+    if (e.target.closest('#alce-refresh')) { await loadAlceApplications().catch((err) => toast(err.message, 'error')); return; }
+    const events = e.target.closest('[data-alce-events]');
+    if (events) { await showAlceEvents(events.dataset.alceEvents); return; }
+    const review = e.target.closest('[data-alce-review]');
+    if (review) { $('#alce-review-' + review.dataset.alceReview)?.classList.toggle('hidden'); return; }
+    const save = e.target.closest('[data-alce-save-review]');
+    if (save) { await saveAlceReview(save.dataset.alceSaveReview); return; }
+  });
+  $('#section-alce')?.addEventListener('change', (e) => {
+    if (e.target.name === 'leaderCount') {
+      const wrap = $('#alce-col-leaders-wrap');
+      if (wrap) { wrap.classList.toggle('hidden', e.target.value !== 'multiple'); const area = wrap.querySelector('textarea'); if (area) area.required = e.target.value === 'multiple'; }
+    }
+  });
+  $('#section-alce')?.addEventListener('submit', async (e) => {
+    if (e.target.id !== 'alce-application-form') return;
+    e.preventDefault(); await submitAlceApplication(e.target);
+  });
   // Friends (Discord-style) events
   $('#friend-search-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
