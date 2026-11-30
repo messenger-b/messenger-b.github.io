@@ -110,3 +110,13 @@ Follow-up checks:
 Chat membership privacy metadata (IDs omitted): of the two admin profiles, one is a member of 8 direct chats and 1 user-created group; the other is a member of 1 direct chat and no user-created groups. Both are members of the 3 announcement chats and 2 class groups. RLS does not grant global message SELECT to admins, but membership itself grants access. The owner must decide whether the first account's 8 direct-chat memberships are intentional; do not remove members automatically.
 
 The published page's head was rechecked after the initial parser discrepancy: it references `/styles.css?v=20261130.12` and `/manifest.webmanifest`, matching the current repository naming. `/style.css` returns 404 but is not referenced. No confirmed stale-deployment mismatch remains from this check; exact byte-for-byte comparison of every deployed JS asset has not been completed.
+
+
+## Pull request
+
+- Draft PR: https://github.com/messenger-b/messenger-b.github.io/pull/4
+- Branch: security/hardening-20261201
+- Base: main
+- Head at report update: 5b34efb5d3bfdcca9684cf8284f6832f7a3ad815
+- PR changed files: 8. No GitHub Actions workflow runs were associated with the PR head at the time of check; no CI result is claimed.
+- PR is open, draft, and GitHub reports it mergeable. It has no review submissions yet. Do not merge until the staged Storage work and outstanding access-model questions are resolved.
