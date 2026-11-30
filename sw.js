@@ -1,7 +1,7 @@
 'use strict';
 
 // Change this value when any app-shell asset changes.
-const CACHE_NAME = 'messenger-b-shell-20261130-4';
+const CACHE_NAME = 'messenger-b-shell-20261130-5';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -11,6 +11,7 @@ const APP_SHELL = [
   '/fcm-bridge.js',
   '/supabase-bridge.js',
   '/homework-date.js',
+  '/message-grouping.js',
   '/app.js',
   '/manifest.webmanifest',
   '/icons/icon.svg',

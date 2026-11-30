@@ -1018,12 +1018,18 @@
 
     let lastDateStr = '';
     const htmlParts = [];
-    for (const m of state.messages) {
+    const groupPositions = window.MBMessageGrouping?.positions(state.messages) || state.messages.map(() => 'single');
+    for (let messageIndex = 0; messageIndex < state.messages.length; messageIndex += 1) {
+      const m = state.messages[messageIndex];
       const ds = new Date(m.createdAt).toDateString();
       if (ds !== lastDateStr) { lastDateStr = ds; htmlParts.push(`<div class="date-divider">${escapeHtml(formatDateDivider(m.createdAt))}</div>`); }
 
-      const isOut = m.senderId === state.user.id;
-      const showSender = !isOut && chat && chat.type !== 'dm' && chat.type !== 'saved' && m.sender;
+      const isOut = String(m.senderId) === String(state.user.id);
+      const groupPosition = groupPositions[messageIndex] || 'single';
+      const isGroupStart = groupPosition === 'start' || groupPosition === 'single';
+      const isGroupEnd = groupPosition === 'end' || groupPosition === 'single';
+      const isMultiUserChat = Boolean(chat && chat.type !== 'dm' && chat.type !== 'saved');
+      const showSender = !isOut && isMultiUserChat && isGroupStart && m.sender;
 
       let bodyHtml = '';
       if (m.deleted) {
@@ -1082,17 +1088,21 @@
       const checksHtml = isOut && !m.deleted
         ? `<span class="msg-checks">${m.pending ? ico('clock', 12) : (m.isRead ? ico('checkDouble', 14) : ico('check', 14))}</span>` : '';
 
-      const rowCls = `msg-row ${isOut ? 'out' : 'in'} ${m.pending ? 'pending' : ''} ${m._isNew ? 'new-anim' : ''}`;
+      const rowCls = `msg-row ${isOut ? 'out' : 'in'} group-${groupPosition} ${m.pending ? 'pending' : ''} ${m._isNew ? 'new-anim' : ''}`;
       m._isNew = false;
+      const avatarSlot = !isOut && isMultiUserChat
+        ? (isGroupEnd ? renderAvatarHtml(m.sender, 'avatar-sm') : '<span class="msg-avatar-spacer" aria-hidden="true"></span>')
+        : '';
+      const metaVisibilityClass = isGroupEnd ? '' : 'group-meta-hidden';
 
       htmlParts.push(`
-        <div class="${rowCls}" data-msg-id="${m.id}">
-          ${!isOut && chat?.type !== 'dm' && chat?.type !== 'saved' ? renderAvatarHtml(m.sender, 'avatar-sm') : ''}
+        <div class="${rowCls}" data-msg-id="${m.id}" data-sender-id="${escapeHtml(m.senderId || '')}">
+          ${avatarSlot}
           <div class="msg-bubble ${m.deleted ? 'deleted' : ''}">
             ${showSender ? `<div class="msg-sender" style="color:${escapeHtml(m.sender.avatarColor)}">${escapeHtml(m.sender.displayName)} ${escapeHtml(m.sender.statusEmoji || '')}${m.sender.role && m.sender.role !== 'student' ? `<span class="role-badge">${escapeHtml(ROLE_SHORT[m.sender.role] || '')}</span>` : ''}</div>` : ''}
             ${bodyHtml}
             ${reactionsHtml}
-            <div class="msg-meta">${m.editedAt && !m.deleted ? '<span>изм.</span>' : ''}<span>${formatTime(m.createdAt)}</span>${checksHtml}</div>
+            <div class="msg-meta ${metaVisibilityClass}">${m.editedAt && !m.deleted ? '<span>изм.</span>' : ''}<span>${formatTime(m.createdAt)}</span>${checksHtml}</div>
           </div>
           ${!m.deleted && !m.pending ? `<div class="msg-hover-actions">
             <button type="button" class="icon-btn small" data-quick-reply="${m.id}" title="Ответить">${ico('reply', 15)}</button>
