@@ -1,0 +1,82 @@
+# Настройка закрытого хранилища Alce
+
+Файлы паспортов, фото, подписей, логотипов и уставов должны находиться в отдельном **private** bucket. Не используйте публичный `messenger-files`.
+
+## 1. Создать bucket
+
+Supabase Dashboard → Storage → New bucket:
+
+- Name: `alce-private`
+- Public bucket: **OFF / Private**
+- File size limit: 100 MB
+- Allowed MIME types: `image/jpeg,image/png,image/webp,image/heic,application/pdf`
+
+Не меняйте настройки существующего bucket `messenger-files`.
+
+## 2. Создать Storage policies через интерфейс
+
+Откройте Storage → Policies → bucket `alce-private` → New policy → For full customization. Создайте две политики для `storage.objects`. Не выполняйте `ALTER TABLE storage.objects` и не включайте RLS вручную: таблица Storage управляется Supabase.
+
+### INSERT — заявитель загружает файлы только в своё заявление
+
+Target role: authenticated. Operation: INSERT. В поле WITH CHECK:
+
+```sql
+bucket_id = 'alce-private'
+and (storage.foldername(name))[1] = 'applications'
+and (storage.foldername(name))[3] = (select auth.uid())::text
+and exists (
+  select 1
+  from public.alce_applications a
+  where a.id::text = (storage.foldername(name))[2]
+    and a.applicant_id = (select auth.uid())
+    and a.status = 'submitted'
+)
+```
+
+### SELECT — заявитель и назначенный проверяющий читают только разрешённые документы
+
+Target role: authenticated. Operation: SELECT. В поле USING:
+
+```sql
+bucket_id = 'alce-private'
+and (storage.foldername(name))[1] = 'applications'
+and exists (
+  select 1
+  from public.alce_applications a
+  where a.id::text = (storage.foldername(name))[2]
+    and (
+      a.applicant_id = (select auth.uid())
+      or exists (
+        select 1
+        from public.alce_reviewers r
+        where r.user_id = (select auth.uid())
+          and r.is_active
+          and (r.service_type is null or r.service_type = a.service_type)
+          and (a.assigned_reviewer_id is null or a.assigned_reviewer_id = (select auth.uid()))
+      )
+    )
+)
+```
+
+Больше политик для UPDATE/DELETE пока не создавайте: загруженные документы неизменяемы, удаление доступно только через отдельную процедуру хранения/сроков.
+
+## 3. Пути файлов
+
+Приложение использует структуру:
+
+`applications/{application_uuid}/{user_uuid}/{field}-{random_uuid}.{ext}`
+
+Поддерживаемые поля:
+- passport: `photo`, `signature`
+- legal_entity: `logo`, `charter` (PDF)
+
+Приватная ссылка создаётся на 5 минут при открытии файла. Никогда не публикуйте постоянные публичные URL на такие документы.
+
+## 4. Проверка
+
+После создания bucket и двух политик отправьте тестовое заявление с тестовым изображением. Убедитесь, что:
+- заявитель видит собственный файл;
+- другой ученик не может открыть его;
+- назначенный проверяющий может открыть файл только по разрешённому направлению;
+- пользователь другого направления получает отказ.
