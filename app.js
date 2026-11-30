@@ -2509,6 +2509,15 @@
         : (Array.isArray(form.acts) ? form.acts.join(', ') : '');
       const status = ALCE_STATUS_LABELS[app.status] || app.status;
       const attachments = (app.attachment_paths || []).map((path, index) => `<button type="button" class="btn btn-xs btn-ghost" data-alce-file="${escapeHtml(app.id)}" data-alce-file-index="${index}">Документ ${index + 1}</button>`).join('');
+      const uploadChoices = app.service_type === 'passport' ? [['photo','Фото паспорта','image/*'],['signature','Подпись','image/*']]
+        : app.service_type === 'legal_entity' ? [['logo','Логотип организации','image/*'],['charter','Устав (PDF)','application/pdf']]
+        : [];
+      const canUploadFiles = app.applicant_id === state.user?.id && ['submitted','needs_info'].includes(app.status) && uploadChoices.length > 0;
+      const uploadPanel = canUploadFiles ? `<div class="alce-file-upload-area hidden" id="alce-upload-${escapeHtml(app.id)}">
+        <label class="field"><span>Какой документ прикрепить?</span><select class="select-input" data-alce-upload-field>${uploadChoices.map(([value,label]) => `<option value="${value}">${escapeHtml(label)}</option>`).join('')}</select></label>
+        <label class="field"><span>Выберите файл</span><input type="file" data-alce-upload-input accept="${uploadChoices[0][2]}"></label>
+        <button type="button" class="btn btn-primary btn-sm" data-alce-upload-submit="${escapeHtml(app.id)}">Загрузить документ</button>
+      </div>` : '';
       const reviewer = state.alceReviewerServices.some((x) => !x || x === app.service_type);
       const isAssigned = !app.assigned_reviewer_id || app.assigned_reviewer_id === state.user?.id;
       return `<article class="alce-application-card">
@@ -2517,7 +2526,9 @@
         <p class="muted small">${escapeHtml(detail || 'Заявление отправлено')} · ${escapeHtml(formatShortDateTime(toMsSafe(app.created_at)))}</p>
         ${app.public_message ? `<div class="alce-public-message">${escapeHtml(app.public_message)}</div>` : ''}
         <div class="inline-actions"><button type="button" class="btn btn-sm btn-ghost" data-alce-events="${escapeHtml(app.id)}">История обработки</button>${attachments}
+        ${canUploadFiles ? `<button type="button" class="btn btn-sm btn-ghost" data-alce-upload-toggle="${escapeHtml(app.id)}">Добавить документ</button>` : ''}
         ${reviewer && isAssigned && state.alceReviewerServices.length ? `<button type="button" class="btn btn-sm btn-primary" data-alce-review="${escapeHtml(app.id)}">Обработать</button>` : ''}</div>
+        ${uploadPanel}
         <div class="alce-events hidden" id="alce-events-${escapeHtml(app.id)}"></div>
         <div class="alce-review-panel hidden" id="alce-review-${escapeHtml(app.id)}">
           <label class="field"><span>Новый статус</span><select class="select-input" data-alce-status><option value="in_review">На рассмотрении</option><option value="needs_info">Запросить сведения</option><option value="approved">Одобрить</option><option value="rejected">Отклонить</option><option value="withdrawn">Отозвать</option></select></label>
@@ -2600,6 +2611,26 @@
     } catch (error) {
       toast(error.message || 'Не удалось отправить заявление', 'error');
       submit.disabled = false; submit.textContent = 'Отправить заявление';
+    }
+  }
+
+  async function uploadAlceAttachment(applicationId, panel) {
+    const field = panel.querySelector('[data-alce-upload-field]')?.value || '';
+    const input = panel.querySelector('[data-alce-upload-input]');
+    const file = input?.files?.[0];
+    if (!field || !file) { toast('Выберите документ для загрузки', 'error'); return; }
+    const fd = new FormData();
+    fd.append('field', field);
+    fd.append('file', file, file.name);
+    const button = panel.querySelector('[data-alce-upload-submit]');
+    if (button) { button.disabled = true; button.textContent = 'Загрузка…'; }
+    try {
+      await api('/api/alce/applications/' + applicationId + '/files', { method: 'POST', body: fd });
+      toast('Документ прикреплён к заявлению', 'success');
+      await loadAlceApplications();
+    } catch (error) {
+      toast(error.message || 'Не удалось загрузить документ', 'error');
+      if (button) { button.disabled = false; button.textContent = 'Загрузить документ'; }
     }
   }
 
@@ -3249,6 +3280,10 @@
     if (e.target.closest('#alce-refresh')) { await loadAlceApplications().catch((err) => toast(err.message, 'error')); return; }
     const events = e.target.closest('[data-alce-events]');
     if (events) { await showAlceEvents(events.dataset.alceEvents); return; }
+    const uploadToggle = e.target.closest('[data-alce-upload-toggle]');
+    if (uploadToggle) { $('#alce-upload-' + uploadToggle.dataset.alceUploadToggle)?.classList.toggle('hidden'); return; }
+    const uploadSubmit = e.target.closest('[data-alce-upload-submit]');
+    if (uploadSubmit) { await uploadAlceAttachment(uploadSubmit.dataset.alceUploadSubmit, $('#alce-upload-' + uploadSubmit.dataset.alceUploadSubmit)); return; }
     const fileButton = e.target.closest('[data-alce-file]');
     if (fileButton) {
       try {
@@ -3265,6 +3300,12 @@
     if (removeReviewer) { await removeAlceReviewer(removeReviewer.dataset.alceRemoveReviewer); return; }
   });
   $('#section-alce')?.addEventListener('change', (e) => {
+    if (e.target.matches('[data-alce-upload-field]')) {
+      const panel = e.target.closest('.alce-file-upload-area');
+      const file = panel?.querySelector('[data-alce-upload-input]');
+      const option = e.target.selectedOptions?.[0];
+      if (file && option) { file.accept = e.target.value === 'charter' ? 'application/pdf,.pdf' : 'image/jpeg,image/png,image/webp,image/heic'; file.value = ''; }
+    }
     if (e.target.name === 'leaderCount') {
       const wrap = $('#alce-col-leaders-wrap');
       if (wrap) { wrap.classList.toggle('hidden', e.target.value !== 'multiple'); const area = wrap.querySelector('textarea'); if (area) area.required = e.target.value === 'multiple'; }
