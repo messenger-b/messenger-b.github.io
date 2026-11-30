@@ -1266,7 +1266,7 @@
         if (!(file instanceof File) || !allowedFields[appRow.service_type]?.includes(field)) {
           return jsonRes({ error: 'Некорректный файл или поле' }, 400);
         }
-        const maxBytes = field === 'charter' ? 100 * 1024 * 1024 : 10 * 1024 * 1024;
+        const maxBytes = field === 'charter' ? 50 * 1024 * 1024 : 10 * 1024 * 1024;
         if (file.size <= 0 || file.size > maxBytes) return jsonRes({ error: 'Размер файла превышает допустимый лимит' }, 400);
         const allowedImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/heic'];
         if ((field === 'charter' && file.type !== 'application/pdf') || (field !== 'charter' && !allowedImageTypes.includes(file.type))) {
