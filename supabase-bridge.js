@@ -1097,6 +1097,164 @@
         return jsonRes({ error: 'Нет доступа' }, 403);
       }
 
+      // ==================== ALCE APPLICATIONS ====================
+      const alceTypes = ['passport', 'legal_entity', 'employment', 'civil_status_recall'];
+      const alceServiceOptions = [
+        'Аппарат Президента',
+        'Аппарат государственного секретаря',
+        'Департамент цифрового развития',
+        'Департамент внутренних дел',
+        'Департамент образования',
+        'Дипломатическая служба',
+        'Военная служба',
+        'Модерация',
+      ];
+      const alceLegalCategories = ['OG', 'PP', 'PM', 'CA', 'SA', 'SC', 'COI', 'MG', 'BU', 'RC'];
+      const alceActs = ['Гражданство', 'Юридическое лицо', 'Служебный статус'];
+
+      if (method === 'GET' && pathname === '/api/alce/applications') {
+        let q = sb.from('alce_applications')
+          .select('id, tracking_code, applicant_id, service_type, form_data, attachment_paths, status, assigned_reviewer_id, public_message, created_at, updated_at')
+          .order('created_at', { ascending: false }).limit(50);
+        if (alceTypes.includes(String(query.type || ''))) q = q.eq('service_type', String(query.type));
+        const { data, error } = await q;
+        if (error) return jsonRes({ error: error.message }, 403);
+        return jsonRes({ applications: data || [] });
+      }
+
+      if (method === 'POST' && pathname === '/api/alce/applications') {
+        const serviceType = String(body.serviceType || '');
+        const formData = body.formData;
+        if (!alceTypes.includes(serviceType) || !formData || typeof formData !== 'object' || Array.isArray(formData)) {
+          return jsonRes({ error: 'Некорректный тип услуги или данные заявления' }, 400);
+        }
+        const jsonSize = new TextEncoder().encode(JSON.stringify(formData)).length;
+        if (jsonSize > 48_000) return jsonRes({ error: 'Слишком большой объём текстовых данных' }, 400);
+
+        const clean = {};
+        const textField = (key, max = 500) => {
+          const value = String(formData[key] || '').trim();
+          if (value.length > max) throw new Error('Поле «' + key + '» слишком длинное');
+          clean[key] = value;
+          return value;
+        };
+        try {
+          const passportCode = () => {
+            const value = textField('passportCode', 80);
+            if (!/^7Б-[A-Z0-9-]{3,30}$/i.test(value)) throw new Error('Укажите корректный код паспорта 7Б (формат 7Б-XXXX)');
+            return value;
+          };
+
+          if (serviceType === 'passport') {
+            if (textField('fullName', 160).length < 3) throw new Error('Укажите имя и фамилию');
+            if (textField('pseudonym', 80).length < 2) throw new Error('Укажите псевдоним');
+            const birthDate = textField('birthDate', 10);
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || Number.isNaN(Date.parse(birthDate))) throw new Error('Укажите корректную дату рождения');
+            textField('contact', 180);
+            textField('signatureText', 500);
+          } else if (serviceType === 'legal_entity') {
+            passportCode();
+            if (textField('organizationName', 120).length < 2) throw new Error('Укажите название организации');
+            const category = textField('category', 8);
+            if (!alceLegalCategories.includes(category)) throw new Error('Выберите категорию организации');
+            const leaderCount = textField('leaderCount', 16);
+            if (!['one', 'multiple'].includes(leaderCount)) throw new Error('Укажите количество руководителей');
+            if (leaderCount === 'multiple' && textField('coLeaderPassportCodes', 600).length < 4) throw new Error('Укажите паспортные коды остальных руководителей');
+            if (leaderCount === 'one') clean.coLeaderPassportCodes = '';
+            const election = textField('leadershipElection', 8);
+            if (!['elected', 'not_elected'].includes(election)) throw new Error('Укажите порядок избрания руководства');
+          } else if (serviceType === 'employment') {
+            passportCode();
+            const services = Array.isArray(formData.services) ? [...new Set(formData.services.map(String))] : [];
+            if (!services.length || services.some((item) => !alceServiceOptions.includes(item))) throw new Error('Выберите хотя бы одно направление государственной службы');
+            clean.services = services;
+          } else if (serviceType === 'civil_status_recall') {
+            passportCode();
+            const acts = Array.isArray(formData.acts) ? [...new Set(formData.acts.map(String))] : [];
+            if (!acts.length || acts.some((item) => !alceActs.includes(item))) throw new Error('Выберите хотя бы один акт для отзыва');
+            clean.acts = acts;
+            if (textField('reason', 3000).length < 10) throw new Error('Подробно опишите причину отзыва');
+          }
+        } catch (validationError) {
+          return jsonRes({ error: validationError.message || 'Проверьте заполнение формы' }, 400);
+        }
+
+        const { data, error } = await sb.from('alce_applications').insert({
+          applicant_id: me.id,
+          service_type: serviceType,
+          form_data: clean,
+        }).select('id, tracking_code, service_type, status, created_at').single();
+        if (error) return jsonRes({ error: error.message || 'Не удалось отправить заявление' }, 400);
+        return jsonRes({ application: data }, 201);
+      }
+
+      if (method === 'GET' && (m = pathname.match(/^\/api\/alce\/applications\/([0-9a-f-]{36})\/events$/i))) {
+        const { data, error } = await sb.from('alce_application_events')
+          .select('id, event_type, from_status, to_status, message, created_at')
+          .eq('application_id', m[1]).order('created_at', { ascending: true });
+        if (error) return jsonRes({ error: error.message }, 403);
+        return jsonRes({ events: data || [] });
+      }
+
+      if (method === 'PATCH' && (m = pathname.match(/^\/api\/alce\/applications\/([0-9a-f-]{36})$/i))) {
+        const patch = {};
+        if (['submitted','in_review','needs_info','approved','rejected','withdrawn'].includes(String(body.status || ''))) patch.status = String(body.status);
+        if (body.publicMessage !== undefined) patch.public_message = String(body.publicMessage || '').trim().slice(0, 1000);
+        if (body.assignedReviewerId !== undefined) patch.assigned_reviewer_id = body.assignedReviewerId || null;
+        if (!Object.keys(patch).length) return jsonRes({ error: 'Нет полей для обновления' }, 400);
+        const { data, error } = await sb.from('alce_applications').update(patch)
+          .eq('id', m[1])
+          .select('id, tracking_code, status, assigned_reviewer_id, public_message, updated_at')
+          .maybeSingle();
+        if (error || !data) return jsonRes({ error: error?.message || 'Нет прав или заявление не найдено' }, 403);
+        return jsonRes({ application: data });
+      }
+
+      if (method === 'POST' && (m = pathname.match(/^\/api\/alce\/applications\/([0-9a-f-]{36})\/files$/i))) {
+        const file = init.body instanceof FormData ? init.body.get('file') : null;
+        const field = String(init.body instanceof FormData ? init.body.get('field') || '' : '');
+        const allowedFields = {
+          passport: ['photo','signature'],
+          legal_entity: ['logo','charter'],
+        };
+        const { data: appRow, error: appError } = await sb.from('alce_applications')
+          .select('id, applicant_id, service_type, status, attachment_paths')
+          .eq('id', m[1]).maybeSingle();
+        if (appError || !appRow || appRow.applicant_id !== me.id || appRow.status !== 'submitted') {
+          return jsonRes({ error: 'Заявление недоступно для загрузки файлов' }, 403);
+        }
+        if (!(file instanceof File) || !allowedFields[appRow.service_type]?.includes(field)) {
+          return jsonRes({ error: 'Некорректный файл или поле' }, 400);
+        }
+        const maxBytes = field === 'charter' ? 100 * 1024 * 1024 : 10 * 1024 * 1024;
+        if (file.size <= 0 || file.size > maxBytes) return jsonRes({ error: 'Размер файла превышает допустимый лимит' }, 400);
+        const isImage = file.type.startsWith('image/');
+        if ((field === 'charter' && file.type !== 'application/pdf') || (field !== 'charter' && !isImage)) {
+          return jsonRes({ error: field === 'charter' ? 'Устав должен быть PDF' : 'Загрузите изображение' }, 400);
+        }
+        const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'bin';
+        const path = 'applications/' + appRow.id + '/' + me.id + '/' + field + '-' + crypto.randomUUID() + '.' + ext;
+        const { error: uploadError } = await sb.storage.from('alce-private').upload(path, file, {
+          upsert: false, contentType: file.type || 'application/octet-stream', cacheControl: '0',
+        });
+        if (uploadError) return jsonRes({ error: uploadError.message || 'Не удалось загрузить файл в закрытое хранилище' }, 400);
+        const nextPaths = [...(appRow.attachment_paths || []), path];
+        const { error: updateError } = await sb.from('alce_applications').update({ attachment_paths: nextPaths }).eq('id', appRow.id);
+        if (updateError) return jsonRes({ error: updateError.message || 'Файл загружен, но не прикреплён к заявлению' }, 400);
+        return jsonRes({ path, field, name: file.name, size: file.size });
+      }
+
+      if (method === 'GET' && (m = pathname.match(/^\/api\/alce\/applications\/([0-9a-f-]{36})\/files\/(\d+)$/i))) {
+        const { data: appRow, error } = await sb.from('alce_applications')
+          .select('id, attachment_paths').eq('id', m[1]).maybeSingle();
+        if (error || !appRow) return jsonRes({ error: 'Файл или заявление не найдены' }, 404);
+        const path = appRow.attachment_paths?.[Number(m[2])];
+        if (!path) return jsonRes({ error: 'Файл не найден' }, 404);
+        const { data: signed, error: signError } = await sb.storage.from('alce-private').createSignedUrl(path, 300);
+        if (signError || !signed?.signedUrl) return jsonRes({ error: signError?.message || 'Нет доступа к файлу' }, 403);
+        return jsonRes({ url: signed.signedUrl });
+      }
+
       // ==================== CHATS & ADD GROUP MEMBERS ====================
       if (method === 'GET' && pathname === '/api/chats') {
         return jsonRes({ chats: await buildChatSummaries(me) });
