@@ -1260,7 +1260,7 @@
         const { data: appRow, error: appError } = await sb.from('alce_applications')
           .select('id, applicant_id, service_type, status, attachment_paths')
           .eq('id', m[1]).maybeSingle();
-        if (appError || !appRow || appRow.applicant_id !== me.id || appRow.status !== 'submitted') {
+        if (appError || !appRow || appRow.applicant_id !== me.id || !['submitted', 'needs_info'].includes(appRow.status)) {
           return jsonRes({ error: 'Заявление недоступно для загрузки файлов' }, 403);
         }
         if (!(file instanceof File) || !allowedFields[appRow.service_type]?.includes(field)) {
