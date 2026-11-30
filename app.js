@@ -84,6 +84,8 @@
   let appLocked = false;
   let initializedAppUserId = null;
   let appInitPromise = null;
+  let liveSyncTimer = null;
+  let liveSyncInFlight = false;
 
   // ==================== HELPERS ====================
   function loadDrafts() { try { return JSON.parse(localStorage.getItem('mb_drafts') || '{}'); } catch { return {}; } }
@@ -872,6 +874,159 @@
     await Promise.all([loadChats(), loadUsers(), loadFriends(), loadSchedule(), loadHomework()]);
     if (state.activeChatId) await loadMessages(state.activeChatId);
   }
+
+  // Supabase Realtime remains the primary path. This 4-second fallback repairs
+  // missed Postgres Changes/Presence events without requiring a page reload.
+  async function pollUsersSnapshot() {
+    const data = await api('/api/users');
+    const nextUsers = data.users || [];
+    const previousById = new Map(state.users.map((user) => [user.id, user]));
+    const usersChanged = nextUsers.length !== state.users.length || nextUsers.some((user) => {
+      const previous = previousById.get(user.id);
+      return !previous
+        || previous.displayName !== user.displayName
+        || previous.role !== user.role
+        || previous.classId !== user.classId
+        || previous.isOnline !== user.isOnline
+        || previous.lastSeen !== user.lastSeen;
+    });
+
+    state.users = nextUsers;
+    const byId = new Map(nextUsers.map((user) => [user.id, user]));
+    let presenceChanged = false;
+    const copyPresence = (target) => {
+      if (!target || !target.id) return;
+      const fresh = byId.get(target.id);
+      if (!fresh) return;
+      const online = fresh.canSeeLastSeen !== false && Boolean(fresh.isOnline);
+      const lastSeen = fresh.canSeeLastSeen !== false ? (fresh.lastSeen || null) : null;
+      if (target.isOnline !== online || target.lastSeen !== lastSeen || target.canSeeLastSeen !== fresh.canSeeLastSeen) {
+        target.isOnline = online;
+        target.lastSeen = lastSeen;
+        target.canSeeLastSeen = fresh.canSeeLastSeen;
+        presenceChanged = true;
+      }
+    };
+    state.friends.forEach((entry) => copyPresence(entry.user));
+    state.incomingRequests.forEach((entry) => copyPresence(entry.user));
+    state.outgoingRequests.forEach((entry) => copyPresence(entry.user));
+    state.activeChatMembers.forEach(copyPresence);
+    state.chats.forEach((chat) => copyPresence(chat.otherUser));
+
+    if (usersChanged || presenceChanged) {
+      renderClassmates();
+      if (state.user.role === 'admin' || state.user.role === 'teacher') {
+        renderAdminUsers();
+        renderDedicatedAdminPanel();
+      }
+      if (state.activeSection === 'widgets') renderFriends();
+      if (state.activeChatId) scheduleActiveHeaderRender();
+    }
+  }
+
+  async function pollChatSummaries() {
+    const previousIds = new Map(state.chats.map((chat) => [Number(chat.id), chat.lastMessage ? chat.lastMessage.id : null]));
+    const data = await api('/api/chats');
+    state.chats = data.chats || [];
+    sortChats();
+
+    for (const chat of state.chats) {
+      const previousId = previousIds.get(Number(chat.id));
+      const message = chat.lastMessage;
+      if (!previousId || !message || !message.id || String(previousId) === String(message.id)) continue;
+      if (String(message.senderId) === String(state.user.id)) continue;
+      if (Number(chat.id) === Number(state.activeChatId) && state.activeSection === 'chats') continue;
+      if (chat.muted || !markMessageNotified(message.id)) continue;
+
+      if (state.settings.soundEnabled !== false) playNotificationSound();
+      const senderName = message.senderName || (chat.type === 'dm' ? chat.title : 'Участник');
+      const syntheticMessage = {
+        id: message.id,
+        senderId: message.senderId,
+        sender: { displayName: senderName },
+        content: message.content || (message.msgType === 'image' ? 'Фото' : message.msgType === 'voice' ? 'Голосовое сообщение' : 'Новое сообщение'),
+      };
+      if (!document.hidden && document.hasFocus()) {
+        showInAppPush(chat, syntheticMessage);
+      } else {
+        const body = state.settings.hideNotifPreview ? 'Новое сообщение' : senderName + ': ' + syntheticMessage.content;
+        sendRealtimeFallbackNotification(chat.title || senderName, body, chat.id);
+      }
+    }
+
+    renderChatList();
+    updateNavBadges();
+  }
+
+  async function pollActiveChatMessages() {
+    const chatId = Number(state.activeChatId);
+    if (!chatId || state.activeSection !== 'chats' || state.searchMode) return;
+    const requestToken = state.chatOpenToken;
+    const scroll = $('#messages-scroll');
+    const oldScrollTop = scroll ? scroll.scrollTop : 0;
+    const nearBottom = scroll
+      ? (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight) < 140
+      : true;
+
+    const data = await api('/api/chats/' + chatId + '/messages?limit=40');
+    if (Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
+
+    const incoming = data.messages || [];
+    const knownIds = new Set(state.messages.map((message) => String(message.id)));
+    const newMessages = incoming.filter((message) => !knownIds.has(String(message.id)));
+    for (const message of newMessages) {
+      handleRealtimeEvent('message:new', { chatId, message });
+    }
+
+    let updated = false;
+    const currentById = new Map(state.messages.map((message) => [String(message.id), message]));
+    for (const fresh of incoming) {
+      const current = currentById.get(String(fresh.id));
+      if (!current || current.pending) continue;
+      const fields = ['content', 'editedAt', 'deleted', 'isRead', 'reactions', 'poll', 'attachment'];
+      const differs = fields.some((field) => JSON.stringify(current[field] || null) !== JSON.stringify(fresh[field] || null));
+      if (differs) {
+        Object.assign(current, fresh);
+        updated = true;
+      }
+    }
+    if (updated) renderMessages(false);
+    state.hasMoreMessages = Boolean(data.hasMore) || state.hasMoreMessages;
+
+    if (scroll && !nearBottom && newMessages.length) scroll.scrollTop = oldScrollTop;
+  }
+
+  async function pollLiveState() {
+    if (!state.user || appLocked || liveSyncInFlight || !navigator.onLine || document.visibilityState !== 'visible') return;
+    liveSyncInFlight = true;
+    try {
+      const tasks = [pollUsersSnapshot(), pollChatSummaries()];
+      if (state.activeChatId && state.activeSection === 'chats') tasks.push(pollActiveChatMessages());
+      if (state.activeSection === 'widgets') tasks.push(loadFriends());
+      if (state.activeSection === 'schedule') tasks.push(loadSchedule());
+      if (state.activeSection === 'homework') tasks.push(loadHomework());
+      await Promise.allSettled(tasks);
+    } finally {
+      liveSyncInFlight = false;
+    }
+  }
+
+  function startLiveSync() {
+    if (liveSyncTimer) clearInterval(liveSyncTimer);
+    liveSyncTimer = setInterval(pollLiveState, 4000);
+    pollLiveState();
+  }
+
+  function stopLiveSync() {
+    if (liveSyncTimer) clearInterval(liveSyncTimer);
+    liveSyncTimer = null;
+    liveSyncInFlight = false;
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') pollLiveState();
+  });
+
 
   function updateNavBadges() {
     let chatUnread = 0, annUnread = 0;
@@ -2333,7 +2488,10 @@
     try {
       const [st, usersData] = await Promise.all([api('/api/manage/stats'), api('/api/users')]);
       state.users = usersData.users || state.users;
-      const onlineNow = typeof st.online === 'number' ? st.online : state.users.filter((u) => u.isOnline).length;
+      const visibleUsers = state.user.role === 'admin'
+        ? state.users
+        : state.users.filter((user) => user.classId === state.user.classId);
+      const onlineNow = visibleUsers.filter((user) => user.isOnline).length;
       if ($('#badge-online')) { $('#badge-online').textContent = String(onlineNow); $('#badge-online').classList.remove('hidden'); }
       if ($('#mbadge-online')) { $('#mbadge-online').textContent = String(onlineNow); $('#mbadge-online').classList.remove('hidden'); }
       if ($('#admin-page-title')) $('#admin-page-title').textContent = state.user.role === 'admin' ? 'Админ-панель' : `Управление классом ${state.className}`;
@@ -2359,6 +2517,8 @@
     const filter = $('#adm-user-filter')?.value || 'all';
     let list = isAdmin ? state.users : state.users.filter((u) => u.classId === state.user.classId);
     const onlineCount = list.filter((u) => u.isOnline).length;
+    const onlineStat = $('#adm-stats-grid .stat-box .stat-val');
+    if (onlineStat) onlineStat.textContent = String(onlineCount);
     if ($('#adm-users-heading')) $('#adm-users-heading').textContent = `Все пользователи (${list.length}) • В сети: ${onlineCount}`;
     if ($('#badge-online')) { $('#badge-online').textContent = String(onlineCount); $('#badge-online').classList.remove('hidden'); }
     if ($('#mbadge-online')) { $('#mbadge-online').textContent = String(onlineCount); $('#mbadge-online').classList.remove('hidden'); }
@@ -2476,6 +2636,7 @@
   }
 
   function clearPrivateAppState() {
+    stopLiveSync();
     state.chats = [];
     state.activeChatMembers = [];
     state.activeChatId = null;
@@ -2506,6 +2667,7 @@
       await refreshAllData();
       if (appLocked || state.user?.id !== userId) return;
       initializedAppUserId = userId;
+      startLiveSync();
 
       if (window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY && 'Notification' in window && Notification.permission === 'granted') {
         ensureWebPushSubscription({ create: false })
