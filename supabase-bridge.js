@@ -64,6 +64,7 @@
   let cachedFriendIds = new Set();
   let cachedFriendships = new Map(); // otherUserId -> { id, status: 'friends'|'incoming'|'outgoing', createdAt }
   let onlinePresenceIds = new Set();
+  const offlinePresenceIds = new Set();
   let presenceReady = false;
   const signedStorageUrlCache = new Map();
   const PROFILE_COLUMNS = 'id, username, display_name, role, class_id, bio, status_emoji, avatar_url, avatar_color, created_at';
@@ -204,9 +205,11 @@
     if (!p) return null;
     const lastSeenVisible = Boolean(canSeeLastSeen || p.id === cachedProfile?.id);
     const stamp = lastSeenVisible ? toMs(p.last_seen) : null;
-    const isOnlineNow = lastSeenVisible && (presenceReady
-      ? onlinePresenceIds.has(p.id)
-      : (stamp && (Date.now() - stamp) < 45_000));
+    const recentlySeen = Boolean(stamp && (Date.now() - stamp) < 35_000);
+    const isOnlineNow = lastSeenVisible && (
+      onlinePresenceIds.has(p.id)
+      || (!offlinePresenceIds.has(p.id) && recentlySeen)
+    );
     const className = p.className || p.class_name || (cmap && cmap.get(p.class_id)) || p.classes?.name || '7Б';
     const rel = cachedFriendships.get(p.id) || null;
     return {
@@ -583,18 +586,23 @@
     })
       .on('presence', { event: 'sync' }, () => {
         const stateObj = realtimeChannel.presenceState();
+        const nextOnlineIds = new Set(Object.keys(stateObj || {}));
+        for (const id of onlinePresenceIds) if (!nextOnlineIds.has(id)) offlinePresenceIds.add(id);
+        for (const id of nextOnlineIds) offlinePresenceIds.delete(id);
         presenceReady = true;
-        onlinePresenceIds = new Set(Object.keys(stateObj || {}));
+        onlinePresenceIds = nextOnlineIds;
         wsEmit('presence:sync', { onlineIds: Array.from(onlinePresenceIds) });
       })
       .on('presence', { event: 'leave' }, ({ key }) => {
         if (key) {
           onlinePresenceIds.delete(key);
+          offlinePresenceIds.add(key);
           wsEmit('presence:update', { userId: key, online: false, lastSeen: Date.now() });
         }
       })
       .on('presence', { event: 'join' }, ({ key }) => {
         if (key) {
+          offlinePresenceIds.delete(key);
           onlinePresenceIds.add(key);
           wsEmit('presence:update', { userId: key, online: true, lastSeen: Date.now() });
         }
@@ -663,6 +671,7 @@
         } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           presenceReady = false;
           onlinePresenceIds.clear();
+          offlinePresenceIds.clear();
           wsEmit('presence:sync', { onlineIds: [] });
           onBanner(true, 'Переподключение к облаку...');
         }
@@ -693,13 +702,14 @@
       if (me?.id && document.visibilityState !== 'prerender') {
         sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', me.id).then(() => {});
       }
-    }, 25_000);
+    }, 12_000);
   };
 
   window.__cloudDisconnectRealtime = async () => {
     wsEmit = () => {};
     presenceReady = false;
     onlinePresenceIds.clear();
+    offlinePresenceIds.clear();
     if (window.__mbPresenceHeartbeat) {
       clearInterval(window.__mbPresenceHeartbeat);
       window.__mbPresenceHeartbeat = null;
