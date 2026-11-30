@@ -154,3 +154,10 @@ Checks:
 
 
 Additional PIN-state check: aggregate-only query found 0 configured app-lock PINs in user_settings, 0 bcrypt hashes and 0 legacy non-bcrypt values. No PIN values were retrieved. The legacy plaintext compatibility branch therefore has no current configured PIN records to migrate at this snapshot.
+
+
+## Homework progress class boundary — 2026-12-01
+
+Additional production migration: `scope_homework_progress_to_own_class_20261201` (database version `20261130165046`), GitHub file `supabase/migrations/20261130165046_scope_homework_progress_to_own_class_20261201.sql`.
+
+The previous `homework_progress` policy restricted rows to `user_id = auth.uid()` but did not require the referenced homework item to belong to the caller's class. The policy now requires the matching homework row to be visible to the caller's class (or admin). A synthetic read-only predicate check under authenticated student class 1 returned own-class allowed=true and foreign class allowed=false. No progress rows were inserted or changed.
