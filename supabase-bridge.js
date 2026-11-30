@@ -1109,7 +1109,7 @@
         'Военная служба',
         'Модерация',
       ];
-      const alceLegalCategories = ['OG', 'PP', 'PM', 'CA', 'SA', 'SC', 'COI', 'MG', 'BU', 'RC'];
+      const alceLegalCategories = ['OG', 'PP', 'PM', 'CA', 'SA,SC', 'COI', 'MG', 'BU', 'RC'];
       const alceActs = ['Гражданство', 'Юридическое лицо', 'Служебный статус'];
 
       if (method === 'GET' && pathname === '/api/alce/reviewer-scope') {
@@ -1169,6 +1169,8 @@
         if (jsonSize > 48_000) return jsonRes({ error: 'Слишком большой объём текстовых данных' }, 400);
 
         const clean = {};
+        if (formData.consent !== 'yes') return jsonRes({ error: 'Подтвердите согласие на передачу учебных данных' }, 400);
+        clean.consent = true;
         const textField = (key, max = 500) => {
           const value = String(formData[key] || '').trim();
           if (value.length > max) throw new Error('Поле «' + key + '» слишком длинное');
