@@ -92,3 +92,21 @@ The current client already uses `createSignedUrls` for messenger-files and uses 
 - Restore prior function EXECUTE grants only if a verified internal/client call path requires them; do not reopen `sync_user_chats` or `ensure_class_chats` to authenticated clients.
 - Restore prior SECURITY DEFINER function definitions and settings from the pre-change snapshot if a tested workflow breaks.
 - Storage rollback, if ever required, must be performed as a controlled Dashboard/API change. Reopening public access is an explicit acceptance of public file exposure, not a routine rollback.
+
+
+## Follow-up hardening applied — 2026-12-01
+
+Additional production migrations:
+- `20261130163132_revoke_unused_last_seen_helper_rpc_20261201`: revoked direct authenticated/anon/PUBLIC EXECUTE on `can_view_last_seen(uuid)`. It remains callable from its SECURITY DEFINER callers; it is not used by an RLS policy or directly by the browser.
+- `20261130163344_all_security_definer_empty_search_path_20261201`: set empty search_path on all 32 SECURITY DEFINER functions in public, not only the 12 originally flagged.
+- `20261130163409_mark_chat_read_validate_message_chat_20261201`: `mark_chat_read` now advances a read cursor only when the supplied message ID exists and belongs to the supplied chat.
+
+Follow-up checks:
+- Catalog reports 32/32 SECURITY DEFINER functions with empty search_path and zero missing settings.
+- Supabase Security Advisor no longer reports mutable search_path or anon-executable SECURITY DEFINER warnings. It still reports 24 authenticated-executable SECURITY DEFINER functions; these are the intentionally exposed RPCs and RLS helpers that need their own authorization review, not an instruction to revoke them all.
+- `can_view_last_seen(uuid)` is no longer directly executable by authenticated or anon.
+- `mark_chat_read` was called as an authenticated test user with a fabricated future message ID inside a rolled-back transaction; the read cursor remained at zero and did not advance.
+
+Chat membership privacy metadata (IDs omitted): of the two admin profiles, one is a member of 8 direct chats and 1 user-created group; the other is a member of 1 direct chat and no user-created groups. Both are members of the 3 announcement chats and 2 class groups. RLS does not grant global message SELECT to admins, but membership itself grants access. The owner must decide whether the first account's 8 direct-chat memberships are intentional; do not remove members automatically.
+
+The published page's head was rechecked after the initial parser discrepancy: it references `/styles.css?v=20261130.12` and `/manifest.webmanifest`, matching the current repository naming. `/style.css` returns 404 but is not referenced. No confirmed stale-deployment mismatch remains from this check; exact byte-for-byte comparison of every deployed JS asset has not been completed.
