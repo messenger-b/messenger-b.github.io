@@ -1,0 +1,94 @@
+# Messenger B / Alce security hardening — 2026-12-01
+
+## Scope and status
+
+This branch contains the first production-applied security migration plus a separate Storage-policy migration staged for after the existing `messenger-files` bucket is switched to Private in Supabase Dashboard.
+
+- Supabase project: `snpdhynodoetuknfvpob`
+- GitHub branch: `security/hardening-20261201`
+- Base: `main`
+- Baseline snapshot: `project_internal.source_documents`, source URI `chat://current-conversation/security-hardening-baseline-2026-12-01`
+- No user rows, messages, profiles, chats, Storage objects or Alce records were deleted.
+- No production message/file content was read for this audit.
+
+## Applied to Supabase
+
+Migration name: `security_hardening_core_20261201`
+
+Recorded database migration version: `20261130162632`
+
+GitHub migration file: `supabase/migrations/20261130162632_security_hardening_core_20261201.sql`
+
+Changes:
+1. `schedule_items` SELECT is limited to the caller's own class; admin retains cross-class read.
+2. `homework_items` SELECT is limited to the caller's own class; admin retains cross-class read.
+3. Direct EXECUTE for `sync_user_chats(uuid)` and `ensure_class_chats(bigint)` is revoked from PUBLIC, anon and authenticated. Trusted SECURITY DEFINER callers owned by postgres remain able to call them.
+4. Trigger function `handle_new_user()` is no longer callable through the exposed RPC surface.
+5. Anonymous EXECUTE is revoked from `get_message_reactions_detail`, `get_message_readers`, `mark_chat_read` and `send_friend_request`; authenticated EXECUTE is retained for existing application calls.
+6. All 12 SECURITY DEFINER functions previously flagged for mutable search_path now use an empty search_path. Function bodies use schema-qualified object references.
+7. New public registrations created through `handle_new_user` or `ensure_my_profile` always receive `student`; the existing default class assignment to 7Б is preserved. Existing admin/teacher/leader assignments were not changed.
+
+## Verified database tests
+
+All tests below were executed against the live database. Where a function could write, it was called inside a transaction and rolled back.
+
+- Student in class 1: sees 37 schedule rows and 20 homework rows.
+- Student in class 2: sees 0 schedule rows and 0 homework rows (class 1 data is isolated).
+- Teacher in class 1: sees 37 schedule rows and 20 homework rows.
+- Leader in class 1: sees 37 schedule rows and 20 homework rows.
+- Admin: sees all currently existing rows (37 schedule, 20 homework).
+- `ensure_my_profile()` called as authenticated and completed, exercising its internal call to `sync_user_chats`; transaction rolled back.
+- `admin_change_user_class(..., 1)` called as admin and completed, exercising its internal call to `sync_user_chats`; transaction rolled back.
+- `manage_change_user_role(..., 'student')` called as admin and completed, exercising its internal call to `sync_user_chats`; transaction rolled back.
+- Post-migration catalog check: authenticated and anon cannot EXECUTE `sync_user_chats` or `ensure_class_chats`; authenticated and anon cannot directly execute trigger function `handle_new_user`.
+- Post-migration catalog check: anon cannot execute the four RPCs listed above; authenticated retains EXECUTE.
+- Post-migration catalog check: zero SECURITY DEFINER functions in public remain without an explicit search_path setting.
+- Existing profile role counts remain 2 admin, 1 leader, 1 teacher and 6 student after the transactional tests.
+
+These are database-level checks. No registration was performed with a real or fake user; no message, chat, file or Alce application was created.
+
+## Storage — staged, not yet applied
+
+The current bucket remains `messenger-files` with `public = true`. Public object URLs bypass Storage SELECT policies. Therefore the bucket is NOT yet private and this finding remains open.
+
+Existing object path inventory (metadata only):
+- 4 legacy avatar objects use `avatars/{profile_uuid}_{timestamp}.{ext}`.
+- Chat objects include both nested `chat_{id}/{user_uuid}/...` paths and older flat `chat_{id}/...` paths.
+- Total objects: 15 (4 avatars, 11 chat files). No file contents were opened.
+
+The current client already uses `createSignedUrls` for messenger-files and uses nested paths for new avatar/chat uploads. The staged migration `supabase/migrations/20261201000001_messenger_files_private_policies.sql`:
+- removes public read and broad upload policies;
+- grants authenticated SELECT only for visible profile avatars or chat membership;
+- grants INSERT only to the caller's avatar folder or the caller's own subfolder in a chat where `can_post_in_chat` allows posting;
+- keeps legacy avatar and legacy chat paths readable to their authorized viewers.
+
+**Do not apply the staged Storage migration until the existing bucket is switched to Private through the supported Supabase Dashboard / Storage API.** Do not update `storage.buckets` directly with SQL. After the bucket is private, apply the migration, then test signed URL creation and actual download for member, non-member, anonymous, avatar owner, another authenticated user, and a member who cannot post. Verify expiry and old messages. No Storage policy migration has been applied yet.
+
+## Additional reviewed areas
+
+- Push logout code unsubscribes the local Web Push subscription, removes its current endpoint (and local FCM token) from the current user's rows, clears signed URL cache and signs out with local scope. This is source inspection only, not a live device test.
+- Service Worker explicitly bypasses same-origin `/api/` and `/auth/` requests; it caches the app shell/static assets only. It forwards Push to a visible page and suppresses duplicate OS notifications while the page is visible. This is intentional behavior, not a missing-delivery proof.
+- `send-web-push` Edge Function is ACTIVE v17 with JWT verification enabled. It validates the caller token, validates sender membership and message ownership for message notifications, checks the actor and recipient membership for reactions, filters muted recipients and direct-message blocks, and reads service credentials only from Edge Function environment variables. No Edge Function code or secrets were changed.
+- Current client bundle exposes only the Supabase publishable/anon key; no service-role key was found in the inspected browser config.
+- Current `index.html` has no CSP meta policy. CSP has not been added because CDN, Supabase, FCM and inline-resource dependencies need a tested policy.
+- App-lock PIN uses bcrypt in the current DB implementation and tracks failed attempts with a five-failure / five-minute lock. Legacy plaintext compatibility remains. This PIN is a local UI lock, not server-side authentication.
+- No E2EE was found in the message content path. Messages are not end-to-end encrypted.
+- Alce application tables are empty in production at audit time. No fake production applications or reviewer assignments were inserted. Existing policy design lets an appointed active reviewer see the unassigned queue for their assigned service type, and only the assigned reviewer see an already-claimed application. This matches the current `ALCE_WORKFLOW_RU.md` description. The responsible administrative identity still needs confirmation because two Messenger B profiles currently have the admin role; no Alce role policy was changed.
+- Leaked-password protection remains disabled; it requires Supabase Auth Dashboard access and has not been changed.
+
+## Not yet completed
+
+1. Switch `messenger-files` to Private in Dashboard; then apply the staged Storage policy migration and run role/signed-URL tests.
+2. Confirm which of the two current Messenger B admin accounts is the Alce responsible chair; do not infer this from role alone.
+3. Use Supabase Auth Dashboard to enable leaked-password protection after reviewing the current auth policy.
+4. Complete full per-function review of all 28 authenticated-executable SECURITY DEFINER functions and test REST/RPC under separate test accounts. The 12 mutable search_path warnings and 4 anon execution warnings were addressed, but this is not a blanket certification of all functions.
+5. Test real registration with an approved test account, full chat send/edit/delete/member management, actual push delivery on desktop/Android, and live signed Storage URLs.
+6. Review CSP compatibility and add a restrictive policy only after dependency inventory and browser tests.
+7. Complete full Alce role tests once an isolated staging environment/test accounts are available.
+
+## Rollback notes
+
+- Restore the prior `schedule_read` and `hw_read` definitions from the pre-change snapshot if class visibility is incorrect.
+- Restore prior function EXECUTE grants only if a verified internal/client call path requires them; do not reopen `sync_user_chats` or `ensure_class_chats` to authenticated clients.
+- Restore prior SECURITY DEFINER function definitions and settings from the pre-change snapshot if a tested workflow breaks.
+- Storage rollback, if ever required, must be performed as a controlled Dashboard/API change. Reopening public access is an explicit acceptance of public file exposure, not a routine rollback.
