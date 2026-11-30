@@ -1235,7 +1235,7 @@
         });
       }
 
-      if (method === 'GET' && (m = pathname.match(/^\\/api\\/chats\\/(\\d+)\\/messages$/))) {
+      if (method === 'GET' && (m = pathname.match(/^\/api\/chats\/(\d+)\/messages$/))) {
         const chatId = Number(m[1]);
         const requestedLimit = Number(query.limit) || 40;
         const limit = Math.max(1, Math.min(100, Number.isFinite(requestedLimit) ? Math.trunc(requestedLimit) : 40));
