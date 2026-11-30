@@ -513,6 +513,7 @@ body.compact .chat-item .avatar { width: 38px; height: 38px; font-size: 14px; }
 .msg-text code { background: rgba(0,0,0,0.22); padding: 1px 5px; border-radius: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
 
 .msg-image { max-width: 290px; max-height: 290px; border-radius: 12px; display: block; margin: 4px 0; cursor: zoom-in; }
+.msg-video { display: block; width: min(100%, 380px); max-height: 46vh; border-radius: 12px; margin: 4px 0; background: #000; }
 .msg-file-card {
   display: flex; align-items: center; gap: 10px; background: rgba(0,0,0,0.15);
   padding: 9px 12px; border-radius: 11px; margin: 4px 0; text-decoration: none; color: inherit;
@@ -562,6 +563,9 @@ body.compact .chat-item .avatar { width: 38px; height: 38px; font-size: 14px; }
 
 .msg-hover-actions { opacity: 0; display: flex; gap: 2px; align-self: center; transition: opacity .12s; }
 .msg-row:hover .msg-hover-actions { opacity: 1; }
+.msg-row .msg-bubble { transition: transform .08s ease-out; }
+.msg-row.is-swiping .msg-bubble { transform: translateX(var(--mb-swipe-offset, 0px)); transition: none; }
+.msg-row.is-swiping::before { content: '↩'; position: absolute; left: -23px; top: 50%; transform: translateY(-50%); color: var(--accent); font-size: 18px; opacity: var(--mb-swipe-progress, 0); pointer-events: none; }
 
 /* ==================== FLOATING COMPOSER, EMOJI PICKER & @MENTIONS ==================== */
 .composer-readonly-bar {
@@ -912,7 +916,7 @@ body.compact .chat-item .avatar { width: 38px; height: 38px; font-size: 14px; }
   .composer-row { gap: 2px; }
   .composer-row .icon-btn { width: 34px; height: 34px; }
   .composer-row .btn-send { width: 36px; height: 36px; }
-  #message-input { min-height: 34px; padding: 7px 6px; font-size: 15px; }
+  #message-input { min-height: 34px; padding: 7px 6px; font-size: 16px; }
 
   .page-container {
     padding: 16px 14px calc(var(--mobile-tabbar-h) + 20px + env(safe-area-inset-bottom, 0px));
@@ -1112,3 +1116,9 @@ body.compact .chat-item .avatar { width: 38px; height: 38px; font-size: 14px; }
 .alce-file-upload-area .field { margin:0; }
 .alce-file-upload-area input[type="file"] { min-width:0; width:100%; font-size:12px; }
 @media (max-width:760px) { .alce-file-upload-area { grid-template-columns:1fr; } }
+
+
+@media (hover: none) and (pointer: coarse) {
+  .msg-row .msg-hover-actions { display: none !important; }
+  .msg-bubble { -webkit-touch-callout: none; }
+}
