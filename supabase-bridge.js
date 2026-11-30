@@ -1235,19 +1235,36 @@
         });
       }
 
-      if (method === 'GET' && (m = pathname.match(/^\/api\/chats\/(\d+)\/messages$/))) {
+      if (method === 'GET' && (m = pathname.match(/^\\/api\\/chats\\/(\\d+)\\/messages$/))) {
         const chatId = Number(m[1]);
         const requestedLimit = Number(query.limit) || 40;
         const limit = Math.max(1, Math.min(100, Number.isFinite(requestedLimit) ? Math.trunc(requestedLimit) : 40));
-        let q = sb.from('messages').select('*').eq('chat_id', chatId).order('id', { ascending: false }).limit(limit + 1);
-        if (query.before) q = q.lt('id', Number(query.before));
-        if (query.q) q = q.is('deleted_at', null).ilike('content', `%${query.q}%`);
-        const { data, error } = await q;
-        if (error) return jsonRes({ error: error.message }, 403);
-        const rows = data || [];
-        const hasMore = !query.q && rows.length > limit;
-        const sliced = (hasMore ? rows.slice(0, limit) : rows).reverse();
-        return jsonRes({ messages: await enrichMessages(sliced, me.id), hasMore });
+        let q = sb.from('messages').select('*').eq('chat_id', chatId);
+        let rows = [];
+        let hasMore = false;
+
+        // Incremental mode only fetches rows newer than the client's high-water ID.
+        if (query.after !== undefined) {
+          const afterId = Number(query.after);
+          if (!Number.isSafeInteger(afterId) || afterId < 0) {
+            return jsonRes({ error: 'Некорректный курсор сообщений' }, 400);
+          }
+          q = q.gt('id', afterId).order('id', { ascending: true }).limit(limit);
+          const { data, error } = await q;
+          if (error) return jsonRes({ error: error.message }, 403);
+          rows = data || [];
+        } else {
+          q = q.order('id', { ascending: false }).limit(limit + 1);
+          if (query.before) q = q.lt('id', Number(query.before));
+          if (query.q) q = q.is('deleted_at', null).ilike('content', '%' + query.q + '%');
+          const { data, error } = await q;
+          if (error) return jsonRes({ error: error.message }, 403);
+          rows = data || [];
+          hasMore = !query.q && rows.length > limit;
+          rows = (hasMore ? rows.slice(0, limit) : rows).reverse();
+        }
+
+        return jsonRes({ messages: await enrichMessages(rows, me.id), hasMore });
       }
 
       if (method === 'POST' && (m = pathname.match(/^\/api\/chats\/(\d+)\/upload$/))) {
