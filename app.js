@@ -41,6 +41,7 @@
     activeFolder: 'all',
     activeChatId: null,
     chatOpenToken: 0,
+    chatMessagesReady: false,
     messageCache: new Map(),
     chatMembersCache: new Map(),
     chatInfoToken: 0,
@@ -86,6 +87,8 @@
   let appInitPromise = null;
   let liveSyncTimer = null;
   let liveSyncInFlight = false;
+  let liveMessageSyncTimer = null;
+  let liveMessageSyncInFlight = false;
 
   // ==================== HELPERS ====================
   function loadDrafts() { try { return JSON.parse(localStorage.getItem('mb_drafts') || '{}'); } catch { return {}; } }
@@ -959,7 +962,7 @@
     updateNavBadges();
   }
 
-  async function pollActiveChatMessages() {
+  async function pollActiveChatChanges() {
     const chatId = Number(state.activeChatId);
     if (!chatId || state.activeSection !== 'chats' || state.searchMode) return;
     const requestToken = state.chatOpenToken;
@@ -997,12 +1000,41 @@
     if (scroll && !nearBottom && newMessages.length) scroll.scrollTop = oldScrollTop;
   }
 
+  // One-second incremental fetch: request only new IDs, never the full message history.
+  async function pollNewChatMessages() {
+    if (!state.user || appLocked || !state.chatMessagesReady || !state.activeChatId
+      || state.activeSection !== 'chats' || state.searchMode
+      || liveMessageSyncInFlight || !navigator.onLine || document.visibilityState !== 'visible') return;
+
+    const chatId = Number(state.activeChatId);
+    const requestToken = state.chatOpenToken;
+    const highWaterId = state.messages.reduce((max, message) => {
+      const id = Number(message.id);
+      return Number.isSafeInteger(id) && id > max ? id : max;
+    }, 0);
+
+    liveMessageSyncInFlight = true;
+    try {
+      const data = await api('/api/chats/' + chatId + '/messages?after=' + highWaterId + '&limit=30');
+      if (Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
+      for (const message of (data.messages || [])) {
+        if (!state.messages.some((item) => String(item.id) === String(message.id))) {
+          handleRealtimeEvent('message:new', { chatId, message });
+        }
+      }
+    } catch (error) {
+      console.warn('[Live Sync] Не удалось получить новые сообщения:', error?.message || error);
+    } finally {
+      liveMessageSyncInFlight = false;
+    }
+  }
+
   async function pollLiveState() {
     if (!state.user || appLocked || liveSyncInFlight || !navigator.onLine || document.visibilityState !== 'visible') return;
     liveSyncInFlight = true;
     try {
       const tasks = [pollUsersSnapshot(), pollChatSummaries()];
-      if (state.activeChatId && state.activeSection === 'chats') tasks.push(pollActiveChatMessages());
+      if (state.activeChatId && state.activeSection === 'chats') tasks.push(pollActiveChatChanges());
       if (state.activeSection === 'widgets') tasks.push(loadFriends());
       if (state.activeSection === 'schedule') tasks.push(loadSchedule());
       if (state.activeSection === 'homework') tasks.push(loadHomework());
@@ -1014,18 +1046,27 @@
 
   function startLiveSync() {
     if (liveSyncTimer) clearInterval(liveSyncTimer);
+    if (liveMessageSyncTimer) clearInterval(liveMessageSyncTimer);
     liveSyncTimer = setInterval(pollLiveState, 4000);
+    liveMessageSyncTimer = setInterval(pollNewChatMessages, 1000);
     pollLiveState();
+    pollNewChatMessages();
   }
 
   function stopLiveSync() {
     if (liveSyncTimer) clearInterval(liveSyncTimer);
+    if (liveMessageSyncTimer) clearInterval(liveMessageSyncTimer);
     liveSyncTimer = null;
+    liveMessageSyncTimer = null;
     liveSyncInFlight = false;
+    liveMessageSyncInFlight = false;
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') pollLiveState();
+    if (document.visibilityState === 'visible') {
+      pollLiveState();
+      pollNewChatMessages();
+    }
   });
 
 
@@ -1139,6 +1180,7 @@
     const token = ++state.chatOpenToken;
     try { navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_CHAT_NOTIFICATION', chatId: String(chatId) }); } catch {}
     state.activeChatId = Number(chatId);
+    state.chatMessagesReady = false;
     state.replyTo = null; state.editingMsg = null; state.searchMode = false;
     $('#in-chat-search-bar').classList.add('hidden');
     $('#emoji-picker').classList.add('hidden');
@@ -1161,8 +1203,10 @@
     state.activeChatMembers = cachedMembers ? cachedMembers.slice() : [];
 
     renderChatList(); renderActiveChatHeader(); renderPinnedBar(); updateComposerPermissions();
-    if (cachedMessages) renderMessages(true);
-    else renderMessagesLoading();
+    if (cachedMessages) {
+      state.chatMessagesReady = true;
+      renderMessages(true);
+    } else renderMessagesLoading();
     input.focus();
 
     const [_, chatInfo] = await Promise.all([
@@ -1267,7 +1311,9 @@
     } else {
       state.messages = data.messages || [];
       state.hasMoreMessages = Boolean(data.hasMore);
+      state.chatMessagesReady = true;
       renderMessages(true);
+      pollNewChatMessages();
     }
   }
 
@@ -2638,6 +2684,7 @@
 
   function clearPrivateAppState() {
     stopLiveSync();
+    state.chatMessagesReady = false;
     state.chats = [];
     state.activeChatMembers = [];
     state.activeChatId = null;
