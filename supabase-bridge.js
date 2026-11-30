@@ -205,7 +205,7 @@
     if (!p) return null;
     const lastSeenVisible = Boolean(canSeeLastSeen || p.id === cachedProfile?.id);
     const stamp = lastSeenVisible ? toMs(p.last_seen) : null;
-    const recentlySeen = Boolean(stamp && (Date.now() - stamp) < 35_000);
+    const recentlySeen = Boolean(stamp && (Date.now() - stamp) < 18_000);
     const isOnlineNow = lastSeenVisible && (
       onlinePresenceIds.has(p.id)
       || (!offlinePresenceIds.has(p.id) && recentlySeen)
