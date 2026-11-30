@@ -58,6 +58,7 @@
     selectedDay: (() => { const d = new Date().getDay(); return d >= 1 && d <= 6 ? d : 1; })(),
     homework: [],
     alceApplications: [],
+    alceLoadedOnce: false,
     alceReviewerServices: [],
     alceReviewers: [],
     alceActiveService: null,
@@ -2463,7 +2464,25 @@
 
   async function loadAlceApplications() {
     const data = await api('/api/alce/applications');
-    state.alceApplications = data.applications || [];
+    const next = data.applications || [];
+    if (state.alceLoadedOnce) {
+      const previous = new Map(state.alceApplications.map((item) => [item.id, item]));
+      for (const item of next) {
+        const old = previous.get(item.id);
+        if (!old && state.alceReviewerServices.some((service) => !service || service === item.service_type)) {
+          toast('Поступило новое заявление ' + item.tracking_code, 'info');
+          continue;
+        }
+        if (!old || old.applicant_id !== state.user?.id) continue;
+        if (old.status !== item.status) {
+          toast('Статус ' + item.tracking_code + ': ' + (ALCE_STATUS_LABELS[item.status] || item.status), 'success');
+        } else if (old.public_message !== item.public_message && item.public_message) {
+          toast('Новое сообщение по заявлению ' + item.tracking_code, 'info');
+        }
+      }
+    }
+    state.alceApplications = next;
+    state.alceLoadedOnce = true;
     renderAlceApplications();
   }
 
@@ -2949,6 +2968,10 @@
 
   function clearPrivateAppState() {
     stopLiveSync();
+    state.alceApplications = [];
+    state.alceLoadedOnce = false;
+    state.alceReviewerServices = [];
+    state.alceReviewers = [];
     handledLiveMessageIds.clear();
     notifiedMessageIds.clear();
     state.chatMessagesReady = false;
