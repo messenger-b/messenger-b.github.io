@@ -20,3 +20,8 @@
 Прямой RPC-вызов sync_user_chats(uuid), ensure_class_chats(bigint) и trigger-only handle_new_user() закрыт для клиентских ролей. Все 32 SECURITY DEFINER функции в public используют пустой search_path. Anonymous EXECUTE снят с четырёх пользовательских RPC. Остаточные authenticated SECURITY DEFINER grants остаются предметом пофункционального анализа; не закрывать их массово.
 
 Вложения Messenger B пока НЕ защищены полностью: messenger-files всё ещё public=true. Для полной приватизации сначала переключить bucket в private через Supabase Dashboard/Storage API, затем применить отдельную миграцию Storage policies и проверить signed URLs для всех нужных ролей.
+
+
+## Poll privacy and RPC update — 2026-12-01
+
+The browser now uses guarded RPCs for poll creation/voting/results and chat activity. Direct authenticated access to poll_votes (SELECT/INSERT/UPDATE/DELETE) is revoked because the table contains voter user_id and the prior SELECT policy exposed identities even for anonymous polls. Poll results are returned only as per-option counts, the caller's own choices and total voter count. Poll creation and voting validate chat permission/membership, option data, poll state and option index. See SECURITY_HARDENING_20261201.md and migrations 20261130170520 / 20261130170753.
