@@ -1,4 +1,18 @@
 -- ============================================================================
+-- LEGACY BASELINE WARNING — DO NOT RUN ON THE EXISTING PRODUCTION DATABASE.
+--
+-- This file is the historical full schema for Messenger B v9. It includes
+-- an old PUBLIC messenger-files bucket and broad file-read policies.
+-- Production has since moved to private Storage, scoped RLS, protected RPCs,
+-- Alce, and the private project_internal memory schema.
+--
+-- For an existing project, apply only reviewed, ordered migrations from
+-- supabase/migrations/ after checking supabase_migrations.schema_migrations.
+-- Do not paste this whole file into SQL Editor on the current production DB.
+-- Use only for a separately created disposable legacy v9 environment.
+-- ============================================================================
+
+-- ============================================================================
 -- МЕССЕНДЖЕР Б v9 — Полная идемпотентная схема Supabase (PostgreSQL + RLS + Realtime)
 -- Вставьте в Supabase -> SQL Editor -> New Query -> Run
 -- ============================================================================
