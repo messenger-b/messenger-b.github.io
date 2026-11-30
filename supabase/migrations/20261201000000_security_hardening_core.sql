@@ -65,18 +65,18 @@ revoke execute on function public.send_friend_request(uuid) from public, anon;
 grant execute on function public.send_friend_request(uuid) to authenticated;
 
 -- 5) Fix mutable search_path on all 12 advisor-identified SECURITY DEFINER functions.
-alter function public.admin_add_class(text) set search_path = pg_catalog, public, extensions, pg_temp;
-alter function public.admin_change_user_class(uuid, bigint) set search_path = pg_catalog, public, extensions, pg_temp;
-alter function public.are_friends(uuid, uuid) set search_path = pg_catalog, public, extensions, pg_temp;
-alter function public.can_edit_class_academics(bigint) set search_path = pg_catalog, public, extensions, pg_temp;
-alter function public.create_or_get_dm(uuid) set search_path = pg_catalog, public, extensions, pg_temp;
-alter function public.ensure_class_chats(bigint) set search_path = pg_catalog, public, extensions, pg_temp;
-alter function public.ensure_my_profile() set search_path = pg_catalog, public, extensions, pg_temp;
-alter function public.handle_new_user() set search_path = pg_catalog, public, extensions, pg_temp;
-alter function public.is_chat_member(bigint) set search_path = pg_catalog, public, extensions, pg_temp;
-alter function public.manage_change_user_role(uuid, text) set search_path = pg_catalog, public, extensions, pg_temp;
-alter function public.search_user_by_username(text) set search_path = pg_catalog, public, extensions, pg_temp;
-alter function public.sync_user_chats(uuid) set search_path = pg_catalog, public, extensions, pg_temp;
+alter function public.admin_add_class(text) set search_path = '';
+alter function public.admin_change_user_class(uuid, bigint) set search_path = '';
+alter function public.are_friends(uuid, uuid) set search_path = '';
+alter function public.can_edit_class_academics(bigint) set search_path = '';
+alter function public.create_or_get_dm(uuid) set search_path = '';
+alter function public.ensure_class_chats(bigint) set search_path = '';
+alter function public.ensure_my_profile() set search_path = '';
+alter function public.handle_new_user() set search_path = '';
+alter function public.is_chat_member(bigint) set search_path = '';
+alter function public.manage_change_user_role(uuid, text) set search_path = '';
+alter function public.search_user_by_username(text) set search_path = '';
+alter function public.sync_user_chats(uuid) set search_path = '';
 
 -- 6) Public signup must never bootstrap an administrator.
 -- Existing profile roles are untouched. Administrative accounts remain as-is.
@@ -84,7 +84,7 @@ create or replace function public.ensure_my_profile()
 returns void
 language plpgsql
 security definer
-set search_path = pg_catalog, public, extensions, pg_temp
+set search_path = ''
 as $function$
 declare
   v_uid uuid := auth.uid();
@@ -132,7 +132,7 @@ create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
 security definer
-set search_path = pg_catalog, public, extensions, pg_temp
+set search_path = ''
 as $function$
 declare
   v_username text;
