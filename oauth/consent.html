@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
+<title>Messenger B Control — подтверждение доступа</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#0e1724;color:#edf3fa}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(circle at 15% 0%,#18304b 0,transparent 42%),#0e1724}
+.shell{width:min(720px,calc(100% - 32px));margin:0 auto;padding:36px 0 56px}
+.brand{display:flex;align-items:center;gap:16px;margin-bottom:26px}.mark{width:54px;height:54px;border-radius:17px;display:grid;place-items:center;background:#238bd0;color:white;font-size:30px;font-weight:800}
+.eyebrow{font-size:11px;letter-spacing:.14em;color:#69b9f4;font-weight:800;margin:0 0 5px}h1{font-size:24px;margin:0 0 4px}h2{font-size:21px;margin:0 0 14px}
+.subtitle,.muted{color:#a7b6c8}.subtitle{margin:0;font-size:14px}.panel,.footer{border:1px solid #2a4057;border-radius:18px;background:#142235;padding:24px;margin-top:16px;box-shadow:0 16px 40px #0002}
+p{line-height:1.55}.notice{background:#1b334b;border-left:3px solid #3c9cde;border-radius:8px;padding:13px 15px;color:#d6e5f4;font-size:14px;line-height:1.55}
+label,.detail-label{display:block;color:#9eb2c7;font-size:13px;font-weight:650;margin:15px 0 7px}
+input{width:100%;height:46px;border:1px solid #3b5068;border-radius:10px;background:#0d1928;color:#f7fbff;padding:0 13px;font-size:16px;outline:none}
+input:focus{border-color:#52a9e8;box-shadow:0 0 0 3px #52a9e822}
+button{border:0;border-radius:10px;min-height:44px;padding:0 18px;font-size:14px;font-weight:750;cursor:pointer}button:disabled{opacity:.55;cursor:wait}
+.primary{background:#238bd0;color:white}.secondary{background:#263b52;color:#e3edf7}#login-button{width:100%;margin-top:18px}
+.client-name{font-size:18px;font-weight:800;overflow-wrap:anywhere}.detail{margin:18px 0}.detail code{display:block;background:#0d1928;padding:12px;border-radius:9px;color:#cfe4f8;overflow-wrap:anywhere;white-space:normal}
+ul{padding-left:22px;color:#d1dfed}li{margin:6px 0}.actions{display:flex;gap:12px;justify-content:flex-end;margin-top:22px}
+.footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.footer p{margin:0;color:#a8bdd2;font-size:13px}
+.footer a,.text-button{color:#72baf0;background:transparent;text-decoration:none;padding:0;min-height:auto}
+.grant{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 0;border-bottom:1px solid #2a4057}.grant:last-child{border-bottom:0}
+.grant strong{display:block}.grant small{display:block;color:#9eb2c7;margin-top:4px}.grant button{background:#563d45;color:#ffe1e5;min-height:36px;padding:0 12px}[hidden]{display:none!important}
+@media(max-width:520px){.shell{padding-top:22px}.panel{padding:18px}.actions{flex-direction:column-reverse}.actions button{width:100%}.mark{width:48px;height:48px}.footer{align-items:flex-start;flex-direction:column}}
+</style>
+<script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script defer src="/config.js?v=20261201.13"></script>
+<script defer src="/oauth/consent.js?v=20261201.1"></script>
+</head>
+<body>
+<main class="shell">
+<header class="brand"><div class="mark" aria-hidden="true">B</div><div><p class="eyebrow">MESSENGER B · INTERNAL</p><h1>Messenger B Control</h1><p class="subtitle">Подтверждение доступа ИИ-агента к проектной памяти</p></div></header>
+<section class="panel"><h2>Защищённое подключение</h2><p>Войти можно только под служебным аккаунтом <strong>chatgpt_depcifry</strong>. Используется отдельная сессия; обычный вход в Messenger B не заменяется.</p><p class="notice">Пароль вводится только на этой странице по HTTPS. Не отправляйте его в ChatGPT и не вставляйте в настройки MCP.</p></section>
+<section id="login-panel" class="panel" hidden><h2>Вход в служебный аккаунт</h2><form id="login-form"><label for="email">Email служебного аккаунта</label><input id="email" name="email" type="email" autocomplete="username" required><label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" required><button id="login-button" class="primary" type="submit">Войти</button></form><p class="muted">У аккаунта остаётся обычная роль Messenger B: student. Страница не меняет роль и не выдаёт административных прав.</p></section>
+<section id="consent-panel" class="panel" hidden><p class="eyebrow">OAUTH 2.1 · ПОДТВЕРЖДЕНИЕ</p><h2>Разрешить подключение?</h2><p>Запрашивающее приложение:</p><p id="client-name" class="client-name"></p><div class="detail"><span class="detail-label">Адрес возврата</span><code id="redirect-uri"></code></div><div class="detail"><span class="detail-label">OAuth-разрешения</span><ul id="scopes"></ul></div><div class="notice">MCP-инструменты работают только на чтение. Им доступны Agents.md, проектная память, реестр задач, внутренние технические документы, каталог схемы и агрегированные показатели. Они не отправляют сообщения, не меняют роли, не загружают файлы и не выполняют произвольный SQL.<br><br>OAuth-токен действует от имени служебного аккаунта. Доступ к внутренней проектной памяти дополнительно ограничен отдельным allowlist в Supabase.</div><div class="actions"><button id="deny-button" class="secondary" type="button">Отклонить</button><button id="approve-button" class="primary" type="button">Разрешить</button></div></section>
+<section id="grants-panel" class="panel" hidden><h2>Подключённые приложения</h2><p class="muted">Проверяйте и отзывайте ранее выданные OAuth-доступы.</p><div id="grant-list" class="grant-list"></div></section>
+<section class="footer"><p id="status" role="status" aria-live="polite">Проверка конфигурации…</p><button id="logout-button" class="text-button" type="button" hidden>Выйти из служебной сессии</button><a href="/">Вернуться в Messenger B</a></section>
+</main>
+</body></html>
