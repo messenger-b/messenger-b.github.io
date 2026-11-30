@@ -40,78 +40,8 @@ using (
   )
 );
 
--- 2) Private-object authorization policies for messenger-files.
--- The bucket visibility itself is intentionally NOT altered here; Supabase Storage
--- bucket visibility must be changed through the supported Storage API/Dashboard.
-drop policy if exists files_read_all on storage.objects;
-drop policy if exists files_upload_auth on storage.objects;
-
-drop policy if exists messenger_files_read_authorized on storage.objects;
-create policy messenger_files_read_authorized
-on storage.objects
-for select to authenticated
-using (
-  bucket_id = 'messenger-files'
-  and (
-    -- Current avatar layout: avatars/{profile_uuid}/{filename}
-    (
-      (storage.foldername(name))[1] = 'avatars'
-      and (
-        case
-          when (storage.foldername(name))[2] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-            then public.can_view_profile(((storage.foldername(name))[2])::uuid)
-          else false
-        end
-      )
-    )
-    or
-    -- Legacy avatar layout: avatars/{profile_uuid}_{timestamp}.{ext}
-    (
-      (storage.foldername(name))[1] = 'avatars'
-      and split_part(name, '/', 2) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_'
-      and public.can_view_profile(
-        substring(split_part(name, '/', 2) from '^([0-9a-f-]{36})_')::uuid
-      )
-    )
-    or
-    -- Chat attachments: allow current nested and legacy flat paths, but only
-    -- to an authenticated member of the chat encoded in chat_{id}/...
-    (
-      split_part(name, '/', 1) ~ '^chat_[0-9]+$'
-      and exists (
-        select 1
-        from public.chat_members cm
-        where cm.chat_id = substring(name from '^chat_([0-9]+)/')::bigint
-          and cm.user_id = (select auth.uid())
-      )
-    )
-  )
-);
-
-drop policy if exists messenger_files_upload_own_path on storage.objects;
-create policy messenger_files_upload_own_path
-on storage.objects
-for insert to authenticated
-with check (
-  bucket_id = 'messenger-files'
-  and (
-    -- Avatars can only be uploaded into the current user's own folder.
-    (
-      (storage.foldername(name))[1] = 'avatars'
-      and (storage.foldername(name))[2] = (select auth.uid())::text
-    )
-    or
-    -- New chat files must be in chat_{id}/{current_user}/... and the user
-    -- must currently be allowed to post in that chat.
-    (
-      split_part(name, '/', 1) ~ '^chat_[0-9]+$'
-      and (storage.foldername(name))[2] = (select auth.uid())::text
-      and public.can_post_in_chat(
-        substring(name from '^chat_([0-9]+)/')::bigint
-      )
-    )
-  )
-);
+-- Storage policies are staged in a separate migration and must only be applied
+-- after messenger-files is switched to PRIVATE through the supported Storage UI/API.
 
 -- 3) Prevent direct client calls to internal membership synchronizers.
 -- SECURITY DEFINER callers owned by postgres can continue invoking these functions.
@@ -159,6 +89,7 @@ as $function$
 declare
   v_uid uuid := auth.uid();
   v_u record;
+  v_class_id bigint;
   v_username text;
   v_display text;
 begin
@@ -187,9 +118,10 @@ begin
     nullif(trim(v_u.raw_user_meta_data->>'display_name'), ''),
     v_username
   );
+  select id into v_class_id from public.classes where name = '7Б' limit 1;
 
   insert into public.profiles (id, email, username, display_name, role, class_id)
-  values (v_uid, v_u.email, v_username, v_display, 'student', null)
+  values (v_uid, v_u.email, v_username, v_display, 'student', v_class_id)
   on conflict (id) do nothing;
 
   perform public.sync_user_chats(v_uid);
@@ -205,7 +137,9 @@ as $function$
 declare
   v_username text;
   v_display text;
+  v_class_id bigint;
 begin
+  perform pg_advisory_xact_lock(74829103);
   v_username := lower(regexp_replace(
     coalesce(new.raw_user_meta_data->>'username', split_part(new.email, '@', 1)),
     '[^a-z0-9_]', '', 'g'
@@ -221,9 +155,10 @@ begin
     nullif(trim(new.raw_user_meta_data->>'display_name'), ''),
     v_username
   );
+  select id into v_class_id from public.classes where name = '7Б' limit 1;
 
   insert into public.profiles (id, email, username, display_name, role, class_id)
-  values (new.id, new.email, v_username, v_display, 'student', null);
+  values (new.id, new.email, v_username, v_display, 'student', v_class_id);
 
   perform public.sync_user_chats(new.id);
   return new;
