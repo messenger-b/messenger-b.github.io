@@ -989,7 +989,7 @@ body.compact .chat-item .avatar { width: 38px; height: 38px; font-size: 14px; }
 
 
 /* ==================== DESKTOP BROWSER — FULL-WIDTH CHAT ==================== */
-@media (min-width: 821px) and (hover: hover) and (pointer: fine) {
+@media (min-width: 821px) {
   /* The old 800px message column left most of a widescreen chat unused.
      Let incoming and outgoing rows sit on the actual left/right edges. */
   .messages-scroll {
@@ -1005,34 +1005,34 @@ body.compact .chat-item .avatar { width: 38px; height: 38px; font-size: 14px; }
   }
   .msg-row {
     width: fit-content;
-    max-width: min(88%, 1420px);
+    max-width: min(96%, 1760px);
     gap: 10px;
   }
   .msg-row.in { margin-right: auto; }
   .msg-row.out { margin-left: auto; }
   .msg-bubble {
     min-width: 104px;
-    max-width: min(100%, 1240px);
+    max-width: min(100%, 1680px);
     padding: 10px 15px 8px;
   }
   .msg-row.group-middle .msg-bubble,
   .msg-row.group-end .msg-bubble { padding-top: 8px; }
   .msg-image {
-    max-width: min(42vw, 520px);
-    max-height: 520px;
+    max-width: min(64vw, 780px);
+    max-height: min(72vh, 760px);
   }
-  .voice-player { min-width: 260px; max-width: min(42vw, 560px); }
-  .poll-card { min-width: 280px; max-width: min(100%, 560px); }
-  .msg-reply-text { max-width: min(46vw, 680px); }
+  .voice-player { min-width: 280px; max-width: min(56vw, 760px); }
+  .poll-card { min-width: 300px; max-width: min(100%, 760px); }
+  .msg-reply-text { max-width: min(58vw, 900px); }
   .composer-wrap { padding-inline: clamp(18px, 2.4vw, 54px); }
-  .composer-shell { width: min(100%, 1120px); max-width: 1120px; }
+  .composer-shell { width: min(100%, 1480px); max-width: 1480px; }
 }
 
-@media (min-width: 821px) and (max-width: 1100px) and (hover: hover) and (pointer: fine) {
+@media (min-width: 821px) and (max-width: 1100px) {
   .messages-scroll { padding-inline: 18px; }
   .msg-row { max-width: 92%; }
-  .msg-image { max-width: min(48vw, 420px); }
-  .composer-shell { max-width: 920px; }
+  .msg-image { max-width: min(58vw, 560px); }
+  .composer-shell { max-width: 1120px; }
 }
 
 

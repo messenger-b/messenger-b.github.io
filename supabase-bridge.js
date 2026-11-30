@@ -1313,6 +1313,7 @@
           sb.functions.invoke('send-web-push', { body: { messageId: inserted.id } })
             .then(({ data: pushData, error: pushError }) => {
               if (pushError) console.warn('[Push] Edge Function call failed:', pushError.message);
+              else if (pushData?.ok === false) console.warn('[Push] Server could not deliver notification:', pushData);
               else console.info('[Push] send-web-push result:', pushData);
             })
             .catch((pushError) => console.warn('[Push] Edge Function call failed:', pushError?.message || pushError));
@@ -1371,9 +1372,37 @@
 
       if (method === 'POST' && (m = pathname.match(/^\/api\/messages\/(\d+)\/reactions$/))) {
         const msgId = Number(m[1]);
-        const { data: ex } = await sb.from('message_reactions').select('*').eq('message_id', msgId).eq('user_id', me.id).eq('emoji', body.emoji);
-        if (ex && ex.length > 0) await sb.from('message_reactions').delete().eq('message_id', msgId).eq('user_id', me.id).eq('emoji', body.emoji);
-        else await sb.from('message_reactions').insert({ message_id: msgId, user_id: me.id, emoji: body.emoji });
+        const emoji = String(body.emoji || '').trim();
+        if (!Number.isSafeInteger(msgId) || msgId <= 0 || !emoji || emoji.length > 16) {
+          return jsonRes({ error: 'Некорректная реакция' }, 400);
+        }
+        const { data: targetMessage, error: targetError } = await sb.from('messages')
+          .select('id, chat_id, sender_id, deleted_at').eq('id', msgId).maybeSingle();
+        if (targetError || !targetMessage || targetMessage.deleted_at) {
+          return jsonRes({ error: targetError?.message || 'Сообщение не найдено' }, 404);
+        }
+        const { data: ex, error: existingError } = await sb.from('message_reactions')
+          .select('message_id').eq('message_id', msgId).eq('user_id', me.id).eq('emoji', emoji);
+        if (existingError) return jsonRes({ error: existingError.message }, 400);
+        if (ex && ex.length > 0) {
+          const { error: deleteError } = await sb.from('message_reactions')
+            .delete().eq('message_id', msgId).eq('user_id', me.id).eq('emoji', emoji);
+          if (deleteError) return jsonRes({ error: deleteError.message }, 400);
+        } else {
+          const { error: insertError } = await sb.from('message_reactions')
+            .insert({ message_id: msgId, user_id: me.id, emoji });
+          if (insertError) return jsonRes({ error: insertError.message }, 400);
+
+          // Notify the original author only, and only for a newly added reaction.
+          if (targetMessage.sender_id !== me.id && sb.functions?.invoke) {
+            sb.functions.invoke('send-web-push', {
+              body: { reactionMessageId: msgId, reactionEmoji: emoji },
+            }).then(({ data: pushData, error: pushError }) => {
+              if (pushError) console.warn('[Push] Reaction notification failed:', pushError.message);
+              else if (pushData?.ok === false) console.warn('[Push] Reaction notification was not delivered:', pushData);
+            }).catch((pushError) => console.warn('[Push] Reaction notification failed:', pushError?.message || pushError));
+          }
+        }
         return jsonRes({ ok: true });
       }
 

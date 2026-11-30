@@ -1,7 +1,7 @@
 'use strict';
 
 // Change this value when any app-shell asset changes.
-const CACHE_NAME = 'messenger-b-shell-20261130-6';
+const CACHE_NAME = 'messenger-b-shell-20261130-7';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -84,6 +84,9 @@ self.addEventListener('push', (event) => {
     }
 
     const messageId = payload.messageId == null ? null : String(payload.messageId);
+    const eventId = payload.eventId == null
+      ? (messageId ? `message:${messageId}` : null)
+      : String(payload.eventId);
     const chatId = payload.chatId == null ? null : String(payload.chatId);
 
     // When the app is visible, deliver the event to the page and let the app
@@ -106,9 +109,13 @@ self.addEventListener('push', (event) => {
     const previousIds = Array.isArray(previous?.data?.messageIds)
       ? previous.data.messageIds.map(String)
       : [];
+    const previousEventIds = Array.isArray(previous?.data?.eventIds)
+      ? previous.data.eventIds.map(String)
+      : previousIds.map((id) => `message:${id}`);
 
-    // A retried Edge Function call must not increment the same chat notification twice.
-    if (messageId && previousIds.includes(messageId)) return;
+    // De-duplicate each event, not only its parent message: several reactions
+    // to the same message are distinct notifications.
+    if (eventId && previousEventIds.includes(eventId)) return;
 
     const previousLines = Array.isArray(previous?.data?.lines)
       ? previous.data.lines.slice(-4)
@@ -132,6 +139,7 @@ self.addEventListener('push', (event) => {
         chatId,
         messageId,
         messageIds: [...previousIds, ...(messageId ? [messageId] : [])].slice(-30),
+        eventIds: [...previousEventIds, ...(eventId ? [eventId] : [])].slice(-50),
         count,
         lines,
       },
