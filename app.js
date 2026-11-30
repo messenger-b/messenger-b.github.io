@@ -17,10 +17,6 @@
     { id: 5, short: 'Пт', full: 'Пятница' },
     { id: 6, short: 'Сб', full: 'Суббота' },
   ];
-  const MONTHS_RU_MAP = {
-    январ: 0, феврал: 1, март: 2, апрел: 3, ма: 4, июн: 5,
-    июл: 6, август: 7, сентябр: 8, октябр: 9, ноябр: 10, декабр: 11,
-  };
 
   const ico = (name, size = 16, cls = '') => (window.mbIcon ? window.mbIcon(name, size, cls) : '');
   const ROLE_LABELS = { admin: 'Администратор', teacher: 'Классный руководитель', leader: 'Староста', student: 'Ученик' };
@@ -55,7 +51,7 @@
     loadingOlder: false,
     replyTo: null,
     editingMsg: null,
-    activityMap: new Map(),
+    activityMap: new Map(), // chatId -> Map<userId, {name, action, timer}>
     drafts: loadDrafts(),
     schedule: [],
     selectedDay: (() => { const d = new Date().getDay(); return d >= 1 && d <= 6 ? d : 1; })(),
@@ -81,6 +77,10 @@
 
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+  let webPushSubscribePromise = null;
+  let appLocked = false;
+  let initializedAppUserId = null;
+  let appInitPromise = null;
 
   // ==================== HELPERS ====================
   function loadDrafts() { try { return JSON.parse(localStorage.getItem('mb_drafts') || '{}'); } catch { return {}; } }
@@ -88,6 +88,17 @@
 
   function escapeHtml(str) {
     return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function withDownloadParam(value) {
+    if (!value) return '';
+    try {
+      const url = new URL(value, location.origin);
+      url.searchParams.set('download', '1');
+      return url.href;
+    } catch {
+      return value;
+    }
   }
 
   function isBigEmojiOnly(text) {
@@ -197,7 +208,7 @@
     return `<button type="button" class="btn btn-sm ${compact ? 'btn-ghost' : 'btn-primary'}" data-add-friend="${escapeHtml(user.id)}" title="Добавить в друзья">${ico('userPlus', 14)}${compact ? '' : ' Добавить в друзья'}</button>`;
   }
 
-  // ==================== AUDIO & GROUPED NOTIFICATIONS ====================
+  // ==================== AUDIO & NOTIFICATIONS ====================
   let sharedAudioCtx = null;
   function unlockAudio() {
     try {
@@ -225,207 +236,99 @@
     } catch {}
   }
 
-  const NOTIF_INBOX_KEY = 'mb_notif_inbox';
-  const activeInAppPushes = new Map();
-  // Не допускаем параллельных PushManager.subscribe() на одном устройстве.
-  let webPushSubscriptionPromise = null;
-  let messengerServiceWorkerReady = null;
-
-  function isNativeCapacitorPlatform() {
-    try {
-      return Boolean(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform());
-    } catch { return false; }
+  const notifiedMessageIds = new Set();
+  function markMessageNotified(messageId) {
+    if (!messageId) return true;
+    const id = String(messageId);
+    if (notifiedMessageIds.has(id)) return false;
+    notifiedMessageIds.add(id);
+    if (notifiedMessageIds.size > 300) notifiedMessageIds.delete(notifiedMessageIds.values().next().value);
+    return true;
   }
 
-  function pushErrorDescription(error) {
-    const name = String(error?.name || 'Error');
-    const message = String(error?.message || error || 'неизвестная ошибка');
-    if (/push service error|service not available|could not connect to push server/i.test(message)) {
-      return `${name}: Chrome получил ошибку от Push Service ещё до обращения к Supabase. Возможна проблема регистрации на устройстве, ответ сервиса или доступ к Google Push Service; настройки Edge Function/VAPID здесь не участвуют`;
-    }
-    if (name === 'NotAllowedError') return `${name}: браузер не разрешил создать Push-подписку. Нажмите кнопку подключения непосредственно на этой странице`;
-    if (name === 'InvalidStateError') return `${name}: Service Worker ещё не активен или уже выполняется другая операция подписки. Перезагрузите страницу один раз`;
-    return `${name}: ${message}`;
-  }
-
-  function loadNotifInbox() {
-    try { return JSON.parse(localStorage.getItem(NOTIF_INBOX_KEY) || '{}') || {}; } catch { return {}; }
-  }
-  function saveNotifInbox(inbox) {
-    try { localStorage.setItem(NOTIF_INBOX_KEY, JSON.stringify(inbox)); } catch {}
-  }
-
-  function clearChatNotifications(chatId) {
-    if (chatId === null || chatId === undefined) return;
-    const key = String(chatId);
-    const inbox = loadNotifInbox();
-    if (inbox[key]) {
-      delete inbox[key];
-      saveNotifInbox(inbox);
-    }
-    const inApp = activeInAppPushes.get(key);
-    if (inApp) {
-      clearTimeout(inApp.timer);
-      inApp.el.remove();
-      activeInAppPushes.delete(key);
-    }
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.ready
-        .then((reg) => reg.getNotifications({ tag: 'chat-' + key }))
-        .then((list) => list.forEach((n) => n.close()))
-        .catch(() => {});
-    }
-  }
-
-  function showInAppPush(chat, message, isMention = false) {
-    const key = String(chat?.id || message.senderId || 'general');
-    const hidePreview = Boolean(state.settings?.hideNotifPreview);
-    const senderName = message.sender?.displayName || '';
-    const rawContent = message.content || (message.msgType === 'voice' ? 'Голосовое сообщение' : message.msgType === 'image' ? 'Фото' : message.msgType === 'poll' ? 'Опрос' : 'Вложение');
-    const lineText = hidePreview
-      ? 'Новое сообщение'
-      : ((senderName && chat?.type !== 'dm' ? senderName + ': ' : '') + rawContent);
-
-    const baseTitle = isMention
-      ? `Вас упомянул(а) ${senderName || 'участник'}`
-      : (chat?.title || senderName || 'Новое сообщение');
-
-    const existing = activeInAppPushes.get(key);
-    if (existing && existing.el.isConnected) {
-      clearTimeout(existing.timer);
-      existing.lines.push(lineText);
-      const count = existing.lines.length;
-      const previewLines = existing.lines.slice(-3);
-      const titleEl = existing.el.querySelector('.push-title');
-      const bodyEl = existing.el.querySelector('.push-body');
-      if (titleEl) titleEl.textContent = `${baseTitle} (${count})`;
-      if (bodyEl) {
-        bodyEl.style.whiteSpace = 'pre-line';
-        bodyEl.textContent = hidePreview ? `Новых сообщений: ${count}` : previewLines.join('\n');
-      }
-      existing.timer = setTimeout(() => {
-        existing.el.remove();
-        activeInAppPushes.delete(key);
-      }, 4800);
-      return;
-    }
-
+  function showInAppPush(chat, message, isMention = false, overrides = {}) {
     const el = document.createElement('div');
     el.className = 'toast push-card';
+    const title = overrides.title || (isMention
+      ? `Вас упомянул(а) ${message.sender?.displayName || 'участник'}`
+      : (chat?.title || message.sender?.displayName || 'Новое сообщение'));
+    const bodyText = state.settings?.hideNotifPreview
+      ? 'Новое сообщение'
+      : (overrides.body || ((message.sender?.displayName && chat?.type !== 'dm' ? message.sender.displayName + ': ' : '') + (message.content || 'Вложение')));
     el.innerHTML = renderAvatarHtml(message.sender || chat, 'avatar-sm') +
-      `<div style="min-width:0;flex:1"><div class="push-title">${escapeHtml(baseTitle)}</div><div class="push-body">${escapeHtml(lineText)}</div></div>`;
-
-    const entry = {
-      el,
-      lines: [lineText],
-      timer: setTimeout(() => {
-        el.remove();
-        activeInAppPushes.delete(key);
-      }, 4800),
-    };
-    activeInAppPushes.set(key, entry);
-
+      `<div style="min-width:0;flex:1"><div class="push-title">${escapeHtml(title)}</div><div class="push-body">${escapeHtml(bodyText)}</div></div>`;
     el.onclick = () => {
-      clearTimeout(entry.timer);
-      activeInAppPushes.delete(key);
       el.remove();
       if (chat?.id) { switchSection('chats'); openChat(chat.id); }
     };
     $('#toast-container').appendChild(el);
+    setTimeout(() => el.remove(), 4500);
+  }
+
+  async function sendRealtimeFallbackNotification(title, body, chatId = null) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    if (window.__MB_NATIVE_PUSH__ && localStorage.getItem('mb_fcm_token')) return;
+    try {
+      const registration = await navigator.serviceWorker?.ready;
+      const subscription = await registration?.pushManager?.getSubscription();
+      if (subscription) return; // Server Web Push is the only OS notification source in this case.
+    } catch (error) {
+      console.warn('[Notifications] Не удалось проверить Web Push перед резервным уведомлением:', error);
+    }
+    await sendSystemNotification(title, body, chatId);
   }
 
   async function sendSystemNotification(title, body, chatId = null) {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
-    const key = chatId !== null && chatId !== undefined ? String(chatId) : 'general';
-    const tag = chatId !== null && chatId !== undefined ? ('chat-' + key) : 'messenger-b';
-    const hidePreview = Boolean(state.settings?.hideNotifPreview);
-    const lineText = hidePreview ? 'Новое сообщение' : String(body || 'Новое сообщение');
-
-    const inbox = loadNotifInbox();
-    const list = Array.isArray(inbox[key]) ? inbox[key] : [];
-    list.push({ title, text: lineText, ts: Date.now() });
-    if (list.length > 25) list.splice(0, list.length - 25);
-    inbox[key] = list;
-    saveNotifInbox(inbox);
-
-    const count = list.length;
-    const groupedTitle = count > 1 ? `${title} (${count} новых)` : title;
-    let groupedBody = lineText;
-    if (hidePreview) {
-      groupedBody = count > 1 ? `Новых сообщений: ${count}` : 'Новое сообщение';
-    } else if (count > 1) {
-      const recent = list.slice(-4).map((x) => x.text);
-      if (count > 4) recent.unshift(`… ещё ${count - 4} сообщ.`);
-      groupedBody = recent.join('\n');
-    }
-
     const opts = {
-      body: groupedBody,
+      body: state.settings?.hideNotifPreview ? 'Новое сообщение' : body,
       icon: '/icons/icon.svg',
       badge: '/icons/icon.svg',
-      tag,
+      tag: chatId ? ('chat-' + chatId) : 'messenger-b',
       renotify: true,
-      data: { chatId, count, lines: list.slice(-4).map((x) => x.text) },
+      data: { chatId },
     };
     try {
       if ('serviceWorker' in navigator) {
         const reg = await navigator.serviceWorker.ready;
         if (reg && typeof reg.showNotification === 'function') {
-          await reg.showNotification(groupedTitle, opts);
+          await reg.showNotification(title, opts);
           return;
         }
       }
     } catch {}
     try {
-      const n = new Notification(groupedTitle, opts);
+      const n = new Notification(title, opts);
       n.onclick = () => { window.focus(); if (chatId) { switchSection('chats'); openChat(chatId); } n.close(); };
     } catch {}
   }
 
   function updateNotifPromptUI() {
-    const native = isNativeCapacitorPlatform();
-    const supported = native || ('Notification' in window);
-    const perm = ('Notification' in window) ? Notification.permission : 'unsupported';
+    const supported = 'Notification' in window;
+    const perm = supported ? Notification.permission : 'unsupported';
     const dismissed = localStorage.getItem('mb_notif_dismissed') === '1';
-    const prompt = $('#notif-prompt-banner');
-    const mobileBtn = $('#mobile-notif-btn');
+    $('#notif-prompt-banner')?.classList.toggle('hidden', !(supported && perm === 'default' && !dismissed));
+    $('#mobile-notif-btn')?.classList.toggle('hidden', !(supported && perm === 'default'));
     const statusEl = $('#notif-perm-status');
-
-    // Native APK получает токен через Capacitor FCM, а не через Web Push.
-    if (native) {
-      prompt?.classList.add('hidden');
-      mobileBtn?.classList.add('hidden');
-      return;
-    }
-
-    prompt?.classList.toggle('hidden', !(supported && perm === 'default' && !dismissed));
-    mobileBtn?.classList.toggle('hidden', !(supported && (perm === 'default' || perm === 'granted')));
-    if (mobileBtn) mobileBtn.title = perm === 'granted' ? 'Проверить или подключить Push на этом устройстве' : 'Включить уведомления';
-
-    if (!statusEl) return;
-    statusEl.textContent = !supported
-      ? 'Этот браузер не поддерживает системные уведомления'
-      : perm === 'granted'
-        ? 'Разрешение выдано. Проверяем Push-подписку на этом устройстве…'
-        : perm === 'denied'
-          ? 'Заблокированы в настройках браузера — разрешите для этого сайта'
-          : 'Нажмите переключатель, чтобы разрешить системные уведомления';
-
-    if (supported && perm === 'granted' && 'serviceWorker' in navigator && 'PushManager' in window) {
-      const ready = messengerServiceWorkerReady || navigator.serviceWorker.ready;
-      Promise.resolve(ready)
-        .then((reg) => reg.pushManager?.getSubscription())
-        .then((sub) => {
+    if (statusEl) {
+      statusEl.textContent = !supported
+        ? 'Этот браузер не поддерживает системные уведомления'
+        : perm === 'granted'
+          ? 'Разрешены в браузере. Проверяем фоновую Push-подписку…'
+          : perm === 'denied'
+            ? 'Заблокированы в настройках браузера — разрешите для этого сайта'
+            : 'Нажмите переключатель, чтобы разрешить системные уведомления';
+      if (supported && perm === 'granted' && 'serviceWorker' in navigator && 'PushManager' in window) {
+        navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((sub) => {
           if (!statusEl.isConnected) return;
+          const configured = Boolean(window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY);
           statusEl.textContent = sub
             ? 'Разрешены. Фоновая Push-подписка активна на этом устройстве'
-            : 'Разрешение есть, но Push-подписка не создана. Нажмите на колокольчик или «Тест уведомления» для подключения';
-          // При выданном разрешении показываем понятный способ создать отсутствующую подписку.
-          mobileBtn?.classList.toggle('hidden', Boolean(sub));
-        })
-        .catch((error) => {
-          if (statusEl.isConnected) statusEl.textContent = `Не удалось проверить Push-подписку: ${pushErrorDescription(error)}`;
-        });
+            : configured
+              ? 'Разрешены, но Push-подписка ещё не создана. Нажмите «Включить»'
+              : 'Разрешены только системные уведомления открытого приложения; серверный Push ещё не настроен';
+        }).catch(() => {});
+      }
     }
   }
 
@@ -435,86 +338,64 @@
     return Uint8Array.from([...raw].map((ch) => ch.charCodeAt(0)));
   }
 
-  // Создание новой подписки допускается только из обработчика реального нажатия.
-  // При входе в аккаунт функция лишь синхронизирует уже существующую подписку.
-  async function ensureWebPushSubscription({ allowCreate = false } = {}) {
-    if (isNativeCapacitorPlatform()) return false;
-    const publicKey = window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY || '';
-    if (!publicKey) return false;
-    if (!window.isSecureContext) throw new Error('Push доступен только на HTTPS');
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false;
+  async function ensureWebPushSubscription({ create = false } = {}) {
+    // Capacitor Android uses native FCM. Never call browser PushManager in the APK.
+    if (window.__MB_NATIVE_PUSH__) return false;
+    if (webPushSubscribePromise) return webPushSubscribePromise;
 
-    if (webPushSubscriptionPromise) return webPushSubscriptionPromise;
-    webPushSubscriptionPromise = (async () => {
-      const registration = await (messengerServiceWorkerReady || navigator.serviceWorker.ready);
-      if (!registration?.pushManager) throw new Error('У активного Service Worker нет PushManager');
-
+    webPushSubscribePromise = (async () => {
+      const publicKey = window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY || '';
+      if (!publicKey || !('serviceWorker' in navigator) || !('PushManager' in window)) return false;
+      const registration = await navigator.serviceWorker.ready;
+      if (!registration?.pushManager) return false;
       let subscription = await registration.pushManager.getSubscription();
-      if (!subscription) {
-        if (!allowCreate) return false;
-        const applicationServerKey = urlBase64ToUint8Array(publicKey);
-        if (applicationServerKey.length !== 65 || applicationServerKey[0] !== 4) {
-          throw new Error('Некорректный публичный VAPID-ключ: ожидается 65 байт формата P-256');
-        }
-        // Важно: этот вызов выполняется сразу в пользовательском сценарии,
-        // до записи настроек и прочих сетевых запросов.
+      if (!subscription && create) {
+        // This is reached only from the user's explicit enable action.
         subscription = await registration.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey,
+          applicationServerKey: urlBase64ToUint8Array(publicKey),
         });
       }
-
-      const result = await api('/api/push/subscription', {
-        method: 'POST',
-        body: subscription.toJSON(),
-      });
-      return Boolean(result?.ok);
+      if (!subscription) return false;
+      const result = await api('/api/push/subscription', { method: 'POST', body: subscription.toJSON() });
+      return Boolean(result.ok);
     })();
 
-    try {
-      return await webPushSubscriptionPromise;
-    } finally {
-      webPushSubscriptionPromise = null;
-    }
+    try { return await webPushSubscribePromise; }
+    finally { webPushSubscribePromise = null; }
   }
 
   async function requestAndEnableNotifications() {
-    if (isNativeCapacitorPlatform()) {
-      toast('Для Android-приложения уведомления подключаются через Firebase. Откройте настройки уведомлений приложения.', 'info');
-      return false;
+    if (window.__MB_NATIVE_PUSH__ && typeof window.__enableNativePush === 'function') {
+      return window.__enableNativePush();
     }
     if (!('Notification' in window)) { toast('Браузер не поддерживает системные уведомления', 'error'); return false; }
-
-    const perm = Notification.permission === 'granted'
-      ? 'granted'
-      : await Notification.requestPermission();
+    const perm = await Notification.requestPermission();
     updateNotifPromptUI();
-
     if (perm !== 'granted') {
       toast('Разрешение на уведомления не выдано', 'error');
       return false;
     }
 
-    // Не ставим сетевой saveSettingPatch перед subscribe(): на мобильных
-    // браузерах это может потерять transient user activation от нажатия.
+    // Create Push subscription before network settings save to preserve the
+    // browser's user-gesture context on mobile Chromium.
     let pushReady = false;
-    let pushError = null;
-    try {
-      pushReady = await ensureWebPushSubscription({ allowCreate: true });
-    } catch (error) {
-      pushError = error;
-      console.warn('[Web Push] User-initiated subscription failed:', error);
+    let subscriptionError = null;
+    try { pushReady = await ensureWebPushSubscription({ create: true }); }
+    catch (err) {
+      subscriptionError = err;
+      console.warn('[Web Push] Subscription failed:', err);
     }
-
-    await saveSettingPatch({ desktopNotifications: true });
-    updateNotifPromptUI();
+    try { await saveSettingPatch({ desktopNotifications: true }); }
+    catch (err) { console.warn('[Notifications] Не удалось сохранить настройку:', err); }
 
     if (pushReady) {
       toast('Системные уведомления и фоновая Push-подписка включены', 'success');
-    } else if (pushError) {
-      toast(`Разрешение браузера сохранено, но Push не подключился: ${pushErrorDescription(pushError)}`, 'error');
+    } else if (subscriptionError) {
+      const message = String(subscriptionError?.message || subscriptionError || 'ошибка браузера');
+      toast(`Открытые уведомления включены, но Push не зарегистрирован: ${message}`, 'error');
     } else {
-      toast('Разрешение выдано, но браузер пока не создал Push-подписку. Нажмите «Тест уведомления» и посмотрите причину.', 'info');
+      toast('Уведомления включены для открытого приложения. Фоновая Push-подписка пока не создана.', 'info');
     }
     sendSystemNotification('Мессенджер Б', 'Уведомления подключены');
     return true;
@@ -578,6 +459,7 @@
   }
 
   function connectRealtime() {
+    if (appLocked || !state.user) return;
     if (typeof window.__cloudConnectRealtime === 'function') {
       window.__cloudConnectRealtime(handleRealtimeEvent, setConnectionBanner);
     }
@@ -641,7 +523,7 @@
           if (chatId === state.activeChatId) scheduleActiveHeaderRender();
         }
 
-        if (message.senderId !== state.user.id) {
+        if (message.senderId !== state.user.id && markMessageNotified(message.id)) {
           const isMention = state.user?.username && new RegExp(`@${state.user.username}\\b`, 'i').test(message.content || '');
           const shouldNotify = isMention || !chat || !chat.muted;
           if (shouldNotify) {
@@ -651,8 +533,13 @@
             if (!isWindowInactive && (notViewingChat || isMention)) {
               showInAppPush(chat, message, isMention);
             }
-            // Системные уведомления создаёт только серверный Push через Service Worker.
-            // Здесь оставляем только in-app toast, чтобы одно сообщение не считалось дважды.
+            if (isWindowInactive && 'Notification' in window && Notification.permission === 'granted' && state.settings?.desktopNotifications !== false) {
+              const title = isMention
+                ? `Вас упомянул(а) ${message.sender?.displayName || 'участник'}`
+                : (chat?.title || message.sender?.displayName || 'Мессенджер Б');
+              const body = (message.sender?.displayName && chat?.type !== 'dm' ? message.sender.displayName + ': ' : '') + (message.content || 'Новое вложение');
+              sendRealtimeFallbackNotification(title, body, chatId);
+            }
           }
         }
         break;
@@ -843,10 +730,26 @@
     state.schedule = data.items || [];
     renderSchedule();
   }
+  function localDateIso(date = new Date()) {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function compareHomework(a, b) {
+    const dueA = window.MBHomeworkDate?.getSortKey(a) || '9999-12-31';
+    const dueB = window.MBHomeworkDate?.getSortKey(b) || '9999-12-31';
+    return Number(Boolean(a.completed)) - Number(Boolean(b.completed))
+      || dueA.localeCompare(dueB)
+      || Number(b.priority === 'high') - Number(a.priority === 'high')
+      || Number(a.id || 0) - Number(b.id || 0);
+  }
+
   async function loadHomework() {
     const qs = state.user?.role === 'admin' && state.selectedAcademicClassId ? `?classId=${state.selectedAcademicClassId}` : '';
     const data = await api(`/api/homework${qs}`);
-    state.homework = data.items || [];
+    state.homework = (data.items || []).slice().sort(compareHomework);
     renderHomework(); updateNavBadges();
   }
   async function refreshAllData() {
@@ -962,8 +865,8 @@
     if (!Number.isFinite(Number(chatId))) return;
     saveCurrentDraft();
     const token = ++state.chatOpenToken;
+    try { navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_CHAT_NOTIFICATION', chatId: String(chatId) }); } catch {}
     state.activeChatId = Number(chatId);
-    clearChatNotifications(state.activeChatId);
     state.replyTo = null; state.editingMsg = null; state.searchMode = false;
     $('#in-chat-search-bar').classList.add('hidden');
     $('#emoji-picker').classList.add('hidden');
@@ -1065,7 +968,6 @@
   }
 
   async function markChatRead(chatId, messageId) {
-    clearChatNotifications(chatId);
     const chat = state.chats.find((c) => c.id === chatId);
     if (chat) { chat.unreadCount = 0; renderChatList(); updateNavBadges(); }
     try { await api(`/api/chats/${chatId}/read`, { method: 'POST', body: { messageId } }); } catch {}
@@ -1145,7 +1047,7 @@
             </div>
           </div>`;
         } else if (m.msgType === 'file' && m.attachment) {
-          bodyHtml += `<a class="msg-file-card" href="${escapeHtml(m.attachment.url)}?download=1" download="${escapeHtml(m.attachment.name)}">
+          bodyHtml += `<a class="msg-file-card" href="${escapeHtml(withDownloadParam(m.attachment.url))}" download="${escapeHtml(m.attachment.name)}">
             <span class="msg-file-icon">${ico('file', 22)}</span>
             <div><div class="msg-file-name">${escapeHtml(m.attachment.name)}</div><div class="msg-file-size">${formatBytes(m.attachment.size)}</div></div>
           </a>`;
@@ -1968,7 +1870,7 @@
     }
   }
 
-  // ==================== FRIENDS, SCHEDULE, HOMEWORK, WIDGETS ====================
+  // ==================== FRIENDS (DISCORD-STYLE), SCHEDULE, HOMEWORK, WIDGETS ====================
   function renderFriendSearchResult(user) {
     const box = $('#friend-search-result');
     if (!box) return;
@@ -2103,99 +2005,13 @@
     };
   }
 
-  function parseIsoDateTs(isoStr) {
-    if (!isoStr) return Number.MAX_SAFE_INTEGER;
-    const value = String(isoStr).trim();
-    const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (match) {
-      const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
-      const date = new Date(year, month - 1, day);
-      if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return Number.MAX_SAFE_INTEGER;
-      return date.getTime();
-    }
-    const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed;
-  }
-
-  function makeHomeworkDateTs(year, monthIndex, day) {
-    if (!Number.isInteger(year) || !Number.isInteger(monthIndex) || !Number.isInteger(day)) return null;
-    if (monthIndex < 0 || monthIndex > 11 || day < 1 || day > 31) return null;
-    const date = new Date(year, monthIndex, day);
-    if (date.getFullYear() !== year || date.getMonth() !== monthIndex || date.getDate() !== day) return null;
-    return date.getTime();
-  }
-
-  function extractHomeworkTextDateTs(hw) {
-    const dueTs = parseIsoDateTs(hw?.dueDate);
-    const referenceDate = dueTs !== Number.MAX_SAFE_INTEGER ? new Date(dueTs) : new Date();
-    const refYear = referenceDate.getFullYear();
-    const refMonth = referenceDate.getMonth();
-    const text = `${hw?.description || ''}\n${hw?.title || ''}`;
-
-    const ruRegex = /(дата\s*:\s*)?(\d{1,2})\s+(январ[ьяюе]|феврал[ьяюе]|март[ауе]?|апрел[ьяюе]|ма[йяюе]|июн[ьяюе]|июл[ьяюе]|август[ауе]?|сентябр[ьяюе]|октябр[ьяюе]|ноябр[ьяюе]|декабр[ьяюе])(?:\s+(\d{4}))?/gi;
-    const ruMatches = Array.from(text.matchAll(ruRegex));
-    const explicitRu = ruMatches.find((m) => Boolean(m[1]));
-    const pickedRu = explicitRu || (dueTs === Number.MAX_SAFE_INTEGER ? ruMatches[0] : null);
-    if (pickedRu) {
-      const day = Number(pickedRu[2]);
-      const rawMonth = pickedRu[3].toLowerCase();
-      const monthKey = Object.keys(MONTHS_RU_MAP).find((key) => rawMonth.startsWith(key));
-      if (monthKey !== undefined) {
-        const month = MONTHS_RU_MAP[monthKey];
-        let year = pickedRu[4] ? Number(pickedRu[4]) : refYear;
-        if (!pickedRu[4] && refMonth <= 2 && month >= 8) year--;
-        const ts = makeHomeworkDateTs(year, month, day);
-        if (ts !== null) return ts;
-      }
-    }
-
-    // Поддерживаем ДД.ММ, ДД/ММ и ДД.ММ.ГГГГ как с префиксом «Дата:», так и без него.
-    const numericRegex = /(дата\s*:\s*)?(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?/gi;
-    const numericMatches = Array.from(text.matchAll(numericRegex));
-    const explicitNumeric = numericMatches.find((m) => Boolean(m[1]));
-    const pickedNumeric = explicitNumeric || (dueTs === Number.MAX_SAFE_INTEGER ? numericMatches[0] : null);
-    if (pickedNumeric) {
-      const day = Number(pickedNumeric[2]);
-      const month = Number(pickedNumeric[3]) - 1;
-      let year = refYear;
-      if (pickedNumeric[4]) {
-        const parsedYear = Number(pickedNumeric[4]);
-        year = pickedNumeric[4].length === 2 ? 2000 + parsedYear : parsedYear;
-      } else if (refMonth <= 2 && month >= 8) {
-        year--;
-      }
-      const ts = makeHomeworkDateTs(year, month, day);
-      if (ts !== null) return ts;
-    }
-    return null;
-  }
-
-  function getHomeworkSortTs(hw) {
-    // Поле «Срок сдачи» является главным и совпадает с тем, что показано в карточке ДЗ.
-    // Дату из описания используем только для старых записей без корректного срока.
-    const dueTs = parseIsoDateTs(hw?.dueDate);
-    if (dueTs !== Number.MAX_SAFE_INTEGER) return dueTs;
-    const textTs = extractHomeworkTextDateTs(hw);
-    return textTs === null ? Number.MAX_SAFE_INTEGER : textTs;
-  }
-
   function renderHomework() {
     const total = state.homework.length, done = state.homework.filter((h) => h.completed).length;
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
     $('#homework-progress-summary').textContent = total > 0 ? `Выполнено ${done} из ${total} заданий (${pct}%)` : 'Домашних заданий пока нет';
     $('#homework-progress-bar').style.width = `${pct}%`;
-    const filtered = state.homework
-      .filter((h) => (state.hwFilter === 'active' ? !h.completed : state.hwFilter === 'completed' ? h.completed : true))
-      .slice()
-      .sort((a, b) => {
-        const diff = getHomeworkSortTs(a) - getHomeworkSortTs(b);
-        if (diff !== 0) return diff;
-        const dueDiff = parseIsoDateTs(a.dueDate) - parseIsoDateTs(b.dueDate);
-        if (dueDiff !== 0) return dueDiff;
-        return Number(a.id || 0) - Number(b.id || 0);
-      });
-    const today = new Date();
-    const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const filtered = state.homework.filter((h) => (state.hwFilter === 'active' ? !h.completed : state.hwFilter === 'completed' ? h.completed : true));
+    const todayIso = localDateIso();
     const canEdit = ['admin', 'teacher', 'leader'].includes(state.user?.role);
     const list = $('#homework-list');
     if (filtered.length === 0) { list.innerHTML = '<div class="settings-card muted">В этой категории заданий нет.</div>'; return; }
@@ -2379,7 +2195,10 @@
       state.blockedIds = new Set(blk.blocked.map((b) => b.id));
       $('#blocked-users-list').innerHTML = blk.blocked.length === 0 ? '<span class="muted small">Чёрный список пуст</span>'
         : blk.blocked.map((u) => `<div class="list-row"><span>${escapeHtml(u.displayName)} (@${escapeHtml(u.username)})</span><button type="button" class="btn btn-sm btn-ghost" data-unblock="${u.id}">Разблокировать</button></div>`).join('');
-      $('#sessions-list').innerHTML = ses.sessions.map((s) => `<div class="list-row"><div><div style="font-weight:600;font-size:13.5px">${s.isCurrent ? 'Текущее устройство' : 'Другая сессия'}</div><div class="muted small">${escapeHtml(s.deviceInfo.slice(0, 68))}</div></div><span class="tag">Активна</span></div>`).join('');
+      const sessionNote = ses.complete === false
+        ? '<p class="muted small">Supabase не показывает браузерному приложению полный перечень других устройств. Кнопка выше отзывает остальные сеансы на стороне Auth.</p>'
+        : '';
+      $('#sessions-list').innerHTML = sessionNote + ses.sessions.map((s) => `<div class="list-row"><div><div style="font-weight:600;font-size:13.5px">${s.isCurrent ? 'Текущее устройство' : 'Другая сессия'}</div><div class="muted small">${escapeHtml(s.deviceInfo.slice(0, 68))}</div></div><span class="tag">Активна</span></div>`).join('');
     } catch {}
   }
 
@@ -2530,6 +2349,54 @@
     else if (section === 'widgets') { loadFriends(); renderClassmates(); }
   }
 
+  function clearPrivateAppState() {
+    state.chats = [];
+    state.activeChatMembers = [];
+    state.activeChatId = null;
+    state.messages = [];
+    state.users = [];
+    state.friends = [];
+    state.incomingRequests = [];
+    state.outgoingRequests = [];
+    state.messageCache.clear();
+    state.chatMembersCache.clear();
+    state.activityMap.clear();
+    renderChatList();
+    renderMessages(false);
+  }
+
+  async function initializeAuthenticatedApp() {
+    if (!state.user || appLocked) return;
+    if (appInitPromise) return appInitPromise;
+    if (initializedAppUserId === state.user.id) return;
+
+    const userId = state.user.id;
+    appInitPromise = (async () => {
+      $('#app-shell').classList.remove('hidden');
+      hydrateSettingsUI();
+      updateNotifPromptUI();
+      renderEmojiGrid();
+      connectRealtime();
+      await refreshAllData();
+      if (appLocked || state.user?.id !== userId) return;
+      initializedAppUserId = userId;
+
+      if (window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY && 'Notification' in window && Notification.permission === 'granted') {
+        ensureWebPushSubscription({ create: false }).catch((err) => console.warn('[Web Push] Existing subscription sync:', err));
+      }
+      const requestedChatId = Number(new URLSearchParams(location.search).get('openChat'));
+      const requestedChat = requestedChatId ? state.chats.find((c) => Number(c.id) === requestedChatId) : null;
+      const general = state.chats.find((c) => c.type === 'class' && c.classId === state.user.classId) || state.chats.find((c) => c.type === 'class') || state.chats[0];
+      if (requestedChat) {
+        openChat(requestedChat.id);
+        history.replaceState({}, '', location.pathname);
+      } else if (general && window.innerWidth > 820) openChat(general.id);
+    })();
+
+    try { await appInitPromise; }
+    finally { appInitPromise = null; }
+  }
+
   async function enterApp(meData) {
     state.user = meData.user;
     state.classes = meData.classes || state.classes;
@@ -2541,42 +2408,26 @@
 
     $('#sidebar-class-title').textContent = `Класс ${state.className}`;
     $('#auth-view').classList.add('hidden');
-    $('#app-shell').classList.remove('hidden');
-    if (state.settings?.hasAppLockPin && sessionStorage.getItem('mb_pin_unlocked') !== '1') $('#pin-lock-screen').classList.remove('hidden');
-
-    hydrateSettingsUI(); updateNotifPromptUI(); renderEmojiGrid(); connectRealtime();
-    await refreshAllData();
-    if (!isNativeCapacitorPlatform() && window.MESSENGER_B_CONFIG?.VAPID_PUBLIC_KEY && 'Notification' in window && Notification.permission === 'granted') {
-      ensureWebPushSubscription({ allowCreate: false })
-        .then(() => updateNotifPromptUI())
-        .catch((err) => console.warn('[Web Push] Existing subscription sync failed:', err));
+    const needsPin = Boolean(state.settings?.hasAppLockPin) && sessionStorage.getItem('mb_pin_unlocked') !== '1';
+    appLocked = needsPin;
+    if (needsPin) {
+      $('#app-shell').classList.add('hidden');
+      $('#pin-lock-screen').classList.remove('hidden');
+      $('#pin-unlock-error').classList.add('hidden');
+      $('#pin-unlock-input').value = '';
+      setTimeout(() => $('#pin-unlock-input')?.focus(), 0);
+      return;
     }
-    const requestedChatId = Number(new URLSearchParams(location.search).get('openChat'));
-    const requestedChat = requestedChatId ? state.chats.find((c) => c.id === requestedChatId) : null;
-    const general = state.chats.find((c) => c.type === 'class' && c.classId === state.user.classId) || state.chats.find((c) => c.type === 'class') || state.chats[0];
-    if (requestedChat) {
-      openChat(requestedChat.id);
-      history.replaceState({}, '', location.pathname);
-    } else if (general && window.innerWidth > 820) openChat(general.id);
+
+    $('#pin-lock-screen').classList.add('hidden');
+    await initializeAuthenticatedApp();
   }
 
   async function boot() {
-    if ('serviceWorker' in navigator && !isNativeCapacitorPlatform()) {
-      messengerServiceWorkerReady = navigator.serviceWorker.register('/sw.js?v=20')
-        .then(() => navigator.serviceWorker.ready)
-        .then((registration) => {
-          updateNotifPromptUI();
-          return registration;
-        })
-        .catch((err) => {
-          console.warn('[Service Worker] Registration failed:', err);
-          const statusEl = $('#notif-perm-status');
-          if (statusEl) statusEl.textContent = `Service Worker не запустился: ${err?.name || 'Error'} — ${err?.message || err}`;
-          throw err;
-        });
-      // Не создаём Push-подписку автоматически. Это должно происходить
-      // только из явного нажатия пользователя на колокольчик/кнопку.
-      messengerServiceWorkerReady.catch(() => {});
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
+        .then(() => updateNotifPromptUI())
+        .catch((err) => console.warn('[Service Worker] Registration failed:', err));
     }
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault(); state.deferredInstallPrompt = e;
@@ -2632,11 +2483,42 @@
 
   $('#pin-unlock-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const res = await api('/api/settings/verify-pin', { method: 'POST', body: { pin: $('#pin-unlock-input').value.trim() } });
-    if (res.valid) { sessionStorage.setItem('mb_pin_unlocked', '1'); $('#pin-lock-screen').classList.add('hidden'); $('#pin-unlock-input').value = ''; }
-    else { $('#pin-unlock-error').textContent = 'Неверный PIN-код'; $('#pin-unlock-error').classList.remove('hidden'); }
+    const submit = $('#pin-unlock-form button[type="submit"]');
+    submit.disabled = true;
+    $('#pin-unlock-error').classList.add('hidden');
+    try {
+      const res = await api('/api/settings/verify-pin', { method: 'POST', body: { pin: $('#pin-unlock-input').value.trim() } });
+      if (res.valid) {
+        sessionStorage.setItem('mb_pin_unlocked', '1');
+        appLocked = false;
+        $('#pin-lock-screen').classList.add('hidden');
+        $('#pin-unlock-input').value = '';
+        await initializeAuthenticatedApp();
+      } else {
+        $('#pin-unlock-error').textContent = res.locked ? 'Слишком много попыток. Попробуйте позже.' : 'Неверный PIN-код';
+        $('#pin-unlock-error').classList.remove('hidden');
+        $('#pin-unlock-input').value = '';
+        $('#pin-unlock-input').focus();
+      }
+    } catch (err) {
+      $('#pin-unlock-error').textContent = err.message || 'Не удалось проверить PIN-код';
+      $('#pin-unlock-error').classList.remove('hidden');
+    } finally { submit.disabled = false; }
   });
-  $('#quick-lock-btn').addEventListener('click', () => { sessionStorage.removeItem('mb_pin_unlocked'); $('#pin-lock-screen').classList.remove('hidden'); $('#pin-unlock-input').focus(); });
+  $('#quick-lock-btn').addEventListener('click', async () => {
+    if (!state.settings?.hasAppLockPin) return;
+    sessionStorage.removeItem('mb_pin_unlocked');
+    appLocked = true;
+    initializedAppUserId = null;
+    appInitPromise = null;
+    $('#app-shell').classList.add('hidden');
+    $('#pin-lock-screen').classList.remove('hidden');
+    $('#pin-unlock-error').classList.add('hidden');
+    $('#pin-unlock-input').value = '';
+    await window.__cloudDisconnectRealtime?.();
+    clearPrivateAppState();
+    setTimeout(() => $('#pin-unlock-input')?.focus(), 0);
+  });
 
   $$('.rail-btn[data-section], .mnav-btn[data-section]').forEach((b) => b.addEventListener('click', () => switchSection(b.dataset.section)));
   $('#rail-profile-btn').addEventListener('click', () => switchSection('settings'));
@@ -2709,7 +2591,15 @@
     const jump = e.target.closest('[data-jump-msg]'); if (jump) { jumpToMessage(Number(jump.dataset.jumpMsg)); return; }
     const lb = e.target.closest('[data-lightbox]'); if (lb) { $('#lightbox-img').src = lb.dataset.lightbox; $('#lightbox').classList.remove('hidden'); return; }
     const vp = e.target.closest('.voice-player'); if (vp && (e.target.closest('.voice-play-btn') || e.target.closest('.voice-speed-btn'))) { handleVoicePlayerClick(vp, e.target.closest('button')); return; }
-    const po = e.target.closest('.poll-option'); if (po) { await api(`/api/polls/${po.dataset.pollId}/vote`, { method: 'POST', body: { optionIndex: Number(po.dataset.optIndex) } }).catch((err) => toast(err.message, 'error')); return; }
+    const po = e.target.closest('.poll-option');
+    if (po) {
+      try {
+        const chatId = state.activeChatId;
+        await api(`/api/polls/${po.dataset.pollId}/vote`, { method: 'POST', body: { optionIndex: Number(po.dataset.optIndex) } });
+        if (chatId && chatId === state.activeChatId) await loadMessages(chatId);
+      } catch (err) { toast(err.message || 'Не удалось проголосовать', 'error'); }
+      return;
+    }
     const rc = e.target.closest('[data-react-msg]'); if (rc) { toggleReactionOptimistic(rc.dataset.reactMsg, rc.dataset.reactEmoji); return; }
     const qr = e.target.closest('[data-quick-reply]'); if (qr) { const m = state.messages.find((x) => String(x.id) === qr.dataset.quickReply); if (m) { state.replyTo = m; state.editingMsg = null; updateComposerContext(); $('#message-input').focus(); } return; }
     const ctx = e.target.closest('[data-open-ctx]'); if (ctx) { e.stopPropagation(); const r = ctx.getBoundingClientRect(); openMessageContextMenu(ctx.dataset.openCtx, r.left, r.bottom + 4); }
@@ -2773,7 +2663,7 @@
   $('#btn-voice-send').addEventListener('click', () => stopVoiceRecording(true));
   $('#btn-create-poll').addEventListener('click', openPollModal);
 
-  // Friends events
+  // Friends (Discord-style) events
   $('#friend-search-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const q = $('#friend-search-input').value.trim().replace(/^@/, '');
@@ -2893,57 +2783,39 @@
   $('#btn-set-pin').addEventListener('click', async () => { const pin = $('#priv-pin-input').value.trim(); if (!/^\d{4,6}$/.test(pin)) { toast('Введите 4–6 цифр', 'error'); return; } await saveSettingPatch({ appLockPin: pin }); sessionStorage.setItem('mb_pin_unlocked', '1'); $('#priv-pin-input').value = ''; toast('PIN установлен', 'success'); });
   $('#btn-remove-pin').addEventListener('click', async () => { await saveSettingPatch({ removeAppLockPin: true }); toast('PIN отключён', 'success'); });
   $('#blocked-users-list').addEventListener('click', async (e) => { const b = e.target.closest('[data-unblock]'); if (b) { await api(`/api/privacy/block/${b.dataset.unblock}`, { method: 'DELETE' }); toast('Разблокирован', 'success'); loadPrivacyLists(); } });
+  $('#btn-revoke-other-sessions')?.addEventListener('click', async () => {
+    if (!window.confirm('Завершить все остальные сеансы этого аккаунта? Текущий телефон/браузер останется подключён.')) return;
+    try {
+      const result = await api('/api/auth/sessions/revoke-others', { method: 'POST', body: {} });
+      toast(result.note || 'Остальные сеансы завершены', 'success');
+      await loadPrivacyLists();
+    } catch (err) { toast(err.message || 'Не удалось завершить другие сеансы', 'error'); }
+  });
   $('#notif-sound').addEventListener('change', (e) => saveSettingPatch({ soundEnabled: e.target.checked }));
   $('#notif-desktop').addEventListener('change', async (e) => {
-    const enabled = Boolean(e.target.checked);
-    if (!enabled) {
-      await saveSettingPatch({ desktopNotifications: false });
-      updateNotifPromptUI();
-      return;
-    }
-    if (isNativeCapacitorPlatform()) return; // Native FCM is handled by fcm-bridge.js.
-    if (!('Notification' in window)) {
-      e.target.checked = false;
-      toast('Этот браузер не поддерживает системные уведомления', 'error');
-      return;
-    }
-    if (Notification.permission !== 'granted') {
+    if (e.target.checked && 'Notification' in window && Notification.permission !== 'granted') {
       const ok = await requestAndEnableNotifications();
       if (!ok) e.target.checked = false;
       return;
     }
-    // Включение переключателя — явное действие пользователя: можно создать
-    // отсутствующую подписку, но только один раз и до сетевого сохранения.
-    try {
-      const pushReady = await ensureWebPushSubscription({ allowCreate: true });
-      await saveSettingPatch({ desktopNotifications: true });
-      updateNotifPromptUI();
-      if (pushReady) toast('Системные Push-уведомления включены', 'success');
-      else toast('Разрешение включено, но Push-подписка пока не создана. Проверьте статус ниже.', 'error');
-    } catch (error) {
-      await saveSettingPatch({ desktopNotifications: true });
-      updateNotifPromptUI();
-      toast(`Не удалось подключить Push: ${pushErrorDescription(error)}`, 'error');
-    }
+    saveSettingPatch({ desktopNotifications: e.target.checked });
   });
   $('#btn-test-sound').addEventListener('click', playNotificationSound);
   $('#btn-test-notif')?.addEventListener('click', async () => {
     if (!('Notification' in window)) { toast('Браузер не поддерживает уведомления', 'error'); return; }
+    if (Notification.permission !== 'granted') {
+      const enabled = await requestAndEnableNotifications();
+      if (!enabled) return;
+    }
     try {
-      let pushReady = false;
-      if (Notification.permission !== 'granted') {
-        const enabled = await requestAndEnableNotifications();
-        if (!enabled) return;
-        // requestAndEnableNotifications уже сделал единственную попытку создания.
-        // Здесь только проверяем и синхронизируем результат, не повторяя subscribe().
-        pushReady = await ensureWebPushSubscription({ allowCreate: false });
-      } else {
-        pushReady = await ensureWebPushSubscription({ allowCreate: true });
-      }
-      if (!pushReady) { toast('Push-подписка не создана. Посмотрите причину в статусе уведомлений выше.', 'error'); return; }
-      await api('/api/push/test', { method: 'POST', body: {} });
-      toast('Тестовый Push отправлен на ваши устройства', 'success');
-    } catch (err) { toast(`Тестовый Push не отправлен: ${pushErrorDescription(err)}`, 'error'); }
+      const pushReady = await ensureWebPushSubscription();
+      if (!pushReady) { toast('Сначала настройте VAPID и включите Push-подписку', 'error'); return; }
+      const result = await api('/api/push/test', { method: 'POST', body: {} });
+      const sent = Number(result?.sent || 0);
+      const failed = Number(result?.failed || 0);
+      if (sent > 0) toast(`Push принят каналами доставки: ${sent}. Ошибок: ${failed}.`, failed ? 'info' : 'success');
+      else toast('Подписка есть, но ни один Push не был доставлен. Проверьте конфигурацию VAPID/FCM и журналы Edge Function.', 'error');
+    } catch (err) { toast(err.message || 'Тестовый Push не отправлен', 'error'); }
   });
   $('#mobile-notif-btn')?.addEventListener('click', requestAndEnableNotifications);
   $('#btn-enable-notif-banner')?.addEventListener('click', requestAndEnableNotifications);
@@ -2969,7 +2841,18 @@
     const lb = e.target.closest('[data-adm-leader]'); if (lb) { try { await api(`/api/manage/users/${lb.dataset.admLeader}/role`, { method: 'PATCH', body: { role: lb.dataset.nextRole } }); await loadDedicatedAdminPanel(); toast('Роль обновлена', 'success'); } catch (err) { toast(err.message, 'error'); } }
   });
 
-  $('#btn-logout').addEventListener('click', async () => { await api('/api/auth/logout', { method: 'POST' }).catch(() => {}); sessionStorage.removeItem('mb_pin_unlocked'); location.reload(); });
+  $('#btn-logout').addEventListener('click', async () => {
+    const button = $('#btn-logout');
+    if (button) button.disabled = true;
+    try {
+      await api('/api/auth/logout', { method: 'POST' });
+      sessionStorage.removeItem('mb_pin_unlocked');
+      location.reload();
+    } catch (err) {
+      if (button) button.disabled = false;
+      toast(err.message || 'Не удалось выйти из аккаунта', 'error');
+    }
+  });
   const triggerInstall = async () => { if (!state.deferredInstallPrompt) return; state.deferredInstallPrompt.prompt(); await state.deferredInstallPrompt.userChoice; state.deferredInstallPrompt = null; $('#pwa-install-btn-auth').classList.add('hidden'); $('#pwa-install-btn-settings').classList.add('hidden'); };
   $('#pwa-install-btn-auth').addEventListener('click', triggerInstall);
   $('#pwa-install-btn-settings').addEventListener('click', triggerInstall);
@@ -2980,7 +2863,22 @@
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('message', (ev) => {
-      if (ev.data?.type === 'OPEN_CHAT' && ev.data.chatId) { switchSection('chats'); openChat(Number(ev.data.chatId)); }
+      if (ev.data?.type === 'OPEN_CHAT' && ev.data.chatId) {
+        switchSection('chats'); openChat(Number(ev.data.chatId));
+        return;
+      }
+      if (ev.data?.type === 'PUSH_FOREGROUND' && ev.data.payload) {
+        const payload = ev.data.payload;
+        if (!markMessageNotified(payload.messageId)) return;
+        const chatId = Number(payload.chatId || 0);
+        const chat = state.chats.find((c) => Number(c.id) === chatId) || null;
+        if (chatId && state.activeSection === 'chats' && Number(state.activeChatId) === chatId && !document.hidden) return;
+        if (state.settings?.soundEnabled !== false) playNotificationSound();
+        showInAppPush(chat, { sender: { displayName: '' }, content: payload.body || 'Новое сообщение' }, false, {
+          title: payload.title || chat?.title || 'Мессенджер Б',
+          body: payload.body || 'Новое сообщение',
+        });
+      }
     });
   }
 

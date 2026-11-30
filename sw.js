@@ -1,8 +1,8 @@
 'use strict';
 
-const CACHE_NAME = 'messenger-b-v20';
-const CACHE_PREFIX = 'messenger-b-';
-const SHELL_ASSETS = [
+// Change this value when any app-shell asset changes.
+const CACHE_NAME = 'messenger-b-shell-20261130-4';
+const APP_SHELL = [
   '/',
   '/index.html',
   '/styles.css',
@@ -10,33 +10,17 @@ const SHELL_ASSETS = [
   '/config.js',
   '/fcm-bridge.js',
   '/supabase-bridge.js',
+  '/homework-date.js',
   '/app.js',
   '/manifest.webmanifest',
   '/icons/icon.svg',
 ];
-const SHELL_PATHS = new Set(SHELL_ASSETS);
-
-function cacheKeyFor(request) {
-  const url = new URL(request.url);
-  if (SHELL_PATHS.has(url.pathname)) {
-    url.search = '';
-    url.hash = '';
-  }
-  return new Request(url.href, { method: 'GET', credentials: 'same-origin' });
-}
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
-    // Не ломаем установку Service Worker, если необязательный файл временно недоступен.
-    await Promise.all(SHELL_ASSETS.map(async (path) => {
-      try {
-        const response = await fetch(path, { cache: 'reload' });
-        if (response.ok) await cache.put(path, response.clone());
-      } catch (error) {
-        console.warn('[SW] Не удалось закэшировать', path, error);
-      }
-    }));
+    // Do not install a worker with a broken core shell: keep the previous worker active.
+    await cache.addAll(APP_SHELL);
     await self.skipWaiting();
   })());
 });
@@ -45,7 +29,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
     await Promise.all(keys
-      .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
+      .filter((key) => key.startsWith('messenger-b-shell-') && key !== CACHE_NAME)
       .map((key) => caches.delete(key)));
     await self.clients.claim();
   })());
@@ -54,34 +38,37 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
-  const url = new URL(request.url);
-  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
 
-  const isNavigation = request.mode === 'navigate' || request.destination === 'document';
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) return;
+
+  if (request.mode === 'navigate') {
+    event.respondWith((async () => {
+      try {
+        const response = await fetch(request);
+        if (response && response.ok) {
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put('/index.html', response.clone());
+        }
+        return response;
+      } catch {
+        return (await caches.match('/index.html')) || Response.error();
+      }
+    })());
+    return;
+  }
+
   event.respondWith((async () => {
-    const cache = await caches.open(CACHE_NAME);
-    const cacheKey = cacheKeyFor(request);
     try {
       const response = await fetch(request);
-      if (response && response.status === 200) {
-        await cache.put(cacheKey, response.clone()).catch(() => {});
-        if (isNavigation) {
-          await cache.put('/index.html', response.clone()).catch(() => {});
-          await cache.put('/', response.clone()).catch(() => {});
-        }
+      if (response && response.ok && response.type === 'basic') {
+        const cache = await caches.open(CACHE_NAME);
+        await cache.put(request, response.clone());
       }
       return response;
-    } catch (error) {
-      const cached = await cache.match(cacheKey) || await cache.match(request);
-      if (cached) return cached;
-      if (isNavigation) {
-        const shell = await cache.match('/index.html') || await cache.match('/');
-        if (shell) return shell;
-      }
-      return new Response('Нет подключения к сети. Этот ресурс ещё не сохранён на устройстве.', {
-        status: 503,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
-      });
+    } catch {
+      return (await caches.match(request, { ignoreSearch: true })) || Response.error();
     }
   })());
 });
@@ -92,70 +79,79 @@ self.addEventListener('push', (event) => {
     try {
       payload = event.data ? event.data.json() : {};
     } catch {
-      try { payload = { body: event.data?.text?.() || 'Новое сообщение' }; } catch { payload = {}; }
+      payload = { body: event.data?.text?.() || 'Новое сообщение' };
     }
 
-    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const isVisible = clients.some((client) => client.visibilityState === 'visible' || client.focused);
-    const isTest = payload.test === true || payload.test === 'true' || payload.type === 'test';
-    // В открытом приложении Realtime показывает внутренний тост. Тестовые Push
-    // всё равно показываем, чтобы пользователь мог проверить канал.
-    if (!isTest && isVisible) return;
+    const messageId = payload.messageId == null ? null : String(payload.messageId);
+    const chatId = payload.chatId == null ? null : String(payload.chatId);
 
-    const rawChatId = payload.chatId ?? payload.data?.chatId ?? null;
-    const chatId = rawChatId === null || rawChatId === undefined ? null : String(rawChatId);
-    const messageIdRaw = payload.messageId ?? payload.data?.messageId ?? null;
-    const messageId = messageIdRaw === null || messageIdRaw === undefined ? null : String(messageIdRaw);
-    const tag = chatId !== null ? `chat-${chatId}` : String(payload.tag || 'messenger-b');
-    const titleBase = String(payload.title || payload.notification?.title || 'Мессенджер Б');
-    const incomingLine = String(payload.body || payload.notification?.body || 'Новое сообщение');
+    // When the app is visible, deliver the event to the page and let the app
+    // show an in-app toast. This prevents a second OS notification over an open chat.
+    if (!payload.test) {
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const visibleClient = clients.find((client) => client.visibilityState === 'visible' || client.focused);
+      if (visibleClient) {
+        visibleClient.postMessage({ type: 'PUSH_FOREGROUND', payload });
+        return;
+      }
+    }
+
+    const tag = payload.test
+      ? 'messenger-b-test'
+      : (chatId ? `mb-chat-${chatId}` : 'messenger-b');
 
     const existing = await self.registration.getNotifications({ tag });
     const previous = existing[0] || null;
-    const previousData = previous?.data || {};
-    const previousIds = Array.isArray(previousData.messageIds) ? previousData.messageIds.map(String) : [];
+    const previousIds = Array.isArray(previous?.data?.messageIds)
+      ? previous.data.messageIds.map(String)
+      : [];
+
+    // A retried Edge Function call must not increment the same chat notification twice.
     if (messageId && previousIds.includes(messageId)) return;
 
-    const previousLines = Array.isArray(previousData.lines)
-      ? previousData.lines.map(String)
-      : (previous?.body ? [String(previous.body)] : []);
-    const previousCount = Number.isFinite(Number(previousData.count))
-      ? Number(previousData.count)
-      : previousLines.length;
-    const count = previousCount + 1;
+    const previousLines = Array.isArray(previous?.data?.lines)
+      ? previous.data.lines.slice(-4)
+      : (previous?.body ? [previous.body] : []);
+    const previousCount = Number(previous?.data?.count) || previousLines.length;
+    const incomingLine = String(payload.body || 'Новое сообщение').slice(0, 180);
     const lines = [...previousLines, incomingLine].slice(-4);
-    const ids = [...previousIds, ...(messageId ? [messageId] : [])].slice(-20);
-    const displayLines = lines.slice();
-    if (count > displayLines.length) displayLines.unshift(`… ещё ${count - displayLines.length} сообщ.`);
+    const count = payload.test ? 1 : previousCount + 1;
+    const displayLines = count > 4 ? [`… ещё ${count - 4} сообщ.`, ...lines] : lines;
+    const titleBase = String(payload.title || 'Мессенджер Б').slice(0, 80);
+    const title = count > 1 && !payload.test ? `${titleBase} (${count} новых)` : titleBase;
 
-    await self.registration.showNotification(
-      count > 1 ? `${titleBase} (${count} новых)` : titleBase,
-      {
-        body: displayLines.join('\n'),
-        icon: payload.icon || '/icons/icon.svg',
-        badge: '/icons/icon.svg',
-        tag,
-        renotify: count > 1,
-        timestamp: Date.now(),
-        data: { chatId, count, lines, messageIds: ids },
+    await self.registration.showNotification(title, {
+      body: payload.test ? incomingLine : displayLines.join('\n'),
+      icon: '/icons/icon.svg',
+      badge: '/icons/icon.svg',
+      tag,
+      renotify: true,
+      timestamp: Date.now(),
+      data: {
+        chatId,
+        messageId,
+        messageIds: [...previousIds, ...(messageId ? [messageId] : [])].slice(-30),
+        count,
+        lines,
       },
-    );
+    });
   })());
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const chatId = event.notification.data?.chatId || null;
+  const targetUrl = chatId ? `/?openChat=${encodeURIComponent(chatId)}` : '/';
+
   event.waitUntil((async () => {
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of clients) {
-      if ('focus' in client) {
+      if (typeof client.focus === 'function') {
         await client.focus();
         if (chatId) client.postMessage({ type: 'OPEN_CHAT', chatId });
         return;
       }
     }
-    const target = chatId ? `/?openChat=${encodeURIComponent(chatId)}` : '/';
-    if (self.clients.openWindow) await self.clients.openWindow(target);
+    if (self.clients.openWindow) await self.clients.openWindow(targetUrl);
   })());
 });

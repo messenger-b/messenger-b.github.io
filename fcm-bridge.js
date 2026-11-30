@@ -3,6 +3,7 @@
 
   const cap = window.Capacitor;
   if (!cap || !cap.isNativePlatform || !cap.isNativePlatform()) return;
+  window.__MB_NATIVE_PUSH__ = true;
 
   const PushNotifications = cap.Plugins && cap.Plugins.PushNotifications;
   if (!PushNotifications) {
@@ -12,33 +13,6 @@
 
   let currentPerm = 'default';
   let tokenStatus = localStorage.getItem('mb_fcm_token') ? 'pending' : 'missing';
-  let lastError = '';
-  let listenersPromise = null;
-  const tokenWaiters = [];
-
-  function formatError(err) {
-    if (!err) return 'Неизвестная ошибка';
-    if (typeof err === 'string') return err;
-    if (err.message) return String(err.message);
-    if (err.error) return String(err.error);
-    try { return JSON.stringify(err); } catch { return String(err); }
-  }
-
-  function resolveTokenWaiters(token) {
-    while (tokenWaiters.length) {
-      const waiter = tokenWaiters.shift();
-      clearTimeout(waiter.timer);
-      waiter.resolve(token);
-    }
-  }
-
-  function rejectTokenWaiters(message) {
-    while (tokenWaiters.length) {
-      const waiter = tokenWaiters.shift();
-      clearTimeout(waiter.timer);
-      waiter.reject(new Error(message));
-    }
-  }
 
   // Подставляем Notification и PushManager до загрузки остальных скриптов.
   if (!('PushManager' in window)) {
@@ -52,19 +26,17 @@
     });
     NativeNotification.requestPermission = async () => {
       try {
-        await ensureListeners();
         let perm = await PushNotifications.checkPermissions();
         if (perm.receive !== 'granted') perm = await PushNotifications.requestPermissions();
         currentPerm = perm.receive === 'granted' ? 'granted' : 'denied';
         if (currentPerm === 'granted') {
           tokenStatus = 'registering';
-          lastError = '';
           await PushNotifications.register();
         }
       } catch (error) {
         currentPerm = 'denied';
         tokenStatus = 'error';
-        lastError = formatError(error);
+        console.warn('[FCM] Permission request failed:', error);
       }
       syncApkUi();
       return currentPerm;
@@ -99,7 +71,7 @@
     el.style.cssText = 'padding:10px 14px;border-radius:10px;color:#fff;margin-bottom:8px;font-size:14px;box-shadow:0 4px 14px rgba(0,0,0,.35);background:' + (isError ? '#991b1b' : '#1e293b') + ';';
     el.textContent = text;
     box.appendChild(el);
-    setTimeout(() => el.remove(), 6000);
+    setTimeout(() => el.remove(), 4500);
   }
 
   function syncApkUi() {
@@ -107,16 +79,16 @@
     if (statusEl) {
       if (currentPerm !== 'granted') {
         statusEl.textContent = currentPerm === 'denied'
-            ? 'Android (v6): разрешение на уведомления запрещено в настройках устройства'
-            : 'Android (v6): ожидаем разрешение на уведомления';
+          ? 'Android: разрешение на уведомления запрещено в настройках устройства'
+          : 'Android: ожидаем разрешение на уведомления';
       } else if (tokenStatus === 'saved') {
-        statusEl.textContent = 'Android (v6): FCM-токен получен и сохранён на сервере';
+        statusEl.textContent = 'Android: разрешение выдано, FCM-токен сохранён на сервере';
       } else if (tokenStatus === 'waiting-auth') {
-        statusEl.textContent = 'Android (v6): FCM-токен получен; войдите в аккаунт для привязки';
+        statusEl.textContent = 'Android: FCM-токен получен; войдите в аккаунт для привязки устройства';
       } else if (tokenStatus === 'error') {
-        statusEl.textContent = `Android (v6): ошибка FCM — ${lastError || 'нет ответа от Google'}`;
+        statusEl.textContent = 'Android: не удалось привязать FCM-токен. Подробности — в журнале приложения';
       } else {
-        statusEl.textContent = 'Android (v6): запрашиваем FCM-токен у Google…';
+        statusEl.textContent = 'Android: разрешение выдано, получаем FCM-токен…';
       }
     }
 
@@ -136,7 +108,6 @@
     const previousToken = localStorage.getItem('mb_fcm_token');
     localStorage.setItem('mb_fcm_token', token);
     tokenStatus = 'pending';
-    lastError = '';
     syncApkUi();
 
     const { data: { session } } = await sb.auth.getSession();
@@ -148,140 +119,105 @@
     }
 
     if (previousToken && previousToken !== token) {
-      await sb.from('push_subscriptions')
-          .delete()
-          .eq('user_id', userId)
-          .eq('endpoint', `fcm://${previousToken}`);
+      const { error: deleteError } = await sb.from('push_subscriptions')
+        .delete()
+        .eq('user_id', userId)
+        .eq('endpoint', `fcm://${previousToken}`);
+      if (deleteError) console.warn('[FCM] Could not remove old token:', deleteError.message);
     }
 
-    const { error } = await sb.from('push_subscriptions').upsert({
-      user_id: userId,
-      endpoint: `fcm://${token}`,
-      p256dh: 'fcm',
-      auth: 'fcm',
-      updated_at: new Date().toISOString(),
-    }, { onConflict: 'endpoint' });
+    const { error } = await sb.rpc('claim_push_subscription', {
+      p_endpoint: `fcm://${token}`,
+      p_p256dh: 'fcm',
+      p_auth: 'fcm',
+    });
 
     if (error) {
       tokenStatus = 'error';
-      lastError = `Supabase: ${error.message}`;
+      console.warn('[FCM] Save token error:', error.message);
       syncApkUi();
       return false;
     }
 
     tokenStatus = 'saved';
-    lastError = '';
     syncApkUi();
     return true;
   }
 
-  function ensureListeners() {
-    if (listenersPromise) return listenersPromise;
-    listenersPromise = (async () => {
-      await Promise.resolve(PushNotifications.addListener('registration', (token) => {
-        const val = typeof token === 'string' ? token : (token && token.value);
-        if (!val) {
-          tokenStatus = 'error';
-          lastError = 'Firebase вернул пустой токен';
-          syncApkUi();
-          rejectTokenWaiters(lastError);
-          return;
-        }
-        localStorage.setItem('mb_fcm_token', val);
-        resolveTokenWaiters(val);
-        saveFcmToken(val).catch((error) => {
-          tokenStatus = 'error';
-          lastError = formatError(error);
-          syncApkUi();
-        });
-      }));
-
-      await Promise.resolve(PushNotifications.addListener('registrationError', (error) => {
-        tokenStatus = 'error';
-        lastError = `Google FCM: ${formatError(error)}`;
-        syncApkUi();
-        rejectTokenWaiters(lastError);
-      }));
-
-      await Promise.resolve(PushNotifications.addListener('pushNotificationActionPerformed', (action) => {
-        const chatId = action?.notification?.data?.chatId;
-        if (chatId) {
-          window.location.href = `/?openChat=${encodeURIComponent(chatId)}`;
-        }
-      }));
-    })();
-    return listenersPromise;
-  }
-
-  async function requestFcmToken(timeoutMs = 10000) {
-    await ensureListeners();
-
+  async function enableNativePush() {
     let perm = await PushNotifications.checkPermissions();
     if (perm.receive !== 'granted') perm = await PushNotifications.requestPermissions();
     currentPerm = perm.receive === 'granted' ? 'granted' : 'denied';
-    if (currentPerm !== 'granted') {
-      throw new Error('Разрешите уведомления в настройках Android');
-    }
 
-    tokenStatus = 'registering';
-    lastError = '';
-    syncApkUi();
+    if (currentPerm === 'granted') {
+      tokenStatus = 'registering';
+      await PushNotifications.register();
 
-    const waitPromise = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const idx = tokenWaiters.findIndex((w) => w.timer === timer);
-        if (idx >= 0) tokenWaiters.splice(idx, 1);
-        reject(new Error('Таймаут 10с: Google Play Services не выдал токен (проверь VPN/сеть)'));
-      }, timeoutMs);
-      tokenWaiters.push({ resolve, reject, timer });
-    });
-
-    await PushNotifications.register();
-    return await waitPromise;
-  }
-
-  async function enableNativePush() {
-    try {
-      const token = await requestFcmToken(10000);
-      const saved = await saveFcmToken(token);
+      const cached = localStorage.getItem('mb_fcm_token');
+      const saved = cached ? await saveFcmToken(cached) : false;
 
       const { data: { session } } = await sb.auth.getSession();
       if (session?.user?.id) {
-        await sb.from('user_settings').upsert({
+        const { error } = await sb.from('user_settings').upsert({
           user_id: session.user.id,
           desktop_notifications: true,
         }, { onConflict: 'user_id' });
+        if (error) console.warn('[FCM] Could not update notification setting:', error.message);
       }
 
       syncApkUi();
       if (saved) {
-        showToast('FCM-токен получен и сохранён');
+        showToast('Разрешение выдано, FCM-токен сохранён');
       } else {
-        showToast(`Токен получен, но не сохранён: ${lastError || 'войдите в аккаунт'}`, true);
+        showToast('Разрешение выдано. Получаем FCM-токен и привязываем устройство к аккаунту');
       }
       return true;
-    } catch (error) {
-      tokenStatus = 'error';
-      lastError = formatError(error);
-      syncApkUi();
-      showToast(`Ошибка FCM: ${lastError}`, true);
-      return false;
     }
+
+    tokenStatus = 'missing';
+    syncApkUi();
+    showToast('Разрешите уведомления в настройках Android', true);
+    return false;
   }
+
+  window.__enableNativePush = enableNativePush;
 
   sb.auth.onAuthStateChange((_event, session) => {
     const cached = localStorage.getItem('mb_fcm_token');
     if (session?.user?.id && cached) {
+      // Не выполняем сетевые запросы внутри auth callback.
       setTimeout(() => {
         saveFcmToken(cached).catch((error) => {
           tokenStatus = 'error';
-          lastError = formatError(error);
+          console.warn('[FCM] Token sync error:', error);
           syncApkUi();
         });
       }, 0);
     }
   });
 
+  PushNotifications.addListener('registration', (token) => {
+    saveFcmToken(token?.value).catch((error) => {
+      tokenStatus = 'error';
+      console.warn('[FCM] Token save error:', error);
+      syncApkUi();
+    });
+  });
+
+  PushNotifications.addListener('registrationError', (error) => {
+    tokenStatus = 'error';
+    console.warn('[FCM] Registration error:', error);
+    syncApkUi();
+  });
+
+  PushNotifications.addListener('pushNotificationActionPerformed', (action) => {
+    const chatId = action?.notification?.data?.chatId;
+    if (chatId) {
+      window.location.href = `/?openChat=${encodeURIComponent(chatId)}`;
+    }
+  });
+
+  // Перехват кнопок уведомлений до обработчиков app.js.
   window.addEventListener('click', async (e) => {
     const target = e.target && e.target.closest ? e.target : null;
     if (!target) return;
@@ -294,7 +230,13 @@
     if (target.closest('#btn-enable-notif-banner') || target.closest('#mobile-notif-btn')) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      await enableNativePush();
+      try {
+        await enableNativePush();
+      } catch (error) {
+        tokenStatus = 'error';
+        syncApkUi();
+        showToast(`Ошибка включения: ${error?.message || error}`, true);
+      }
       return;
     }
 
@@ -308,15 +250,15 @@
           return;
         }
 
-        let token = localStorage.getItem('mb_fcm_token');
-        if (!token) {
-          showToast('Запрашиваю FCM-токен у Google…');
-          token = await requestFcmToken(10000);
+        const cached = localStorage.getItem('mb_fcm_token');
+        if (!cached) {
+          showToast('FCM-токен ещё не получен. Сначала включите уведомления', true);
+          return;
         }
 
-        const saved = await saveFcmToken(token);
+        const saved = await saveFcmToken(cached);
         if (!saved) {
-          showToast(`Не удалось сохранить токен: ${lastError || 'ошибка БД'}`, true);
+          showToast('FCM-токен не удалось привязать к аккаунту', true);
           return;
         }
 
@@ -331,27 +273,24 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          showToast(`Ошибка сервера: ${data.error || res.status}`, true);
+          showToast(`Ошибка: ${data.error || res.status}`, true);
           return;
         }
         const channels = data.channels || {};
         const fcm = channels.fcm || { attempts: 0, sent: 0, failed: 0 };
         const web = channels.webPush || { attempts: 0, sent: 0, failed: 0 };
         const fcmLabel = Number(fcm.attempts) > 0
-            ? `Android FCM: принято ${fcm.sent || 0}/${fcm.attempts}`
-            : 'Android FCM: токен не найден в БД';
+          ? `Android FCM: принято ${fcm.sent || 0}/${fcm.attempts}`
+          : 'Android FCM: токен не найден';
         const webLabel = Number(web.attempts) > 0
-            ? `Web Push: ${web.sent || 0}/${web.attempts}`
-            : '';
+          ? `Web Push: ${web.sent || 0}/${web.attempts}`
+          : '';
         const failure = Array.isArray(data.failures) && data.failures.length
-            ? ` Причина: ${data.failures[0].message || 'ошибка отправки'}`
-            : '';
+          ? ` Причина: ${data.failures[0].message || 'ошибка отправки'}`
+          : '';
         showToast(`${fcmLabel}${webLabel ? ` · ${webLabel}` : ''}.${failure}`, Number(data.failed || 0) > 0);
       } catch (error) {
-        tokenStatus = 'error';
-        lastError = formatError(error);
-        syncApkUi();
-        showToast(`Ошибка: ${lastError}`, true);
+        showToast(`Ошибка отправки: ${error?.message || error}`, true);
       }
     }
   }, true);
@@ -378,7 +317,7 @@
         showToast('Уведомления отключены');
       }
     } catch (error) {
-      showToast(`Ошибка сохранения: ${formatError(error)}`, true);
+      showToast(`Ошибка сохранения: ${error?.message || error}`, true);
     }
   }, true);
 
@@ -389,36 +328,31 @@
 
   (async () => {
     try {
-      await ensureListeners();
-
       if (typeof PushNotifications.createChannel === 'function') {
-        try {
-          await PushNotifications.createChannel({
-            id: 'mb_messages',
-            name: 'Сообщения',
-            description: 'Уведомления о новых сообщениях Мессенджера Б',
-            importance: 5,
-            visibility: 1,
-            vibration: true,
-            sound: 'default',
-          });
-        } catch (chErr) {
-          console.warn('[FCM] Channel error (ignored):', chErr);
-        }
+        await PushNotifications.createChannel({
+          id: 'mb_messages',
+          name: 'Сообщения',
+          description: 'Уведомления о новых сообщениях Мессенджера Б',
+          importance: 5,
+          visibility: 1,
+          vibration: true,
+          sound: 'default',
+        });
       }
 
-      let perm = await PushNotifications.checkPermissions();
-      if (perm.receive !== 'granted') perm = await PushNotifications.requestPermissions();
-      currentPerm = perm.receive === 'granted' ? 'granted' : 'denied';
+      // Never show the native notification permission prompt on page load.
+      // Ask only from the explicit "Enable notifications" button.
+      const perm = await PushNotifications.checkPermissions();
+      currentPerm = perm.receive === 'granted' ? 'granted' : (perm.receive === 'denied' ? 'denied' : 'default');
 
       if (currentPerm === 'granted') {
-        tokenStatus = localStorage.getItem('mb_fcm_token') ? 'pending' : 'registering';
+        tokenStatus = 'registering';
         await PushNotifications.register();
       }
       syncApkUi();
     } catch (error) {
       tokenStatus = 'error';
-      lastError = formatError(error);
+      console.warn('[FCM] Init error:', error);
       syncApkUi();
     }
   })();

@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=17" />
+  <link rel="stylesheet" href="/styles.css?v=20261130.4" />
 </head>
 <body>
   <div id="connection-banner" class="connection-banner hidden">
@@ -46,7 +46,7 @@
       </div>
 
       <div id="first-setup-banner" class="info-banner hidden">
-        <strong>Первая настройка:</strong> первый зарегистрированный аккаунт автоматически станет системным администратором.
+        <strong>Первая настройка:</strong> новый аккаунт создаётся с ролью ученика. Администратор назначается владельцу вручную в Supabase.
       </div>
 
       <div class="auth-tabs">
@@ -667,7 +667,7 @@
 
             <div class="settings-card">
               <h3>Код-пароль (блокировка экрана)</h3>
-              <p class="muted small">Защитите мессенджер PIN-кодом из 4–6 цифр.</p>
+              <p class="muted small">PIN хранится в виде bcrypt-хеша и блокирует интерфейс на этом устройстве. Это дополнительная локальная блокировка, а не замена паролю аккаунта.</p>
               <div class="inline-actions" style="margin-top:12px">
                 <input type="password" id="priv-pin-input" inputmode="numeric" maxlength="6" placeholder="Новый PIN (4–6 цифр)" class="text-input-sm" />
                 <button id="btn-set-pin" class="btn btn-primary btn-sm">Установить PIN</button>
@@ -753,10 +753,11 @@
   <div id="msg-context-menu" class="context-menu hidden"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="/icons.js?v=13"></script>
-  <script src="/config.js?v=13"></script>
-  <script src="/fcm-bridge.js?v=5"></script>
-  <script src="/supabase-bridge.js?v=16"></script>
-  <script src="/app.js?v=20"></script>
+  <script src="/icons.js?v=20261130.4"></script>
+  <script src="/config.js?v=20261130.4"></script>
+  <script src="/fcm-bridge.js?v=20261130.4"></script>
+  <script src="/supabase-bridge.js?v=20261130.4"></script>
+  <script src="/homework-date.js?v=20261130.4"></script>
+  <script src="/app.js?v=20261130.4"></script>
 </body>
 </html>

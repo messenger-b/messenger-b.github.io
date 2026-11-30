@@ -65,7 +65,63 @@
   let cachedFriendships = new Map(); // otherUserId -> { id, status: 'friends'|'incoming'|'outgoing', createdAt }
   let onlinePresenceIds = new Set();
   let presenceReady = false;
+  const signedStorageUrlCache = new Map();
   const PROFILE_COLUMNS = 'id, username, display_name, role, class_id, bio, status_emoji, avatar_url, avatar_color, created_at';
+
+  function storageObjectPath(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return null;
+    if (!/^https?:\/\//i.test(raw)) {
+      const path = raw.replace(/^\/+/, '');
+      return /^(avatars|chat_\d+)\//.test(path) ? path : null;
+    }
+    try {
+      const url = new URL(raw);
+      const configured = new URL(SUPABASE_URL);
+      if (url.origin !== configured.origin) return null;
+      const markers = [
+        '/storage/v1/object/public/messenger-files/',
+        '/storage/v1/object/sign/messenger-files/',
+        '/storage/v1/object/authenticated/messenger-files/',
+      ];
+      const marker = markers.find((item) => url.pathname.includes(item));
+      if (!marker) return null;
+      const path = decodeURIComponent(url.pathname.slice(url.pathname.indexOf(marker) + marker.length));
+      return /^(avatars|chat_\d+)\//.test(path) ? path : null;
+    } catch { return null; }
+  }
+
+  async function resolveStorageUrls(values, expiresIn = 3600) {
+    const originalToPath = new Map();
+    for (const value of values || []) {
+      if (!value) continue;
+      const path = storageObjectPath(value);
+      if (path) originalToPath.set(String(value), path);
+    }
+    const now = Date.now();
+    const missing = [...new Set([...originalToPath.values()])]
+      .filter((path) => !signedStorageUrlCache.has(path) || signedStorageUrlCache.get(path).expiresAt <= now + 60_000);
+    if (missing.length) {
+      const { data, error } = await sb.storage.from('messenger-files').createSignedUrls(missing, expiresIn);
+      if (error) console.warn('[Storage] Не удалось создать временные ссылки:', error.message);
+      for (const item of (data || [])) {
+        if (item.path && item.signedUrl) {
+          signedStorageUrlCache.set(item.path, { url: item.signedUrl, expiresAt: now + Math.max(60, expiresIn - 120) * 1000 });
+        }
+      }
+    }
+    const result = new Map();
+    for (const [original, path] of originalToPath) {
+      result.set(original, signedStorageUrlCache.get(path)?.url || null);
+    }
+    return result;
+  }
+
+  async function signedStorageUrl(value) {
+    if (!value) return null;
+    const resolved = await resolveStorageUrls([value]);
+    return resolved.get(String(value)) || null;
+  }
   let lastProfileError = '';
 
   function invalidateProfileCache() { cachedProfile = null; cachedProfileAt = 0; }
@@ -136,8 +192,9 @@
     }
     if (!prof) return null;
 
-    const [{ data: ownEmail }, cmap] = await Promise.all([sb.rpc('get_my_email'), getClassesMap()]);
-    const full = { ...prof, email: ownEmail || '', className: cmap.get(prof.class_id) || '7Б' };
+    const [ownEmailRes, cmap] = await Promise.all([sb.rpc('get_my_email'), getClassesMap()]);
+    const avatarUrl = await signedStorageUrl(prof.avatar_url);
+    const full = { ...prof, avatar_url: avatarUrl, email: ownEmailRes.data || '', className: cmap.get(prof.class_id) || '7Б' };
     cachedProfile = full;
     cachedProfileAt = Date.now();
     return full;
@@ -177,6 +234,7 @@
     const profiles = (rows || []).filter(Boolean);
     if (!profiles.length) return [];
     const ids = [...new Set(profiles.map((p) => p.id).filter(Boolean))];
+    const avatarMap = await resolveStorageUrls(profiles.map((p) => p.avatar_url));
     let visible = new Map();
     if (ids.length) {
       const { data, error } = await sb.rpc('get_profile_presence_visibility', { p_user_ids: ids });
@@ -189,8 +247,24 @@
     }
     return profiles.map((p) => {
       const presence = visible.get(p.id);
-      return formatProfile({ ...p, last_seen: presence?.allowed ? presence.lastSeen : null }, cmap, presence?.allowed === true);
+      return formatProfile({
+        ...p,
+        avatar_url: avatarMap.get(String(p.avatar_url || '')) || null,
+        last_seen: presence?.allowed ? presence.lastSeen : null,
+      }, cmap, presence?.allowed === true);
     });
+  }
+
+  const SETTINGS_COLUMNS = 'user_id, theme, accent, wallpaper, font_size, bubble_radius, bubble_style, compact_mode, animations_enabled, large_emojis, send_on_enter, sound_enabled, desktop_notifications, hide_notif_preview, show_last_seen, show_typing, allow_dm, allow_group_add, allow_friend_requests, show_read_receipts';
+
+  async function getCurrentSettings(userId) {
+    const [{ data, error }, pinRes] = await Promise.all([
+      sb.from('user_settings').select(SETTINGS_COLUMNS).eq('user_id', userId).maybeSingle(),
+      sb.rpc('has_my_app_lock_pin'),
+    ]);
+    if (error) throw error;
+    if (pinRes.error) throw pinRes.error;
+    return { ...(data || {}), has_app_lock_pin: pinRes.data === true };
   }
 
   function formatSettings(s) {
@@ -214,7 +288,7 @@
       allowGroupAdd: s?.allow_group_add || 'class_friends',
       allowFriendRequests: s?.allow_friend_requests || 'all',
       showReadReceipts: s?.show_read_receipts !== false,
-      hasAppLockPin: Boolean(s?.app_lock_pin),
+      hasAppLockPin: Boolean(s?.has_app_lock_pin),
     };
   }
 
@@ -263,10 +337,17 @@
 
     const [reactRes, pollsRes, repliesRes, readRes] = await Promise.all([
       sb.from('message_reactions').select('message_id, user_id, emoji').in('message_id', msgIds),
-      hasPolls ? sb.from('polls').select('*, poll_votes(user_id, option_index)').in('message_id', msgIds) : { data: [] },
+      hasPolls ? sb.from('polls').select('id, message_id, question, options, allow_multiple, is_anonymous, closed').in('message_id', msgIds) : { data: [] },
       replyIds.length ? sb.from('messages').select('id, content, msg_type, deleted_at, sender_id').in('id', replyIds) : { data: [] },
       sb.rpc('get_message_read_status', { p_message_ids: msgIds }),
     ]);
+    // Vote identities are never fetched by the browser. The SECURITY DEFINER RPC
+    // returns only per-option totals and this user's own choices.
+    const pollResultsRes = hasPolls && (pollsRes.data || []).length
+      ? await sb.rpc('get_poll_results', { p_message_ids: msgIds })
+      : { data: [], error: null };
+    if (pollsRes.error) console.warn('[Polls] Не удалось загрузить опросы:', pollsRes.error.message);
+    if (pollResultsRes.error) console.warn('[Polls] Не удалось загрузить сводку голосов:', pollResultsRes.error.message);
 
     const replies = repliesRes.data || [];
     const allSenderIds = [...new Set([
@@ -278,9 +359,18 @@
       ? await sb.from('profiles').select('id, username, display_name, role, avatar_url, avatar_color, status_emoji').in('id', allSenderIds)
       : { data: [] };
 
-    const senderMap = new Map((sendersRes.data || []).map((u) => [u.id, u]));
+    const senderRows = sendersRes.data || [];
+    const [senderAvatarMap, attachmentUrlMap] = await Promise.all([
+      resolveStorageUrls(senderRows.map((u) => u.avatar_url)),
+      resolveStorageUrls(rows.map((r) => r.attachment_url)),
+    ]);
+    const senderMap = new Map(senderRows.map((u) => [u.id, {
+      ...u,
+      avatar_url: senderAvatarMap.get(String(u.avatar_url || '')) || null,
+    }]));
     const replyMap = new Map(replies.map((r) => [r.id, r]));
     const pollMap = new Map((pollsRes.data || []).map((p) => [p.message_id, p]));
+    const pollResultsById = new Map((pollResultsRes.data || []).map((row) => [Number(row.poll_id), row]));
     const readMap = new Map((readRes.data || []).map((x) => [Number(x.message_id), Boolean(x.is_read)]));
 
     const reactByMsg = new Map();
@@ -302,21 +392,18 @@
       let poll = null;
       if (p && !r.deleted_at) {
         const opts = Array.isArray(p.options) ? p.options : [];
-        const counts = opts.map(() => 0);
-        const myVotes = [];
-        const unique = new Set();
-        for (const v of (p.poll_votes || [])) {
-          if (v.option_index >= 0 && v.option_index < opts.length) {
-            counts[v.option_index]++;
-            unique.add(v.user_id);
-            if (v.user_id === myId) myVotes.push(v.option_index);
-          }
-        }
+        const result = pollResultsById.get(Number(p.id));
+        const counts = Array.isArray(result?.vote_counts)
+          ? result.vote_counts.map((value) => Number(value) || 0)
+          : opts.map(() => 0);
+        const myVotes = Array.isArray(result?.my_votes)
+          ? result.my_votes.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value >= 0 && value < opts.length)
+          : [];
         poll = {
           id: p.id,
           question: p.question,
-          options: opts.map((text, idx) => ({ index: idx, text, votes: counts[idx], voters: [] })),
-          totalVoters: unique.size,
+          options: opts.map((text, idx) => ({ index: idx, text, votes: counts[idx] || 0, voters: [] })),
+          totalVoters: Number(result?.total_voters || 0),
           myVotes,
           allowMultiple: Boolean(p.allow_multiple),
           isAnonymous: Boolean(p.is_anonymous),
@@ -343,7 +430,7 @@
         forwardedFrom: r.forwarded_from_name || null,
         attachment: r.attachment_url && !r.deleted_at ? {
           id: r.id, name: r.attachment_name || 'Файл', mimeType: r.attachment_mime || 'application/octet-stream',
-          size: r.attachment_size || 0, url: r.attachment_url,
+          size: r.attachment_size || 0, url: attachmentUrlMap.get(String(r.attachment_url || '')) || null,
         } : null,
         voiceDuration: r.voice_duration,
         poll,
@@ -365,10 +452,36 @@
     if (memberships.length === 0) return [];
 
     const chatIds = memberships.map((m) => m.chat_id);
-    const [allMembersRes, recentMsgsRes] = await Promise.all([
+    const [allMembersRes, activityRes] = await Promise.all([
       sb.from('chat_members').select('chat_id, user_id, last_read_message_id, profiles(id, username, display_name, role, class_id, bio, status_emoji, avatar_url, avatar_color, created_at)').in('chat_id', chatIds),
-      sb.from('messages').select('id, chat_id, sender_id, content, msg_type, deleted_at, created_at').in('chat_id', chatIds).order('id', { ascending: false }).limit(200),
+      sb.rpc('get_chat_activity', { p_chat_ids: chatIds }),
     ]);
+
+    let activityRows = activityRes.data || [];
+    if (activityRes.error) {
+      // Safe transition fallback for projects where the hardening migration is not applied yet.
+      activityRows = await Promise.all(memberships.map(async (membership) => {
+        const [lastRes, unreadRes] = await Promise.all([
+          sb.from('messages').select('id, sender_id, content, msg_type, deleted_at, created_at')
+            .eq('chat_id', membership.chat_id).order('id', { ascending: false }).limit(1).maybeSingle(),
+          sb.from('messages').select('id', { count: 'exact', head: true })
+            .eq('chat_id', membership.chat_id)
+            .gt('id', membership.last_read_message_id || 0)
+            .neq('sender_id', me.id),
+        ]);
+        const last = lastRes.data || null;
+        return {
+          chat_id: membership.chat_id,
+          last_message_id: last?.id || null,
+          last_sender_id: last?.sender_id || null,
+          last_content: last?.content || null,
+          last_msg_type: last?.msg_type || null,
+          last_deleted_at: last?.deleted_at || null,
+          last_created_at: last?.created_at || null,
+          unread_count: unreadRes.count || 0,
+        };
+      }));
+    }
 
     const membersByChat = new Map();
     for (const row of (allMembersRes.data || [])) {
@@ -376,10 +489,7 @@
       membersByChat.get(row.chat_id).push(row);
     }
 
-    const lastMsgByChat = new Map();
-    for (const msg of (recentMsgsRes.data || [])) {
-      if (!lastMsgByChat.has(msg.chat_id)) lastMsgByChat.set(msg.chat_id, msg);
-    }
+    const activityByChat = new Map((activityRows || []).map((row) => [Number(row.chat_id), row]));
     const peerRows = (allMembersRes.data || []).filter((x) => x.user_id !== me.id && x.profiles).map((x) => x.profiles);
     const formattedPeers = await formatProfiles(peerRows, cmap);
     const peerMap = new Map(formattedPeers.map((p) => [p.id, p]));
@@ -403,8 +513,16 @@
         }
       }
 
-      const lm = lastMsgByChat.get(c.id);
-      const unreadCount = lm && lm.id > (m.last_read_message_id || 0) && lm.sender_id !== me.id ? 1 : 0;
+      const stats = activityByChat.get(Number(c.id));
+      const lm = stats?.last_message_id ? {
+        id: stats.last_message_id,
+        sender_id: stats.last_sender_id,
+        content: stats.last_content,
+        msg_type: stats.last_msg_type,
+        deleted_at: stats.last_deleted_at,
+        created_at: stats.last_created_at,
+      } : null;
+      const unreadCount = Number(stats?.unread_count || 0);
 
       return {
         id: c.id,
@@ -511,7 +629,16 @@
         const [enriched] = await enrichMessages([msg], cur.id);
         if (enriched) wsEmit('message:reaction', { chatId: msg.chat_id, messageId: msgId, reactions: enriched.reactions });
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'poll_votes' }, () => wsEmit('user:updated', {}))
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'polls' }, async (payload) => {
+        const messageId = payload.new?.message_id;
+        if (!messageId) return;
+        const cur = await getCurrentProfile();
+        if (!cur) return;
+        const { data: message, error } = await sb.from('messages').select('*').eq('id', messageId).maybeSingle();
+        if (error || !message) return;
+        const [enriched] = await enrichMessages([message], cur.id);
+        if (enriched) wsEmit('message:updated', { chatId: enriched.chatId, message: enriched });
+      })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'chat_members' }, (payload) => {
         const row = payload.new;
         if (row && row.chat_id && row.last_read_message_id) {
@@ -569,6 +696,31 @@
     }, 25_000);
   };
 
+  window.__cloudDisconnectRealtime = async () => {
+    wsEmit = () => {};
+    presenceReady = false;
+    onlinePresenceIds.clear();
+    if (window.__mbPresenceHeartbeat) {
+      clearInterval(window.__mbPresenceHeartbeat);
+      window.__mbPresenceHeartbeat = null;
+    }
+    if (window.__mbVisChange) {
+      document.removeEventListener('visibilitychange', window.__mbVisChange);
+      window.__mbVisChange = null;
+    }
+    if (window.__mbPageHide) {
+      window.removeEventListener('pagehide', window.__mbPageHide);
+      window.__mbPageHide = null;
+    }
+    if (realtimeChannel) {
+      const channel = realtimeChannel;
+      realtimeChannel = null;
+      try { await sb.removeChannel(channel); } catch (error) {
+        console.warn('[Realtime] Не удалось корректно отключить канал:', error?.message || error);
+      }
+    }
+  };
+
   // ==================== FETCH INTERCEPTOR ====================
   window.fetch = async (input, init = {}) => {
     const urlStr = typeof input === 'string' ? input : input.url;
@@ -613,7 +765,7 @@
         }
         invalidateProfileCache();
         const me = await getCurrentProfile(true);
-        return jsonRes({ user: formatProfile(me), settings: formatSettings(null) }, 201);
+        return jsonRes({ user: formatProfile(me), settings: formatSettings({ has_app_lock_pin: false }) }, 201);
       }
 
       if (method === 'POST' && pathname === '/api/auth/login') {
@@ -629,16 +781,39 @@
         invalidateProfileCache();
         const me = await getCurrentProfile(true);
         if (!me) return jsonRes({ error: 'Ошибка профиля: ' + (lastProfileError || 'выполните SQL-скрипт в Supabase') }, 500);
-        const { data: s } = await sb.from('user_settings').select('*').eq('user_id', me.id).maybeSingle();
+        const s = await getCurrentSettings(me.id);
         return jsonRes({ user: formatProfile(me), settings: formatSettings(s) });
       }
 
       if (method === 'POST' && pathname === '/api/auth/logout') {
         if (realtimeChannel) { try { realtimeChannel.untrack(); } catch {} }
+        const current = cachedProfile;
+        if (current?.id) {
+          const endpoints = [];
+          try {
+            const registration = await navigator.serviceWorker?.getRegistration();
+            const subscription = await registration?.pushManager?.getSubscription();
+            if (subscription?.endpoint) {
+              endpoints.push(subscription.endpoint);
+              await subscription.unsubscribe().catch(() => false);
+            }
+          } catch (pushError) { console.warn('[Push] Не удалось отменить Web Push на этом устройстве:', pushError); }
+          const nativeToken = localStorage.getItem('mb_fcm_token');
+          if (nativeToken) endpoints.push(`fcm://${nativeToken}`);
+          if (endpoints.length) {
+            const { error: pushDeleteError } = await sb.from('push_subscriptions')
+              .delete().eq('user_id', current.id).in('endpoint', endpoints);
+            if (pushDeleteError) console.warn('[Push] Не удалось отвязать Push этого устройства:', pushDeleteError.message);
+          }
+        }
         invalidateProfileCache();
+        signedStorageUrlCache.clear();
+        window.__lastUploadedAtt = null;
         cachedFriendIds = new Set();
         cachedFriendships = new Map();
-        await sb.auth.signOut();
+        // A logout on this browser must not terminate the user's other devices.
+        const { error: signOutError } = await sb.auth.signOut({ scope: 'local' });
+        if (signOutError) return jsonRes({ error: signOutError.message }, 400);
         return jsonRes({ ok: true });
       }
 
@@ -646,8 +821,8 @@
       if (!me) return jsonRes({ error: 'Требуется авторизация' }, 401);
 
       if (method === 'GET' && pathname === '/api/auth/me') {
-        const [{ data: s }, { data: blk }, ordered] = await Promise.all([
-          sb.from('user_settings').select('*').eq('user_id', me.id).maybeSingle(),
+        const [s, { data: blk }, ordered] = await Promise.all([
+          getCurrentSettings(me.id),
           sb.from('blocked_users').select('blocked_id').eq('blocker_id', me.id),
           getClassesList(),
           refreshFriendIds(me.id),
@@ -668,7 +843,18 @@
       }
 
       if (method === 'GET' && pathname === '/api/auth/sessions') {
-        return jsonRes({ sessions: [{ id: 'current', deviceInfo: navigator.userAgent.slice(0, 65), lastActiveAt: Date.now(), isCurrent: true }] });
+        if (!(await getCurrentProfile())) return jsonRes({ error: 'Требуется авторизация' }, 401);
+        return jsonRes({
+          sessions: [{ id: 'current', deviceInfo: navigator.userAgent.slice(0, 65), lastActiveAt: Date.now(), isCurrent: true }],
+          complete: false,
+          note: 'Supabase Auth не раскрывает браузерному клиенту полный список устройств. Можно завершить остальные сеансы отдельной командой.',
+        });
+      }
+      if (method === 'POST' && pathname === '/api/auth/sessions/revoke-others') {
+        if (!(await getCurrentProfile())) return jsonRes({ error: 'Требуется авторизация' }, 401);
+        const { error } = await sb.auth.signOut({ scope: 'others' });
+        if (error) return jsonRes({ error: error.message }, 400);
+        return jsonRes({ ok: true, note: 'Обновляющие токены остальных сеансов отозваны. Уже выданные access token могут работать до истечения срока.' });
       }
 
       if (method === 'PATCH' && pathname === '/api/profile') {
@@ -686,14 +872,18 @@
 
       if (method === 'POST' && pathname === '/api/profile/avatar') {
         const file = init.body.get('avatar');
-        const ext = (file.name.split('.').pop() || 'png').slice(0, 8);
-        const pathKey = `avatars/${me.id}_${Date.now()}.${ext}`;
-        const { error } = await sb.storage.from('messenger-files').upload(pathKey, file, { upsert: true });
+        if (!(file instanceof File) || !file.type.startsWith('image/') || file.size > 5 * 1024 * 1024) {
+          return jsonRes({ error: 'Аватар должен быть изображением размером не более 5 МБ' }, 400);
+        }
+        const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'png';
+        const pathKey = `avatars/${me.id}/${Date.now()}.${ext}`;
+        const { error } = await sb.storage.from('messenger-files').upload(pathKey, file, { upsert: false, contentType: file.type, cacheControl: '300' });
         if (error) return jsonRes({ error: error.message }, 400);
-        const { data: pub } = sb.storage.from('messenger-files').getPublicUrl(pathKey);
-        await sb.from('profiles').update({ avatar_url: pub.publicUrl }).eq('id', me.id);
+        const { error: profileError } = await sb.from('profiles').update({ avatar_url: pathKey }).eq('id', me.id);
+        if (profileError) return jsonRes({ error: profileError.message }, 400);
         invalidateProfileCache();
-        return jsonRes({ avatarUrl: pub.publicUrl, user: formatProfile(await getCurrentProfile(true)) });
+        const updated = await getCurrentProfile(true);
+        return jsonRes({ avatarUrl: updated?.avatar_url || null, user: formatProfile(updated) });
       }
 
       if (method === 'PATCH' && pathname === '/api/settings') {
@@ -717,16 +907,22 @@
         if (body.allowGroupAdd) patch.allow_group_add = body.allowGroupAdd;
         if (body.allowFriendRequests) patch.allow_friend_requests = body.allowFriendRequests;
         if (typeof body.showReadReceipts === 'boolean') patch.show_read_receipts = body.showReadReceipts;
-        if (body.removeAppLockPin) patch.app_lock_pin = null;
-        else if (body.appLockPin) patch.app_lock_pin = String(body.appLockPin);
+        if (body.removeAppLockPin || body.appLockPin) {
+          const pin = body.removeAppLockPin ? null : String(body.appLockPin);
+          const { error: pinError } = await sb.rpc('set_my_app_lock_pin', { p_pin: pin });
+          if (pinError) return jsonRes({ error: pinError.message }, 400);
+        }
 
-        const { data } = await sb.from('user_settings').upsert({ user_id: me.id, ...patch }).select('*').maybeSingle();
-        return jsonRes({ settings: formatSettings(data) });
+        const { error } = await sb.from('user_settings').upsert({ user_id: me.id, ...patch }).select(SETTINGS_COLUMNS).maybeSingle();
+        if (error) return jsonRes({ error: error.message }, 400);
+        const settings = await getCurrentSettings(me.id);
+        return jsonRes({ settings: formatSettings(settings) });
       }
 
       if (method === 'POST' && pathname === '/api/settings/verify-pin') {
-        const { data } = await sb.from('user_settings').select('app_lock_pin').eq('user_id', me.id).maybeSingle();
-        return jsonRes({ valid: !data?.app_lock_pin || data.app_lock_pin === String(body.pin || '') });
+        const { data, error } = await sb.rpc('verify_my_app_lock_pin', { p_pin: String(body.pin || '') });
+        if (error) return jsonRes({ error: error.message }, 400);
+        return jsonRes({ valid: data === true });
       }
 
       if (method === 'POST' && pathname === '/api/push/subscription') {
@@ -736,7 +932,7 @@
         let endpointUrl;
         try { endpointUrl = new URL(endpoint); } catch { return jsonRes({ error: 'Некорректный push endpoint' }, 400); }
         if (endpointUrl.protocol !== 'https:' || !p256dh || !authKey) return jsonRes({ error: 'Некорректная push-подписка' }, 400);
-        const { error } = await sb.from('push_subscriptions').upsert({ user_id: me.id, endpoint, p256dh, auth: authKey, updated_at: new Date().toISOString() }, { onConflict: 'endpoint' });
+        const { error } = await sb.rpc('claim_push_subscription', { p_endpoint: endpoint, p_p256dh: p256dh, p_auth: authKey });
         if (error) return jsonRes({ error: error.message }, 400);
         return jsonRes({ ok: true }, 201);
       }
@@ -748,10 +944,6 @@
       if (method === 'POST' && pathname === '/api/push/test') {
         const { data, error } = await sb.functions.invoke('send-web-push', { body: { test: true } });
         if (error) return jsonRes({ error: error.message || 'Не удалось вызвать Push Function' }, 502);
-        if (data?.failed > 0 && data?.sent === 0) {
-          const detail = data?.failures?.[0]?.message || 'Нет успешно отправленных Push-уведомлений';
-          return jsonRes({ error: detail, channels: data?.channels || {} }, 502);
-        }
         return jsonRes(data || { ok: true });
       }
 
@@ -960,22 +1152,29 @@
       }
 
       if (method === 'DELETE' && (m = pathname.match(/^\/api\/chats\/(\d+)\/members\/([^/]+)$/))) {
-        await sb.from('chat_members').delete().eq('chat_id', Number(m[1])).eq('user_id', m[2]);
+        const { error } = await sb.rpc('remove_group_member', { p_chat_id: Number(m[1]), p_user_id: m[2] });
+        if (error) return jsonRes({ error: error.message }, 403);
         return jsonRes({ ok: true });
       }
 
       if (method === 'POST' && (m = pathname.match(/^\/api\/chats\/(\d+)\/read$/))) {
         if (body.messageId) {
-          sb.rpc('mark_chat_read', { p_chat_id: Number(m[1]), p_message_id: Number(body.messageId) }).then(() => {});
+          const { error } = await sb.rpc('mark_chat_read', { p_chat_id: Number(m[1]), p_message_id: Number(body.messageId) });
+          if (error) return jsonRes({ error: error.message }, 400);
         }
         return jsonRes({ ok: true });
       }
 
       if (method === 'POST' && (m = pathname.match(/^\/api\/chats\/(\d+)\/pin$/))) {
+        const chatId = Number(m[1]);
         const msgId = body.messageId ? Number(body.messageId) : null;
-        await sb.from('chats').update({ pinned_message_id: msgId }).eq('id', Number(m[1]));
+        const { error } = await sb.rpc('set_chat_pinned_message', {
+          p_chat_id: chatId,
+          p_message_id: msgId,
+        });
+        if (error) return jsonRes({ error: error.message }, 400);
         const pm = msgId ? { id: msgId, senderName: 'Закреплено', content: 'Нажмите, чтобы перейти к сообщению' } : null;
-        wsEmit('chat:pinned_message', { chatId: Number(m[1]), pinnedMessage: pm });
+        wsEmit('chat:pinned_message', { chatId, pinnedMessage: pm });
         return jsonRes({ pinnedMessage: pm });
       }
 
@@ -1028,7 +1227,8 @@
 
       if (method === 'GET' && (m = pathname.match(/^\/api\/chats\/(\d+)\/messages$/))) {
         const chatId = Number(m[1]);
-        const limit = Number(query.limit) || 40;
+        const requestedLimit = Number(query.limit) || 40;
+        const limit = Math.max(1, Math.min(100, Number.isFinite(requestedLimit) ? Math.trunc(requestedLimit) : 40));
         let q = sb.from('messages').select('*').eq('chat_id', chatId).order('id', { ascending: false }).limit(limit + 1);
         if (query.before) q = q.lt('id', Number(query.before));
         if (query.q) q = q.is('deleted_at', null).ilike('content', `%${query.q}%`);
@@ -1042,19 +1242,26 @@
 
       if (method === 'POST' && (m = pathname.match(/^\/api\/chats\/(\d+)\/upload$/))) {
         const file = init.body.get('file');
-        const ext = (file.name.split('.').pop() || 'bin').slice(0, 10);
-        const pathKey = `chat_${m[1]}/${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`;
-        const { error } = await sb.storage.from('messenger-files').upload(pathKey, file);
+        if (!(file instanceof File) || file.size > 25 * 1024 * 1024) {
+          return jsonRes({ error: 'Файл не должен превышать 25 МБ' }, 400);
+        }
+        const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10) || 'bin';
+        const pathKey = `chat_${m[1]}/${me.id}/${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`;
+        const { error } = await sb.storage.from('messenger-files').upload(pathKey, file, { upsert: false, contentType: file.type || 'application/octet-stream', cacheControl: '300' });
         if (error) return jsonRes({ error: error.message }, 400);
-        const { data: pub } = sb.storage.from('messenger-files').getPublicUrl(pathKey);
-        const att = { id: pub.publicUrl, name: file.name, mimeType: file.type || 'application/octet-stream', size: file.size, url: pub.publicUrl };
+        const signedUrl = await signedStorageUrl(pathKey);
+        if (!signedUrl) return jsonRes({ error: 'Файл загружен, но временная ссылка не создана' }, 500);
+        const att = { id: pathKey, name: file.name, mimeType: file.type || 'application/octet-stream', size: file.size, url: signedUrl };
         window.__lastUploadedAtt = att;
         return jsonRes({ attachment: att }, 201);
       }
 
       if (method === 'POST' && (m = pathname.match(/^\/api\/chats\/(\d+)\/messages$/))) {
         const chatId = Number(m[1]);
-        const att = body.attachmentId && window.__lastUploadedAtt?.id === body.attachmentId ? window.__lastUploadedAtt : null;
+        const att = body.attachmentId && window.__lastUploadedAtt?.id === body.attachmentId
+          && String(window.__lastUploadedAtt.id).startsWith(`chat_${chatId}/`)
+          ? window.__lastUploadedAtt : null;
+        if (body.attachmentId && !att) return jsonRes({ error: 'Вложение не найдено или загружено в другой чат. Загрузите файл ещё раз.' }, 400);
         let msgType = 'text';
         if (body.poll) msgType = 'poll';
         else if (att) {
@@ -1062,20 +1269,45 @@
           else if (att.mimeType.startsWith('image/')) msgType = 'image';
           else msgType = 'file';
         }
-        const { data: inserted, error } = await sb.from('messages').insert({
-          chat_id: chatId,
-          sender_id: me.id,
-          content: msgType === 'poll' ? body.poll.question : (body.content || ''),
-          msg_type: msgType,
-          reply_to_id: body.replyToId || null,
-          forwarded_from_name: body.forwardedFrom || null,
-          attachment_url: att?.url || null,
-          attachment_name: att?.name || null,
-          attachment_mime: att?.mimeType || null,
-          attachment_size: att?.size || null,
-          voice_duration: body.voiceDuration || null,
-        }).select('*').maybeSingle();
-        if (error || !inserted) return jsonRes({ error: 'Нет прав отправлять сообщения в этот чат' }, 403);
+        let inserted = null;
+        let error = null;
+        if (msgType === 'poll') {
+          const { data: messageId, error: pollError } = await sb.rpc('create_poll_message', {
+            p_chat_id: chatId,
+            p_question: body.poll.question,
+            p_options: body.poll.options,
+            p_allow_multiple: Boolean(body.poll.allowMultiple),
+            p_is_anonymous: Boolean(body.poll.isAnonymous),
+            p_reply_to_id: body.replyToId || null,
+            p_forwarded_from_name: body.forwardedFrom || null,
+          });
+          error = pollError;
+          if (!error && messageId) {
+            const result = await sb.from('messages').select('*').eq('id', messageId).maybeSingle();
+            inserted = result.data;
+            error = result.error;
+          }
+        } else {
+          const result = await sb.from('messages').insert({
+            chat_id: chatId,
+            sender_id: me.id,
+            content: body.content || '',
+            msg_type: msgType,
+            reply_to_id: body.replyToId || null,
+            forwarded_from_name: body.forwardedFrom || null,
+            attachment_url: att?.id || null,
+            attachment_name: att?.name || null,
+            attachment_mime: att?.mimeType || null,
+            attachment_size: att?.size || null,
+            voice_duration: body.voiceDuration || null,
+          }).select('*').maybeSingle();
+          inserted = result.data;
+          error = result.error;
+        }
+        if (error || !inserted) {
+          console.warn('[Messages] create failed:', error?.message || 'empty response');
+          return jsonRes({ error: msgType === 'poll' ? (error?.message || 'Не удалось создать опрос') : 'Нет прав отправлять сообщения в этот чат' }, msgType === 'poll' ? 400 : 403);
+        }
 
         if (sb.functions?.invoke) {
           sb.functions.invoke('send-web-push', { body: { messageId: inserted.id } })
@@ -1087,13 +1319,6 @@
         }
 
         if (msgType === 'poll') {
-          await sb.from('polls').insert({
-            message_id: inserted.id,
-            question: body.poll.question,
-            options: body.poll.options,
-            allow_multiple: Boolean(body.poll.allowMultiple),
-            is_anonymous: Boolean(body.poll.isAnonymous),
-          });
           const [enriched] = await enrichMessages([inserted], me.id);
           return jsonRes({ message: enriched }, 201);
         }
@@ -1103,6 +1328,7 @@
           return jsonRes({ message: full }, 201);
         }
 
+        const insertedAttachmentUrl = inserted.attachment_url ? await signedStorageUrl(inserted.attachment_url) : null;
         const fastMsg = {
           id: inserted.id,
           chatId: inserted.chat_id,
@@ -1117,7 +1343,7 @@
           forwardedFrom: inserted.forwarded_from_name || null,
           attachment: inserted.attachment_url ? {
             id: inserted.id, name: inserted.attachment_name || 'Файл', mimeType: inserted.attachment_mime || 'application/octet-stream',
-            size: inserted.attachment_size || 0, url: inserted.attachment_url,
+            size: inserted.attachment_size || 0, url: insertedAttachmentUrl,
           } : null,
           voiceDuration: inserted.voice_duration,
           poll: null,
@@ -1154,17 +1380,20 @@
       if (method === 'POST' && (m = pathname.match(/^\/api\/polls\/(\d+)\/vote$/))) {
         const pollId = Number(m[1]);
         const idx = Number(body.optionIndex);
-        const { data: pollRow } = await sb.from('polls').select('allow_multiple').eq('id', pollId).maybeSingle();
-        const { data: ex } = await sb.from('poll_votes').select('*').eq('poll_id', pollId).eq('user_id', me.id).eq('option_index', idx);
-        if (ex && ex.length > 0) {
-          await sb.from('poll_votes').delete().eq('poll_id', pollId).eq('user_id', me.id).eq('option_index', idx);
-        } else {
-          if (pollRow && !pollRow.allow_multiple) {
-            await sb.from('poll_votes').delete().eq('poll_id', pollId).eq('user_id', me.id);
-          }
-          await sb.from('poll_votes').insert({ poll_id: pollId, user_id: me.id, option_index: idx });
+        if (!Number.isSafeInteger(pollId) || pollId <= 0 || !Number.isInteger(idx)) {
+          return jsonRes({ error: 'Некорректный опрос или вариант ответа' }, 400);
         }
-        return jsonRes({ ok: true });
+        const { error } = await sb.rpc('toggle_poll_vote', {
+          p_poll_id: pollId,
+          p_option_index: idx,
+        });
+        if (error) return jsonRes({ error: error.message }, 400);
+        const { data: pollRow, error: pollError } = await sb.from('polls').select('message_id').eq('id', pollId).maybeSingle();
+        if (pollError || !pollRow) return jsonRes({ error: 'Опрос обновлён, но не удалось перечитать результат' }, 500);
+        const { data: message, error: messageError } = await sb.from('messages').select('*').eq('id', pollRow.message_id).maybeSingle();
+        if (messageError || !message) return jsonRes({ error: 'Опрос обновлён, но сообщение не найдено' }, 500);
+        const [enriched] = await enrichMessages([message], me.id);
+        return jsonRes({ ok: true, message: enriched || null });
       }
 
       // Schedule & Homework
