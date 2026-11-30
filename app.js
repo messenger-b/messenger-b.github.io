@@ -2446,7 +2446,7 @@
   const ALCE_CATEGORY_OPTIONS = [
     ['OG', 'Группа организаций (OG)'], ['PP', 'Политическая партия (PP)'],
     ['PM', 'Политическое движение (PM)'], ['CA', 'Конкурсная ассоциация (CA)'],
-    ['SA', 'Спортивная ассоциация (SA)'], ['SC', 'Спортивный комитет (SC)'],
+    ['SA,SC', 'Спортивная ассоциация / Спортивный комитет (SA, SC)'],
     ['COI', 'Сообщество по интересам (COI)'], ['MG', 'Медиа-группа (MG)'],
     ['BU', 'Вещательный союз (BU)'], ['RC', 'Религиозное сообщество (RC)'],
   ];
@@ -2539,7 +2539,7 @@
         <label class="field"><span>Подпись текстом (необязательно)</span><input name="signatureText" type="text" maxlength="500" placeholder="Введите подпись текстом"></label>`;
     } else if (serviceType === 'legal_entity') {
       fields = `${passportField}<label class="field"><span>Название организации *</span><input name="organizationName" type="text" maxlength="120" required></label>
-        <label class="field"><span>Категория организации *</span><select class="select-input" name="category" required><option value="">Выберите категорию</option>${ALCE_CATEGORY_OPTIONS.map(([code,label]) => `<option value="${code}">${escapeHtml(label)}</option>`).join('')}</select></label>
+        <label class="field"><span>Категория организации *</span><select class="select-input" name="category" required><option value="">Выберите категорию</option>${ALCE_CATEGORY_OPTIONS.map(([code,label]) => `<option value="${escapeHtml(code)}">${escapeHtml(label)}</option>`).join('')}</select><small class="muted">* — указать в уставе организации; ** — холдинг (материнская компания).</small></label>
         <label class="field"><span>Сколько допускается руководителей? *</span><select class="select-input" name="leaderCount" required><option value="">Выберите вариант</option><option value="one">Один руководитель (только я)</option><option value="multiple">Несколько руководителей (я и другие)</option></select></label>
         <label class="field" id="alce-col-leaders-wrap"><span>Коды паспортов остальных руководителей</span><textarea name="coLeaderPassportCodes" rows="2" maxlength="600" placeholder="Укажите коды, если руководителей несколько"></textarea></label>
         <label class="field"><span>Право избрания руководства *</span><select class="select-input" name="leadershipElection" required><option value="">Выберите вариант</option><option value="elected">Руководство в организации избирается</option><option value="not_elected">Руководство к организации не избирается</option></select></label>
@@ -2554,7 +2554,8 @@
     container.innerHTML = `<form id="alce-application-form" class="settings-card alce-form" data-service-type="${serviceType}">
       <div class="alce-form-head"><div><span class="muted small">Новое заявление</span><h3>${escapeHtml(ALCE_SERVICE_LABELS[serviceType])}</h3></div><button type="button" class="icon-btn" data-alce-close title="Закрыть">${ico('close',18)}</button></div>
       ${fields}<div class="alce-form-actions"><button type="button" class="btn btn-ghost" data-alce-close>Отмена</button><button type="submit" class="btn btn-primary">Отправить заявление</button></div>
-      <p class="muted small">Перед отправкой проверьте данные. После регистрации обращения появится номер и история статусов.</p></form>`;
+      <label class="alce-consent"><input type="checkbox" name="consent" value="yes" required><span>Подтверждаю, что передаю сведения для учебного проекта и имею необходимое разрешение на передачу персональных данных и изображений.</span></label>
+      <p class="muted small">Не прикрепляйте реальные государственные документы, данные банковских карт, пароли или сведения, не относящиеся к проекту. После регистрации обращения появится номер и история статусов.</p></form>`;
     container.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
