@@ -132,6 +132,22 @@
     }
   }
 
+  // Keep the app shell inside the visible mobile viewport when the OS keyboard
+  // opens or the browser chrome changes size (notably installed iOS web apps).
+  function syncMobileViewportHeight() {
+    const viewport = window.visualViewport;
+    if (!viewport || !window.matchMedia('(max-width: 820px)').matches) {
+      document.documentElement.style.removeProperty('--mb-app-height');
+      return;
+    }
+    const height = Math.round(viewport.height);
+    if (height > 0) document.documentElement.style.setProperty('--mb-app-height', height + 'px');
+  }
+  window.addEventListener('resize', syncMobileViewportHeight, { passive: true });
+  window.visualViewport?.addEventListener('resize', syncMobileViewportHeight, { passive: true });
+  window.visualViewport?.addEventListener('scroll', syncMobileViewportHeight, { passive: true });
+  syncMobileViewportHeight();
+
   function escapeHtml(str) {
     return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
