@@ -120,3 +120,17 @@ The published page's head was rechecked after the initial parser discrepancy: it
 - Head at report update: 5b34efb5d3bfdcca9684cf8284f6832f7a3ad815
 - PR changed files: 8. No GitHub Actions workflow runs were associated with the PR head at the time of check; no CI result is claimed.
 - PR is open, draft, and GitHub reports it mergeable. It has no review submissions yet. Do not merge until the staged Storage work and outstanding access-model questions are resolved.
+
+
+## Message moderation scope hardening — 2026-12-01
+
+Additional production migration: `scope_message_moderation_to_chat_authority_20261201` (database version `20261130164339`), GitHub file `supabase/migrations/20261130164339_scope_message_moderation_to_chat_authority_20261201.sql`.
+
+The previous messages UPDATE policy let any global admin or class teacher modify another user's message in any chat where the moderator happened to be a member. This was especially relevant because one admin profile is a participant in 8 direct chats. The policy now scopes moderation:
+- sender can edit/delete their own messages;
+- global admin can moderate official class/school announcement channels only;
+- teacher can moderate class/announcement channels only for their own class;
+- user-created groups are moderated by that group's owner/admin membership;
+- global admin/teacher role alone does not permit editing another user's DM or a user-group message where they are only a member.
+
+A synthetic SQL predicate test (no messages read, inserted or updated) ran as authenticated admin: other user's message in an admin-member DM = denied; own message in that DM = allowed; other user's message in official class channel = allowed. The production RLS policy was applied; no real messages were used for tests.
