@@ -161,3 +161,10 @@ Additional PIN-state check: aggregate-only query found 0 configured app-lock PIN
 Additional production migration: `scope_homework_progress_to_own_class_20261201` (database version `20261130165046`), GitHub file `supabase/migrations/20261130165046_scope_homework_progress_to_own_class_20261201.sql`.
 
 The previous `homework_progress` policy restricted rows to `user_id = auth.uid()` but did not require the referenced homework item to belong to the caller's class. The policy now requires the matching homework row to be visible to the caller's class (or admin). A synthetic read-only predicate check under authenticated student class 1 returned own-class allowed=true and foreign class allowed=false. No progress rows were inserted or changed.
+
+
+PR #4 follow-up after the latest migrations:
+- Current branch head: `99e2360efdac3e59105bbf1dab7dddab4dc1f066`.
+- PR #4 remains open, draft, unmerged, and GitHub reports mergeable=true at this check.
+- Changed files: 11. No GitHub Actions workflow runs were associated with the checked PR head.
+- Production migrations now also include `20261130165046_scope_homework_progress_to_own_class_20261201`.
