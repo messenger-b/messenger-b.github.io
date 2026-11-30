@@ -1237,16 +1237,30 @@
       }
 
       if (method === 'PATCH' && (m = pathname.match(/^\/api\/alce\/applications\/([0-9a-f-]{36})$/i))) {
-        const patch = {};
-        if (['submitted','in_review','needs_info','approved','rejected','withdrawn'].includes(String(body.status || ''))) patch.status = String(body.status);
-        if (body.publicMessage !== undefined) patch.public_message = String(body.publicMessage || '').trim().slice(0, 1000);
-        if (body.assignedReviewerId !== undefined) patch.assigned_reviewer_id = body.assignedReviewerId || null;
-        if (!Object.keys(patch).length) return jsonRes({ error: 'Нет полей для обновления' }, 400);
-        const { data, error } = await sb.from('alce_applications').update(patch)
-          .eq('id', m[1])
-          .select('id, tracking_code, status, assigned_reviewer_id, public_message, updated_at')
-          .maybeSingle();
-        if (error || !data) return jsonRes({ error: error?.message || 'Нет прав или заявление не найдено' }, 403);
+        const status = ['in_review','needs_info','approved','rejected','withdrawn'].includes(String(body.status || ''))
+          ? String(body.status)
+          : null;
+        const publicMessage = body.publicMessage !== undefined
+          ? String(body.publicMessage || '').trim().slice(0, 1000)
+          : null;
+
+        if (status === null && publicMessage === null) {
+          return jsonRes({ error: 'Нет допустимых полей для обработки заявления' }, 400);
+        }
+        // The database derives the reviewer from auth.uid(). The client never
+        // chooses or transfers assigned_reviewer_id.
+        if (body.assignedReviewerId && String(body.assignedReviewerId) !== String(me.id)) {
+          return jsonRes({ error: 'Нельзя назначить другого проверяющего' }, 403);
+        }
+
+        const { data, error } = await sb.rpc('alce_process_application', {
+          p_application_id: m[1],
+          p_status: status,
+          p_public_message: publicMessage,
+        });
+        if (error || !data) {
+          return jsonRes({ error: error?.message || 'Нет прав или заявление не найдено' }, 403);
+        }
         return jsonRes({ application: data });
       }
 
