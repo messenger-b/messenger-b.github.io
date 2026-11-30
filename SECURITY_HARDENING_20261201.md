@@ -206,3 +206,11 @@ The bridge's DELETE /api/chats/{id}/members/{userId} route called `remove_group_
 - owner cannot self-leave until an explicit ownership-transfer flow is defined (no transfer RPC/UI existed, and no new owner is invented).
 
 Executed in rolled-back transactions against the existing group membership metadata (no message/file content used): owner removes regular member = success; regular member self-leave = success; regular member removing another = denied; owner self-leave = denied. No membership changes persisted.
+
+
+## Final update after group leave/remove RPC
+
+- Production migration `secure_remove_group_member_rpc_20261201` applied at version `20261130165845`; matching migration file is in this branch.
+- SECURITY DEFINER inventory is now 34 total, 34 empty search_path, 0 missing, anon EXECUTE=0, authenticated EXECUTE=26.
+- PR #4 latest branch head at this update: `a9bb9c518eef0d96373d22772a88295252f1fa07`; open/draft/unmerged, mergeable=true, 13 changed files; no Actions run.
+- Group owner cannot leave until a transfer-ownership workflow is explicitly defined; do not auto-assign a new owner.
