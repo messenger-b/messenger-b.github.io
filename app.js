@@ -2584,7 +2584,7 @@
         <label class="field" id="alce-col-leaders-wrap"><span>Коды паспортов остальных руководителей</span><textarea name="coLeaderPassportCodes" rows="2" maxlength="600" placeholder="Укажите коды, если руководителей несколько"></textarea></label>
         <label class="field"><span>Право избрания руководства *</span><select class="select-input" name="leadershipElection" required><option value="">Выберите вариант</option><option value="elected">Руководство в организации избирается</option><option value="not_elected">Руководство к организации не избирается</option></select></label>
         <label class="field"><span>Логотип организации *</span><input name="logo" type="file" accept="image/*" data-alce-file="logo" required><small class="muted">Изображение 1:1, до 10 МБ.</small></label>
-        <label class="field"><span>Устав организации (PDF) *</span><input name="charter" type="file" accept="application/pdf,.pdf" data-alce-file="charter" required><small class="muted">Подробно опишите деятельность, символику и внутреннее устройство. До 100 МБ.</small></label>`;
+        <label class="field"><span>Устав организации (PDF) *</span><input name="charter" type="file" accept="application/pdf,.pdf" data-alce-file="charter" required><small class="muted">Подробно опишите деятельность, символику и внутреннее устройство. До 50 МБ на текущем тарифе Supabase Free.</small></label>`;
     } else if (serviceType === 'employment') {
       fields = `${passportField}<fieldset class="alce-checks"><legend>Интересующие виды государственной службы *</legend>${ALCE_SERVICE_OPTIONS.map((item, index) => `<label><input type="checkbox" name="services" value="${escapeHtml(item)}"><span>${escapeHtml(item)}</span></label>`).join('')}</fieldset>`;
     } else {
