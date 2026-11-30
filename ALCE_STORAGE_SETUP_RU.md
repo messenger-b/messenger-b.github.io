@@ -30,7 +30,7 @@ and exists (
   from public.alce_applications a
   where a.id::text = (storage.foldername(name))[2]
     and a.applicant_id = (select auth.uid())
-    and a.status = 'submitted'
+    and a.status in ('submitted', 'needs_info')
 )
 ```
 
