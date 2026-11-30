@@ -1422,7 +1422,7 @@
               <div class="voice-meta"><span class="voice-time">${formatSeconds(m.voiceDuration)}</span><button type="button" class="voice-speed-btn">1x</button></div>
             </div>
           </div>`;
-        } else if (m.msgType === 'file' && m.attachment && /^video\\//i.test(m.attachment.mimeType || '')) {
+        } else if (m.msgType === 'file' && m.attachment && /^video\//i.test(m.attachment.mimeType || '')) {
           bodyHtml += `<video class="msg-video" controls playsinline preload="metadata"><source src="${escapeHtml(m.attachment.url)}" type="${escapeHtml(m.attachment.mimeType)}" />Ваш браузер не поддерживает воспроизведение видео.</video>`;
         } else if (m.msgType === 'file' && m.attachment) {
           bodyHtml += `<a class="msg-file-card" href="${escapeHtml(withDownloadParam(m.attachment.url))}" download="${escapeHtml(m.attachment.name)}">
