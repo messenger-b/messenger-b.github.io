@@ -2498,6 +2498,7 @@
         : app.service_type === 'employment' ? (Array.isArray(form.services) ? form.services.join(', ') : '')
         : (Array.isArray(form.acts) ? form.acts.join(', ') : '');
       const status = ALCE_STATUS_LABELS[app.status] || app.status;
+      const attachments = (app.attachment_paths || []).map((path, index) => `<button type="button" class="btn btn-xs btn-ghost" data-alce-file="${escapeHtml(app.id)}" data-alce-file-index="${index}">Документ ${index + 1}</button>`).join('');
       const reviewer = state.alceReviewerServices.some((x) => !x || x === app.service_type);
       const isAssigned = !app.assigned_reviewer_id || app.assigned_reviewer_id === state.user?.id;
       return `<article class="alce-application-card">
@@ -2505,7 +2506,7 @@
           <span class="alce-status alce-status-${escapeHtml(app.status)}">${escapeHtml(status)}</span></div>
         <p class="muted small">${escapeHtml(detail || 'Заявление отправлено')} · ${escapeHtml(formatShortDateTime(toMsSafe(app.created_at)))}</p>
         ${app.public_message ? `<div class="alce-public-message">${escapeHtml(app.public_message)}</div>` : ''}
-        <div class="inline-actions"><button type="button" class="btn btn-sm btn-ghost" data-alce-events="${escapeHtml(app.id)}">История обработки</button>
+        <div class="inline-actions"><button type="button" class="btn btn-sm btn-ghost" data-alce-events="${escapeHtml(app.id)}">История обработки</button>${attachments}
         ${reviewer && isAssigned && state.alceReviewerServices.length ? `<button type="button" class="btn btn-sm btn-primary" data-alce-review="${escapeHtml(app.id)}">Обработать</button>` : ''}</div>
         <div class="alce-events hidden" id="alce-events-${escapeHtml(app.id)}"></div>
         <div class="alce-review-panel hidden" id="alce-review-${escapeHtml(app.id)}">
@@ -3235,6 +3236,14 @@
     if (e.target.closest('#alce-refresh')) { await loadAlceApplications().catch((err) => toast(err.message, 'error')); return; }
     const events = e.target.closest('[data-alce-events]');
     if (events) { await showAlceEvents(events.dataset.alceEvents); return; }
+    const fileButton = e.target.closest('[data-alce-file]');
+    if (fileButton) {
+      try {
+        const result = await api('/api/alce/applications/' + fileButton.dataset.alceFile + '/files/' + fileButton.dataset.alceFileIndex);
+        window.open(result.url, '_blank', 'noopener,noreferrer');
+      } catch (error) { toast(error.message || 'Не удалось открыть документ', 'error'); }
+      return;
+    }
     const review = e.target.closest('[data-alce-review]');
     if (review) { $('#alce-review-' + review.dataset.alceReview)?.classList.toggle('hidden'); return; }
     const save = e.target.closest('[data-alce-save-review]');
