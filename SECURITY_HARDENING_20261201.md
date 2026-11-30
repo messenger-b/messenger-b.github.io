@@ -177,3 +177,11 @@ Additional production migration: `secure_chat_pinned_message_rpc_20261201` (data
 Source review found that the current bridge route called `set_chat_pinned_message`, but no function with that name existed in the live public schema or repository SQL. The UI pin/unpin route therefore had no valid database RPC. The migration creates the missing SECURITY DEFINER RPC with an empty search_path, requires current chat membership and can_post_in_chat permission, and rejects deleted/cross-chat message IDs. Direct authenticated UPDATE of chats.pinned_message_id is revoked; authenticated can execute the guarded RPC, anon cannot.
 
 Executed checks: function exists and is SECURITY DEFINER with empty search_path; authenticated EXECUTE=true; anon EXECUTE=false; direct column UPDATE=false. A negative call for a nonexistent chat under authenticated role was caught as insufficient privilege inside a rolled-back transaction. A successful pin/unpin against a real message was deliberately not tested to avoid using real user messages as test data; verify the UI manually with a designated test chat/message.
+
+
+## Final advisor/catalog inventory after all applied migrations
+
+- Current public SECURITY DEFINER count: 33; empty search_path: 33; missing search_path: 0; anon EXECUTE: 0; authenticated EXECUTE: 25. The 25 remaining authenticated-executable functions are the application RPCs and RLS helper predicates; they were individually inspected for caller identity/role/member checks and actual browser/RLS call sites. Do not bulk-revoke them.
+- Security Advisor currently reports 25 authenticated-executable SECURITY DEFINER warnings and one Auth warning for disabled leaked-password protection. The previous count of 24 predates creation of the guarded set_chat_pinned_message RPC.
+- Current Storage buckets: alce-private is private with 0 objects; messenger-files remains public with 15 objects.
+- Aggregate PIN state: 0 configured app-lock PINs, 0 bcrypt hashes, 0 legacy plaintext values.
