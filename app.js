@@ -59,6 +59,7 @@
     homework: [],
     alceApplications: [],
     alceReviewerServices: [],
+    alceReviewers: [],
     alceActiveService: null,
     hwFilter: 'active',
     deferredInstallPrompt: null,
@@ -2461,6 +2462,26 @@
       const data = await api('/api/alce/reviewer-scope');
       state.alceReviewerServices = data.services || [];
     } catch { state.alceReviewerServices = []; }
+    if (state.user?.role === 'admin') {
+      try { const data = await api('/api/alce/reviewers'); state.alceReviewers = data.reviewers || []; }
+      catch { state.alceReviewers = []; }
+      renderAlceReviewerAdmin();
+    }
+  }
+
+  function renderAlceReviewerAdmin() {
+    const el = $('#alce-reviewer-admin');
+    if (!el || state.user?.role !== 'admin') return;
+    const people = state.users.filter((user) => user.id !== state.user.id);
+    el.innerHTML = `<div class="settings-card alce-reviewer-admin-card">
+      <div class="alce-applications-head"><div><h3>Уполномоченные проверяющие</h3><p class="muted small">Назначайте сотрудников по направлениям. Доступ к заявлениям появится только после назначения.</p></div></div>
+      <form id="alce-reviewer-form" class="alce-reviewer-form">
+        <label class="field"><span>Пользователь</span><select name="userId" class="select-input" required><option value="">Выберите пользователя</option>${people.map((user) => `<option value="${escapeHtml(user.id)}">${escapeHtml(user.displayName)} (@${escapeHtml(user.username)})</option>`).join('')}</select></label>
+        <label class="field"><span>Направление</span><select name="serviceType" class="select-input"><option value="">Все направления</option>${Object.entries(ALCE_SERVICE_LABELS).map(([key,label]) => `<option value="${key}">${escapeHtml(label)}</option>`).join('')}</select></label>
+        <button type="submit" class="btn btn-primary">Назначить</button>
+      </form>
+      <div class="alce-reviewer-list">${state.alceReviewers.map((reviewer) => `<div class="alce-reviewer-row"><span>${escapeHtml(reviewer.profiles?.display_name || reviewer.user_id)} <small class="muted">${escapeHtml(reviewer.profiles?.username ? '@' + reviewer.profiles.username : '')}</small></span><span class="tag">${escapeHtml(reviewer.service_type ? ALCE_SERVICE_LABELS[reviewer.service_type] : 'Все направления')}</span><button type="button" class="btn btn-xs btn-danger" data-alce-remove-reviewer="${reviewer.id}">Убрать</button></div>`).join('') || '<span class="muted small">Проверяющие пока не назначены.</span>'}</div>
+    </div>`;
   }
 
   function renderAlceApplications() {
@@ -2596,6 +2617,28 @@
   async function openAlceSection() {
     $('#alce-form-container').innerHTML = '';
     await Promise.all([loadAlceReviewerScope(), loadAlceApplications()]);
+  }
+
+  async function saveAlceReviewer(event) {
+    event.preventDefault();
+    const form = event.target;
+    const userId = form.elements.userId.value;
+    const serviceType = form.elements.serviceType.value || null;
+    if (!userId) return;
+    try {
+      await api('/api/alce/reviewers', { method: 'POST', body: { userId, serviceType } });
+      toast('Проверяющий назначен', 'success');
+      await loadAlceReviewerScope();
+      await loadAlceApplications();
+    } catch (error) { toast(error.message || 'Не удалось назначить проверяющего', 'error'); }
+  }
+
+  async function removeAlceReviewer(id) {
+    try {
+      await api('/api/alce/reviewers/' + id, { method: 'DELETE' });
+      toast('Доступ проверяющего отозван', 'success');
+      await loadAlceReviewerScope();
+    } catch (error) { toast(error.message || 'Не удалось отозвать доступ', 'error'); }
   }
 
   // ==================== SETTINGS & ADMIN ====================
@@ -3196,6 +3239,8 @@
     if (review) { $('#alce-review-' + review.dataset.alceReview)?.classList.toggle('hidden'); return; }
     const save = e.target.closest('[data-alce-save-review]');
     if (save) { await saveAlceReview(save.dataset.alceSaveReview); return; }
+    const removeReviewer = e.target.closest('[data-alce-remove-reviewer]');
+    if (removeReviewer) { await removeAlceReviewer(removeReviewer.dataset.alceRemoveReviewer); return; }
   });
   $('#section-alce')?.addEventListener('change', (e) => {
     if (e.target.name === 'leaderCount') {
@@ -3204,6 +3249,7 @@
     }
   });
   $('#section-alce')?.addEventListener('submit', async (e) => {
+    if (e.target.id === 'alce-reviewer-form') { await saveAlceReviewer(e); return; }
     if (e.target.id !== 'alce-application-form') return;
     e.preventDefault(); await submitAlceApplication(e.target);
   });
