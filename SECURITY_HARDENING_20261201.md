@@ -168,3 +168,12 @@ PR #4 follow-up after the latest migrations:
 - PR #4 remains open, draft, unmerged, and GitHub reports mergeable=true at this check.
 - Changed files: 11. No GitHub Actions workflow runs were associated with the checked PR head.
 - Production migrations now also include `20261130165046_scope_homework_progress_to_own_class_20261201`.
+
+
+## Pinned-message RPC restored and secured — 2026-12-01
+
+Additional production migration: `secure_chat_pinned_message_rpc_20261201` (database version `20261130165333`), GitHub file `supabase/migrations/20261130165333_secure_chat_pinned_message_rpc_20261201.sql`.
+
+Source review found that the current bridge route called `set_chat_pinned_message`, but no function with that name existed in the live public schema or repository SQL. The UI pin/unpin route therefore had no valid database RPC. The migration creates the missing SECURITY DEFINER RPC with an empty search_path, requires current chat membership and can_post_in_chat permission, and rejects deleted/cross-chat message IDs. Direct authenticated UPDATE of chats.pinned_message_id is revoked; authenticated can execute the guarded RPC, anon cannot.
+
+Executed checks: function exists and is SECURITY DEFINER with empty search_path; authenticated EXECUTE=true; anon EXECUTE=false; direct column UPDATE=false. A negative call for a nonexistent chat under authenticated role was caught as insufficient privilege inside a rolled-back transaction. A successful pin/unpin against a real message was deliberately not tested to avoid using real user messages as test data; verify the UI manually with a designated test chat/message.
