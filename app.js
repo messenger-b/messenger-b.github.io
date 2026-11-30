@@ -249,6 +249,15 @@
   }
 
   const notifiedMessageIds = new Set();
+  const handledLiveMessageIds = new Set();
+  function markLiveMessageHandled(messageId) {
+    if (!messageId) return true;
+    const id = String(messageId);
+    if (handledLiveMessageIds.has(id)) return false;
+    handledLiveMessageIds.add(id);
+    if (handledLiveMessageIds.size > 500) handledLiveMessageIds.delete(handledLiveMessageIds.values().next().value);
+    return true;
+  }
   function markMessageNotified(messageId) {
     if (!messageId) return true;
     const id = String(messageId);
@@ -608,6 +617,7 @@
     switch (event) {
       case 'message:new': {
         const { chatId, message } = payload;
+        const isFirstLiveDelivery = markLiveMessageHandled(message.id);
         const chat = state.chats.find((c) => c.id === chatId);
         if (chat) {
           chat.lastMessage = {
@@ -616,7 +626,7 @@
             msgType: message.msgType, createdAt: message.createdAt,
           };
           chat.updatedAt = message.createdAt;
-          if ((chatId !== state.activeChatId || state.activeSection !== 'chats') && message.senderId !== state.user.id) {
+          if (isFirstLiveDelivery && (chatId !== state.activeChatId || state.activeSection !== 'chats') && message.senderId !== state.user.id) {
             chat.unreadCount = (chat.unreadCount || 0) + 1;
           }
           sortChats(); renderChatList(); updateNavBadges();
@@ -648,7 +658,7 @@
           if (chatId === state.activeChatId) scheduleActiveHeaderRender();
         }
 
-        if (message.senderId !== state.user.id && markMessageNotified(message.id)) {
+        if (isFirstLiveDelivery && message.senderId !== state.user.id && markMessageNotified(message.id)) {
           const isMention = state.user?.username && new RegExp(`@${state.user.username}\\b`, 'i').test(message.content || '');
           const shouldNotify = isMention || !chat || !chat.muted;
           if (shouldNotify) {
@@ -2908,6 +2918,8 @@
 
   function clearPrivateAppState() {
     stopLiveSync();
+    handledLiveMessageIds.clear();
+    notifiedMessageIds.clear();
     state.chatMessagesReady = false;
     state.chats = [];
     state.activeChatMembers = [];
