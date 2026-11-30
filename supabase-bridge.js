@@ -1109,7 +1109,7 @@
         'Военная служба',
         'Модерация',
       ];
-      const alceLegalCategories = ['OG', 'PP', 'PM', 'CA', 'SA,SC', 'COI', 'MG', 'BU', 'RC'];
+      const alceLegalCategories = ['OG', 'PP', 'PM', 'CA', 'SA,SC', 'COI', 'MG,BU', 'RC'];
       const alceActs = ['Гражданство', 'Юридическое лицо', 'Служебный статус'];
 
       if (method === 'GET' && pathname === '/api/alce/reviewer-scope') {
