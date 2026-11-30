@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261130.12" />
+  <link rel="stylesheet" href="/styles.css?v=20261201.13" />
 </head>
 <body>
   <div id="connection-banner" class="connection-banner hidden">
@@ -290,9 +290,11 @@
                 </div>
 
                 <div class="composer-row" id="composer-row">
+                  <input type="file" id="media-upload-input" accept="image/*,video/*" multiple class="hidden" />
                   <input type="file" id="file-upload-input" class="hidden" />
                   <button id="btn-emoji-picker" class="icon-btn" title="Эмодзи"><span data-ico="smile" data-ico-size="20"></span></button>
-                  <button id="btn-attach-file" class="icon-btn" title="Прикрепить файл или фото"><span data-ico="paperclip" data-ico-size="20"></span></button>
+                  <button id="btn-attach-media" class="icon-btn" title="Открыть галерею фото и видео"><span data-ico="gallery" data-ico-size="20"></span></button>
+                  <button id="btn-attach-file" class="icon-btn" title="Прикрепить документ"><span data-ico="file" data-ico-size="20"></span></button>
                   <button id="btn-create-poll" class="icon-btn" title="Создать опрос"><span data-ico="poll" data-ico-size="20"></span></button>
                   <textarea id="message-input" rows="1" placeholder="Сообщение... (введите @ чтобы упомянуть)"></textarea>
                   <button id="btn-voice-record" class="icon-btn" title="Записать голосовое сообщение"><span data-ico="mic" data-ico-size="20"></span></button>
@@ -818,12 +820,12 @@
   <div id="msg-context-menu" class="context-menu hidden"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="/icons.js?v=20261130.12"></script>
-  <script src="/config.js?v=20261130.12"></script>
-  <script src="/fcm-bridge.js?v=20261130.12"></script>
-  <script src="/supabase-bridge.js?v=20261130.12"></script>
-  <script src="/homework-date.js?v=20261130.12"></script>
-  <script src="/message-grouping.js?v=20261130.12"></script>
-  <script src="/app.js?v=20261130.12"></script>
+  <script src="/icons.js?v=20261201.13"></script>
+  <script src="/config.js?v=20261201.13"></script>
+  <script src="/fcm-bridge.js?v=20261201.13"></script>
+  <script src="/supabase-bridge.js?v=20261201.13"></script>
+  <script src="/homework-date.js?v=20261201.13"></script>
+  <script src="/message-grouping.js?v=20261201.13"></script>
+  <script src="/app.js?v=20261201.13"></script>
 </body>
 </html>
