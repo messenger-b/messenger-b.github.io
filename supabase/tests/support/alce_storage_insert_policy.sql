@@ -1,0 +1,22 @@
+-- Disposable CI baseline: exact INSERT policy read from production pg_policies
+-- on 2026-12-01. The policy is copied verbatim in intent; no production write.
+-- PR #15 replaces only the SELECT policy. This INSERT policy remains part of the
+-- pre-PR15 Storage baseline and is required to exercise applicant HTTP uploads.
+
+drop policy if exists "INSERT 1qpqz5v_0" on storage.objects;
+
+create policy "INSERT 1qpqz5v_0"
+on storage.objects
+for insert to authenticated
+with check (
+  bucket_id = 'alce-private'
+  and (storage.foldername(name))[1] = 'applications'
+  and (storage.foldername(name))[3] = (select auth.uid())::text
+  and exists (
+    select 1
+    from public.alce_applications a
+    where a.id::text = (storage.foldername(objects.name))[2]
+      and a.applicant_id = (select auth.uid())
+      and a.status in ('submitted', 'needs_info')
+  )
+);
