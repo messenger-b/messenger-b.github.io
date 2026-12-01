@@ -150,3 +150,10 @@ Access test создаёт только синтетические auth.users, �
 
 - Термин «production не изменялся» относится к runtime/application state: production migrations, RLS, RPC, Storage, Auth, роли, secrets и реальные заявления не изменялись.
 - По разрешению Agents.md после завершения проверки были сделаны только аддитивные записи проектной документации: одна новая строка в project_internal.source_documents и одна новая индексная строка в project_internal.memory_entries. Существующие записи общей памяти не перезаписывались и не удалялись.
+
+
+[2026-12-01T14:46:57+01:00 | Europe/Amsterdam | РОЛЬ: ПРОГРАММИСТ | ТИП: УТОЧНЕНИЕ]
+
+- После первичного отчёта были внесены только документационные уточнения. Текущий HEAD ветки и PR #16: 40855ccadc33f97809c73978ea6d9193ba1e45b6. Commit 022c304f0987176d2fa1b565ed027dfed1eae4a8 был HEAD на момент первоначальной записи отчёта; код, миграция и SQL-тесты после него не менялись.
+- На текущем HEAD GitHub Action client-validation завершился success: https://github.com/messenger-b/messenger-b.github.io/actions/runs/46659876317.
+- PR #16 остаётся open, mergeable, not merged.
