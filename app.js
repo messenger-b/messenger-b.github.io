@@ -3187,10 +3187,6 @@
   document.addEventListener('messenger-b:password-recovery-error', () => {
     showLoginWithRecoveryStatus('Ссылка для восстановления недействительна или устарела. Запросите новую ссылку.');
   });
-  document.addEventListener('messenger-b:password-recovery-session-error', () => {
-    showLoginWithRecoveryStatus('Не удалось проверить ссылку восстановления. Запросите новую ссылку.');
-  });
-
   $$(".auth-tab").forEach((btn) => btn.addEventListener('click', () => {
     $$(".auth-tab").forEach((b) => b.classList.remove('active')); btn.classList.add('active');
     showRecoveryView('login');
