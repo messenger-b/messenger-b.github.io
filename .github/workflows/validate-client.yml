@@ -1,0 +1,35 @@
+name: Validate client and recovery flow
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  client-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Parse all client JavaScript
+        run: |
+          node --check app.js
+          node --check config.js
+          node --check fcm-bridge.js
+          node --check homework-date.js
+          node --check icons.js
+          node --check message-grouping.js
+          node --check oauth/consent.js
+          node --check supabase-bridge.js
+          node --check sw.js
+      - name: Check password recovery flow and cache version
+        run: node --test scripts/recovery-flow.test.mjs
