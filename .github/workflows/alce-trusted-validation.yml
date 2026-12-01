@@ -135,7 +135,8 @@ jobs:
             exit 2
           }
 
-          mapfile -t DB_PARTS < <(python3 - "$ALCE_SCHEMA_DUMP_DB_URL" "$PGPASSFILE" <<'PY'
+          DB_PARTS_FILE="$PRIVATE_DIR/production-connection-parts.txt"
+          python3 - "$ALCE_SCHEMA_DUMP_DB_URL" "$PGPASSFILE" <<'PY'
           import os, sys
           from urllib.parse import urlparse, unquote
 
@@ -159,7 +160,13 @@ jobs:
           for value in (host, port, user, database):
               print(value)
           PY
-          )
+          > "$DB_PARTS_FILE"
+          mapfile -t DB_PARTS < "$DB_PARTS_FILE"
+          rm -f "$DB_PARTS_FILE"
+          [[ "${#DB_PARTS[@]}" -eq 4 ]] || {
+            echo "::error::Could not parse production database connection parameters."
+            exit 2
+          }
 
           PGHOST="${DB_PARTS[0]}"
           PGPORT="${DB_PARTS[1]}"
@@ -176,7 +183,7 @@ jobs:
             exit 3
           }
 
-          pg_dump --schema-only --schema=public --no-owner --no-acl --format=plain \
+          pg_dump --schema-only --schema=public --no-owner --format=plain \
             --file="$DUMP_FILE"
 
           test -s "$DUMP_FILE"
@@ -264,11 +271,11 @@ jobs:
           with open(source, encoding="utf-8", errors="replace") as handle:
               text = handle.read()
           patterns = [
-              (r"(?i)Bearer\\s+[^\\s]+", "Bearer [REDACTED]"),
-              (r"\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
-              (r"(?i)(postgres(?:ql)?://)[^\\s'\"]+", "[REDACTED_POSTGRES_URI]"),
-              (r"(?i)(access_token|refresh_token|service_role_key|anon_key|authorization|signature|token|password)\\s*[:=]\\s*[^\\s,;]+", r"\\1=[REDACTED]"),
-              (r"https?://[^\\s'\"]*/storage/v1/object/sign/[^\\s'\"]+", "[REDACTED_SIGNED_URL]"),
+              (r"(?i)Bearer\s+[^\s]+", "Bearer [REDACTED]"),
+              (r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
+              (r"(?i)(postgres(?:ql)?://)[^\s'\"]+", "[REDACTED_POSTGRES_URI]"),
+              (r"(?i)(access_token|refresh_token|service_role_key|anon_key|authorization|signature|token|password)\s*[:=]\s*[^\s,;]+", r"\1=[REDACTED]"),
+              (r"https?://[^\s'\"]*/storage/v1/object/sign/[^\s'\"]+", "[REDACTED_SIGNED_URL]"),
           ]
           for pattern, replacement in patterns:
               text = re.sub(pattern, replacement, text)
@@ -401,11 +408,11 @@ jobs:
           with open(source, encoding="utf-8", errors="replace") as handle:
               text = handle.read()
           patterns = [
-              (r"(?i)Bearer\\s+[^\\s]+", "Bearer [REDACTED]"),
-              (r"\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
-              (r"(?i)(postgres(?:ql)?://)[^\\s'\"]+", "[REDACTED_POSTGRES_URI]"),
-              (r"(?i)(access_token|refresh_token|service_role_key|anon_key|authorization|signature|token|password)\\s*[:=]\\s*[^\\s,;]+", r"\\1=[REDACTED]"),
-              (r"https?://[^\\s'\"]*/storage/v1/object/sign/[^\\s'\"]+", "[REDACTED_SIGNED_URL]"),
+              (r"(?i)Bearer\s+[^\s]+", "Bearer [REDACTED]"),
+              (r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
+              (r"(?i)(postgres(?:ql)?://)[^\s'\"]+", "[REDACTED_POSTGRES_URI]"),
+              (r"(?i)(access_token|refresh_token|service_role_key|anon_key|authorization|signature|token|password)\s*[:=]\s*[^\s,;]+", r"\1=[REDACTED]"),
+              (r"https?://[^\s'\"]*/storage/v1/object/sign/[^\s'\"]+", "[REDACTED_SIGNED_URL]"),
           ]
           for pattern, replacement in patterns:
               text = re.sub(pattern, replacement, text)
