@@ -4,12 +4,51 @@ import { randomUUID } from 'node:crypto';
 const base = process.env.API_URL;
 const anonKey = process.env.ANON_KEY;
 const serviceKey = process.env.SERVICE_ROLE_KEY;
-if (!base || !anonKey || !serviceKey) throw new Error('API_URL, ANON_KEY and SERVICE_ROLE_KEY are required');
+if (!base || !anonKey || !serviceKey) {
+  throw new Error('API_URL, ANON_KEY and SERVICE_ROLE_KEY are required; values are never logged');
+}
 
 const bucket = 'alce-private';
 const password = 'Local-Alce-E2E-' + randomUUID() + '!';
+let assertionCount = 0;
 
-async function request(path, { token = serviceKey, key = serviceKey, method = 'GET', body, headers = {}, raw = false } = {}) {
+function safeBody(result) {
+  const data = result?.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return data == null ? null : '[non-JSON body omitted]';
+  }
+  const allowed = {};
+  for (const key of ['code', 'message', 'details', 'hint']) {
+    if (typeof data[key] === 'string') allowed[key] = data[key]
+      .replace(/Bearer\s+[^\s]+/gi, 'Bearer [REDACTED]')
+      .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED_JWT]')
+      .replace(/(token|signature|apikey|password)=([^&\s]+)/gi, '$1=[REDACTED]')
+      .replace(/https?:\/\/[^\s"'<>]+/g, '[REDACTED_URL]');
+  }
+  return Object.keys(allowed).length ? allowed : '[response body omitted]';
+}
+
+function summary(result) {
+  return { status: result.status, body: safeBody(result) };
+}
+
+function check(label, condition, detail = '') {
+  assertionCount += 1;
+  assert.ok(condition, `HTTP assertion ${assertionCount} — ${label}${detail ? ': ' + detail : ''}`);
+  console.log(`PASS ${assertionCount} — ${label}`);
+}
+
+function checkHttp(label, result, predicate, expected) {
+  const actual = summary(result);
+  assertionCount += 1;
+  assert.ok(
+    predicate(result),
+    `HTTP assertion ${assertionCount} — ${label}; expected ${expected}; actual ${JSON.stringify(actual)}`,
+  );
+  console.log(`PASS ${assertionCount} — ${label}; actual ${JSON.stringify(actual)}`);
+}
+
+async function request(path, { token = serviceKey, key = serviceKey, method = 'GET', body, headers = {} } = {}) {
   const response = await fetch(new URL(path, base), {
     method,
     headers: {
@@ -23,12 +62,7 @@ async function request(path, { token = serviceKey, key = serviceKey, method = 'G
   const text = await response.text();
   let data;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-  return { status: response.status, ok: response.ok, data, text, headers: response.headers };
-}
-
-function check(label, condition, detail = '') {
-  assert.ok(condition, label + (detail ? ': ' + detail : ''));
-  console.log('PASS ' + label);
+  return { status: response.status, ok: response.ok, data, text };
 }
 
 async function createUser(label) {
@@ -40,31 +74,65 @@ async function createUser(label) {
       user_metadata: { username: label + '_' + randomUUID().slice(0, 8), display_name: 'Synthetic ' + label },
     },
   });
-  assert.equal(created.ok, true, 'create user ' + label + ' failed: ' + JSON.stringify(created.data));
+  assert.equal(created.ok, true, 'create synthetic user failed: ' + JSON.stringify(summary(created)));
   const id = created.data.user?.id || created.data.id;
-  assert.ok(id, 'user id missing for ' + label);
+  assert.ok(id, 'synthetic user id missing');
   const login = await request('/auth/v1/token?grant_type=password', {
     token: anonKey, key: anonKey, method: 'POST', body: { email, password },
   });
-  assert.equal(login.ok, true, 'login ' + label + ' failed: ' + JSON.stringify(login.data));
-  assert.ok(login.data.access_token, 'access token missing for ' + label);
-  return { id, token: login.data.access_token, email };
+  assert.equal(login.ok, true, 'login synthetic user failed: ' + JSON.stringify(summary(login)));
+  assert.ok(login.data.access_token, 'synthetic access token missing');
+  return { id, token: login.data.access_token };
 }
 
 async function insertRows(table, rows) {
-  const r = await request('/rest/v1/' + table, {
+  const result = await request('/rest/v1/' + table, {
     method: 'POST', body: rows,
     headers: { Prefer: 'return=minimal' },
   });
-  assert.equal(r.ok, true, 'insert ' + table + ' failed: ' + JSON.stringify(r.data));
+  assert.equal(result.ok, true, 'fixture insert failed for ' + table + ': ' + JSON.stringify(summary(result)));
 }
 
-async function updateRows(table, query, patch) {
-  const r = await request('/rest/v1/' + table + '?' + query, {
+async function servicePatch(table, query, patch) {
+  const result = await request('/rest/v1/' + table + '?' + query, {
     method: 'PATCH', body: patch,
     headers: { Prefer: 'return=minimal' },
   });
-  assert.equal(r.ok, true, 'update ' + table + ' failed: ' + JSON.stringify(r.data));
+  assert.equal(result.ok, true, 'local fixture update failed for ' + table + ': ' + JSON.stringify(summary(result)));
+  return result;
+}
+
+async function userPatch(user, table, query, patch) {
+  return request('/rest/v1/' + table + '?' + query, {
+    token: user.token,
+    key: anonKey,
+    method: 'PATCH',
+    body: patch,
+    headers: { Prefer: 'return=representation' },
+  });
+}
+
+async function patchWorkflowField(user, applicationId, field, value) {
+  return userPatch(user, 'alce_applications', 'id=eq.' + applicationId, { [field]: value });
+}
+
+function assertColumnPrivilegeDenied(label, result) {
+  checkHttp(
+    label,
+    result,
+    (r) => r.status === 403 && r.data?.code === '42501'
+      && /permission denied/i.test(String(r.data?.message || '')),
+    'HTTP 403 with PostgreSQL SQLSTATE 42501 and permission-denied body',
+  );
+}
+
+function assertStorageDenied(label, result) {
+  checkHttp(
+    label,
+    result,
+    (r) => !r.ok && [400, 403, 404].includes(r.status),
+    'HTTP 400/403/404 and no object data or signed URL',
+  );
 }
 
 async function objectRead(user, path) {
@@ -89,7 +157,7 @@ async function upload(user, path) {
 
 async function signedFetch(result) {
   const signed = result.data?.signedURL || result.data?.signedUrl;
-  assert.ok(result.ok && signed, 'signed URL not returned: ' + JSON.stringify(result.data));
+  assert.ok(result.ok && signed, 'signed URL not returned: ' + JSON.stringify(summary(result)));
   const normalized = signed.startsWith('/storage/v1/') ? signed : '/storage/v1' + (signed.startsWith('/') ? signed : '/' + signed);
   const url = signed.startsWith('http') ? signed : new URL(normalized, base).toString();
   return fetch(url);
@@ -101,6 +169,10 @@ const reviewerA = await createUser('alce_reviewer_passport_a');
 const reviewerB = await createUser('alce_reviewer_passport_b');
 const reviewerCross = await createUser('alce_reviewer_employment');
 const unrelated = await createUser('alce_unrelated');
+const alceAdmin = await createUser('alce_admin');
+
+// Synthetic admin identity: set only in the disposable local database using its local service key.
+await servicePatch('profiles', 'id=eq.' + alceAdmin.id, { role: 'admin' });
 
 await insertRows('alce_reviewers', [
   { user_id: reviewerA.id, service_type: 'passport', is_active: true },
@@ -118,64 +190,159 @@ await insertRows('alce_applications', [
 const path1 = 'applications/' + app1 + '/' + applicant1.id + '/synthetic-document.pdf';
 const path2 = 'applications/' + app2 + '/' + applicant2.id + '/synthetic-document.pdf';
 const upload1 = await upload(applicant1, path1);
-check('Applicant can upload own synthetic document', upload1.ok, JSON.stringify(upload1.data));
+checkHttp('Applicant uploads own synthetic document', upload1, (r) => r.status === 200, 'HTTP 200');
 const upload2 = await upload(applicant2, path2);
-check('Second applicant can upload own synthetic document', upload2.ok, JSON.stringify(upload2.data));
-await updateRows('alce_applications', 'id=eq.' + app1, { attachment_paths: [path1] });
-await updateRows('alce_applications', 'id=eq.' + app2, { attachment_paths: [path2] });
+checkHttp('Second applicant uploads own synthetic document', upload2, (r) => r.status === 200, 'HTTP 200');
 
-check('Applicant reads own object', (await objectRead(applicant1, path1)).ok);
-check('Applicant cannot read another applicant object', !(await objectRead(applicant1, path2)).ok);
-check('Same-direction reviewer A reads unassigned application document', (await objectRead(reviewerA, path1)).ok);
-check('Same-direction reviewer B reads unassigned application document', (await objectRead(reviewerB, path1)).ok);
-check('Cross-direction reviewer cannot read passport document', !(await objectRead(reviewerCross, path1)).ok);
-check('Unrelated user cannot read Alce document', !(await objectRead(unrelated, path1)).ok);
+// The attachment-path update uses each applicant JWT, not the local service role.
+const attach1 = await userPatch(applicant1, 'alce_applications', 'id=eq.' + app1, { attachment_paths: [path1] });
+checkHttp('Applicant attaches own uploaded file through direct PostgREST', attach1, (r) => r.status === 200 && Array.isArray(r.data) && r.data.length === 1, 'HTTP 200 with one updated row');
+const attach2 = await userPatch(applicant2, 'alce_applications', 'id=eq.' + app2, { attachment_paths: [path2] });
+checkHttp('Second applicant attaches own uploaded file through direct PostgREST', attach2, (r) => r.status === 200 && Array.isArray(r.data) && r.data.length === 1, 'HTTP 200 with one updated row');
+
+checkHttp('Applicant reads own object', await objectRead(applicant1, path1), (r) => r.status === 200, 'HTTP 200');
+assertStorageDenied('Applicant cannot read another applicant object', await objectRead(applicant1, path2));
+checkHttp('Same-direction reviewer A reads unassigned queue document', await objectRead(reviewerA, path1), (r) => r.status === 200, 'HTTP 200');
+checkHttp('Same-direction reviewer B reads unassigned queue document', await objectRead(reviewerB, path1), (r) => r.status === 200, 'HTTP 200');
+assertStorageDenied('Cross-direction reviewer cannot read passport document', await objectRead(reviewerCross, path1));
+assertStorageDenied('Unrelated user cannot read Alce document', await objectRead(unrelated, path1));
 
 const expiring = await signedUrl(reviewerB, path1, 2);
 const firstSignedFetch = await signedFetch(expiring);
-check('Authorized reviewer can receive and use a signed URL', firstSignedFetch.ok);
+checkHttp('Authorized same-direction reviewer receives and uses a signed URL', firstSignedFetch, (r) => r.status === 200, 'HTTP 200; signed URL is never logged');
 await new Promise(resolve => setTimeout(resolve, 3000));
 const expiredFetch = await signedFetch(expiring);
-check('Signed URL expires after its TTL', !expiredFetch.ok, 'HTTP ' + expiredFetch.status);
+checkHttp('Signed URL expires after its TTL', expiredFetch, (r) => !r.ok && [400, 403, 404].includes(r.status), 'HTTP 400/403/404 after expiry');
 
 const renewed = await signedUrl(reviewerB, path1, 60);
+checkHttp('Authorized reviewer obtains a renewed signed URL', renewed, (r) => r.status === 200 && Boolean(r.data?.signedURL || r.data?.signedUrl), 'HTTP 200; response URL is redacted');
 const renewedFetch = await signedFetch(renewed);
-check('Authorized reviewer can obtain a fresh signed URL after expiry', renewedFetch.ok);
+checkHttp('Renewed signed URL downloads the document', renewedFetch, (r) => r.status === 200, 'HTTP 200; signed URL is never logged');
 
-const deniedApplicant = await signedUrl(applicant2, path1, 60);
-check('Unauthorized applicant is denied signed URL issuance', !deniedApplicant.ok, 'HTTP ' + deniedApplicant.status);
-const deniedCross = await signedUrl(reviewerCross, path1, 60);
-check('Cross-direction reviewer is denied signed URL issuance', !deniedCross.ok, 'HTTP ' + deniedCross.status);
+assertStorageDenied('Unauthorized applicant is denied signed URL issuance', await signedUrl(applicant2, path1, 60));
+assertStorageDenied('Cross-direction reviewer is denied signed URL issuance', await signedUrl(reviewerCross, path1, 60));
 
-await updateRows('alce_applications', 'id=eq.' + app1, { assigned_reviewer_id: reviewerA.id });
+// Direct workflow-field writes must fail for applicants, reviewers and Alce admins.
+for (const [field, value] of [
+  ['status', 'approved'],
+  ['assigned_reviewer_id', reviewerB.id],
+  ['public_message', 'Unauthorized applicant direct REST write'],
+]) {
+  assertColumnPrivilegeDenied('Applicant direct PATCH of ' + field + ' is denied', await patchWorkflowField(applicant1, app1, field, value));
+}
+
+for (const [field, value] of [
+  ['status', 'approved'],
+  ['assigned_reviewer_id', reviewerB.id],
+  ['public_message', 'Unauthorized reviewer direct REST write'],
+]) {
+  assertColumnPrivilegeDenied('Reviewer direct PATCH of ' + field + ' bypassing RPC is denied', await patchWorkflowField(reviewerA, app1, field, value));
+}
+
+for (const [field, value] of [
+  ['status', 'approved'],
+  ['assigned_reviewer_id', alceAdmin.id],
+  ['public_message', 'Unauthorized Alce admin direct REST write'],
+]) {
+  assertColumnPrivilegeDenied('Alce admin direct PATCH of ' + field + ' is denied', await patchWorkflowField(alceAdmin, app1, field, value));
+}
+
+// A valid workflow mutation succeeds only through the caller-scoped RPC.
+const authorizedRpc = await request('/rest/v1/rpc/alce_process_application', {
+  token: reviewerA.token, key: anonKey, method: 'POST',
+  body: {
+    p_application_id: app1,
+    p_status: 'in_review',
+    p_public_message: 'Authorized synthetic reviewer message',
+  },
+});
+checkHttp(
+  'Active same-direction reviewer changes status, assignment and message through RPC',
+  authorizedRpc,
+  (r) => r.status === 200
+    && r.data?.id === app1
+    && r.data?.status === 'in_review'
+    && r.data?.assigned_reviewer_id === reviewerA.id
+    && r.data?.public_message === 'Authorized synthetic reviewer message',
+  'HTTP 200 and JSON reflects the authorized workflow state',
+);
+
+const eventRows = await request(
+  '/rest/v1/alce_application_events?select=event_type&application_id=eq.' + app1,
+  { token: reviewerA.token, key: anonKey },
+);
+checkHttp(
+  'Authorized RPC produces independent status, assignment and message audit events',
+  eventRows,
+  (r) => r.status === 200 && ['status_changed', 'reviewer_assigned', 'message'].every(
+    eventType => Array.isArray(r.data) && r.data.some(event => event.event_type === eventType),
+  ),
+  'HTTP 200 with status_changed, reviewer_assigned and message events',
+);
+
 const previouslyIssuedUrl = await signedFetch(renewed);
-check('Previously issued signed URL remains a bearer link until its own expiry', previouslyIssuedUrl.ok);
-check('Assigned reviewer retains object read access', (await objectRead(reviewerA, path1)).ok);
-check('Other same-direction reviewer loses object read after assignment', !(await objectRead(reviewerB, path1)).ok);
-const deniedAfterAssignment = await signedUrl(reviewerB, path1, 60);
-check('Other same-direction reviewer cannot obtain signed URL after assignment', !deniedAfterAssignment.ok, 'HTTP ' + deniedAfterAssignment.status);
+checkHttp(
+  'Previously issued signed URL remains a bearer link until its own expiry',
+  previouslyIssuedUrl,
+  (r) => r.status === 200,
+  'HTTP 200 while original TTL is still valid; URL is never logged',
+);
+checkHttp('Assigned reviewer retains object read access', await objectRead(reviewerA, path1), (r) => r.status === 200, 'HTTP 200');
+assertStorageDenied('Other same-direction reviewer loses object read after assignment', await objectRead(reviewerB, path1));
+assertStorageDenied('Other same-direction reviewer cannot obtain a new signed URL after assignment', await signedUrl(reviewerB, path1, 60));
 const assignedSigned = await signedUrl(reviewerA, path1, 60);
+checkHttp('Assigned reviewer can obtain a new signed URL', assignedSigned, (r) => r.status === 200, 'HTTP 200; response URL is redacted');
 const assignedFetch = await signedFetch(assignedSigned);
-check('Assigned reviewer can obtain a new signed URL', assignedFetch.ok);
+checkHttp('Assigned reviewer can download with the new signed URL', assignedFetch, (r) => r.status === 200, 'HTTP 200; signed URL is never logged');
 
-// Direct PostgREST access is exercised independently of Messenger B UI.
+// Direct PostgREST SELECT access is checked independently of Messenger B UI.
 const applicantRows = await request('/rest/v1/alce_applications?select=id', {
   token: applicant1.token, key: anonKey,
 });
-check('Direct REST applicant query returns only own application', applicantRows.ok && Array.isArray(applicantRows.data) && applicantRows.data.length === 1 && applicantRows.data[0].id === app1);
+checkHttp(
+  'Direct REST applicant query returns only own application',
+  applicantRows,
+  (r) => r.status === 200 && Array.isArray(r.data) && r.data.length === 1 && r.data[0].id === app1,
+  'HTTP 200 with exactly the applicant-owned row',
+);
 const crossRows = await request('/rest/v1/alce_applications?select=id', {
   token: reviewerCross.token, key: anonKey,
 });
-check('Direct REST reviewer query is scoped to own service queue', crossRows.ok && Array.isArray(crossRows.data) && crossRows.data.every(row => row.id !== app1));
+checkHttp(
+  'Direct REST reviewer query is scoped to own service queue',
+  crossRows,
+  (r) => r.status === 200 && Array.isArray(r.data) && r.data.every(row => row.id !== app1),
+  'HTTP 200 without passport applications',
+);
 const unrelatedRows = await request('/rest/v1/alce_applications?select=id', {
   token: unrelated.token, key: anonKey,
 });
-check('Direct REST unrelated user receives no applications', unrelatedRows.ok && Array.isArray(unrelatedRows.data) && unrelatedRows.data.length === 0);
+checkHttp(
+  'Direct REST unrelated user receives no applications',
+  unrelatedRows,
+  (r) => r.status === 200 && Array.isArray(r.data) && unrelatedRows.data.length === 0,
+  'HTTP 200 with an empty RLS-filtered result',
+);
+const adminRows = await request('/rest/v1/alce_applications?select=id', {
+  token: alceAdmin.token, key: anonKey,
+});
+checkHttp(
+  'Alce admin has no implicit global application read access',
+  adminRows,
+  (r) => r.status === 200 && Array.isArray(r.data) && r.data.length === 0,
+  'HTTP 200 with an empty RLS-filtered result',
+);
 
 const crossRpc = await request('/rest/v1/rpc/alce_process_application', {
   token: reviewerCross.token, key: anonKey, method: 'POST',
-  body: { p_application_id: app1, p_status: 'in_review', p_public_message: null },
+  body: { p_application_id: app2, p_status: 'in_review', p_public_message: null },
 });
-check('SECURITY DEFINER processing RPC denies cross-service reviewer', !crossRpc.ok, 'HTTP ' + crossRpc.status);
+checkHttp(
+  'SECURITY DEFINER processing RPC denies cross-service reviewer',
+  crossRpc,
+  (r) => r.status === 403 && r.data?.code === '42501',
+  'HTTP 403 with SQLSTATE 42501',
+);
 
+console.log(`ALCE_HTTP_ASSERTIONS=${assertionCount}`);
 console.log('ALCE_STORAGE_E2E_RESULT=PASS');
