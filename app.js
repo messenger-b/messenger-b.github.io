@@ -3248,6 +3248,8 @@
     try {
       $('#recovery-continue-btn').disabled = true;
       await enterApp(await api('/api/auth/me'), { allowRecovery: true });
+      passwordRecoveryPending = false;
+      window.__MB_PASSWORD_RECOVERY_PENDING__ = false;
       $('#recovery-continue-btn').classList.add('hidden');
       $('#recovery-status').classList.add('hidden');
     } catch (err) {
