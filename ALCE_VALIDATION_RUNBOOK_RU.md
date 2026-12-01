@@ -22,7 +22,7 @@
 5. Создать label `alce-validation-approved` в репозитории и добавить его к PR #16 только после настройки Environment и проверки read-only secret. Именно этот label разрешает запуск тестового job по событию pull_request.
 6. Не помещать URI в repository variables, workflow output, artifacts или файлы репозитория.
 
-Создание отдельной read-only роли в production является изменением production security configuration. В рамках текущего задания оно не выполняется. Если готовой read-only учётной записи нет, работу следует остановить и запросить отдельное разрешение владельца на создание строго ограниченной роли. Нельзя подменять её postgres/service-role credentials.
+Создание отдельной read-only роли в production является изменением production security configuration. В рамках текущего задания оно не выполняется. Если готовой read-only учётной записи нет, работу следует остановить и запросить отдельное разрешение владельца на создание строго ограниченной роли. Нельзя подменять её postgres/service-role credentials. Если для schema-only dump CLI/pg_dump потребует SELECT на реальные пользовательские таблицы, не расширять права автоматически: остановить workflow и получить отдельное решение владельца. Тестовый workflow не должен выгружать строки таблиц.
 
 ## Проверка исходного baseline
 
