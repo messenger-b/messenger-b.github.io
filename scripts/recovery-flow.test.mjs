@@ -31,7 +31,9 @@ test('saving a password offers a separate explicit continue action', () => {
   const updateHandler = app.slice(updateStart, continueStart);
   assert.doesNotMatch(updateHandler, /\/api\/auth\/recovery\/finish/);
   assert.match(updateHandler, /recovery-continue-btn'\)\.classList\.remove\('hidden'\)/);
-  assert.match(app, /enterApp\(await api\('\/api\/auth\/me'\), \{ allowRecovery: true \}\)/);
+  const continueEnd = app.indexOf("$('#login-form').addEventListener('submit'", continueStart);
+  const continueHandler = app.slice(continueStart, continueEnd);
+  assert.match(continueHandler, /enterApp[\s\S]*passwordRecoveryPending = false;[\s\S]*window\.__MB_PASSWORD_RECOVERY_PENDING__ = false;/);
 });
 
 test('all app-shell assets and the worker use cache version 17', () => {
