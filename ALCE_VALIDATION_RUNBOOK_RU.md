@@ -71,7 +71,7 @@ Workflow проверяет каждое условие и завершаетс�
 
 ## Ручной запуск
 
-Открыть GitHub Actions → **AL-001 disposable SQL and Storage validation** → Run workflow на ветке PR #16. Выбрать явное подтверждение schema-only dump. Защищённый Environment должен одобрить доступ к read-only secret.
+Для первого запуска, пока PR #16 не слит, workflow запускается событием `pull_request`: после настройки Environment/secret владелец создаёт label `alce-validation-approved` и добавляет его к PR #16. Это явное разрешение запуска; GitHub Environment дополнительно требует reviewer approval. `workflow_dispatch` оставлен для последующих запусков после появления workflow в default branch и не является способом запустить ещё не слитый workflow из ветки PR.
 
 Artifact `alce-validation-logs-<run_id>` содержит проверку production migration baseline, восстановление схемы, логи каждой миграции, три pgTAP-лога и Storage HTTP E2E.
 
