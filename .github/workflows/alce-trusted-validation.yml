@@ -324,7 +324,7 @@ jobs:
               (r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
               (r"(?i)(postgres(?:ql)?://)[^\s'\"]+", "[REDACTED_POSTGRES_URI]"),
               (r"(?i)(access_token|refresh_token|service_role_key|anon_key|authorization|signature|token|password)\s*[:=]\s*[^\s,;]+", r"\1=[REDACTED]"),
-              (r"https?://[^\s'\"]*/storage/v1/object/sign/[^\s'\"]+", "[REDACTED_SIGNED_URL]"),
+              (r"(?:https?://[^\\s'\"]+)?/storage/v1/object/sign/[^\\s'\"]+", "[REDACTED_SIGNED_URL]"),
           ]
           for pattern, replacement in patterns:
               text = re.sub(pattern, replacement, text)
@@ -471,7 +471,7 @@ jobs:
               (r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
               (r"(?i)(postgres(?:ql)?://)[^\s'\"]+", "[REDACTED_POSTGRES_URI]"),
               (r"(?i)(access_token|refresh_token|service_role_key|anon_key|authorization|signature|token|password)\s*[:=]\s*[^\s,;]+", r"\1=[REDACTED]"),
-              (r"https?://[^\s'\"]*/storage/v1/object/sign/[^\s'\"]+", "[REDACTED_SIGNED_URL]"),
+              (r"(?:https?://[^\\s'\"]+)?/storage/v1/object/sign/[^\\s'\"]+", "[REDACTED_SIGNED_URL]"),
           ]
           for pattern, replacement in patterns:
               text = re.sub(pattern, replacement, text)
