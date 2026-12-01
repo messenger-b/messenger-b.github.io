@@ -109,7 +109,7 @@ jobs:
           git -C "$TRUSTED_MAIN_DIR" fetch --quiet --depth=1 origin refs/heads/main
           git -C "$TRUSTED_MAIN_DIR" checkout --quiet --detach FETCH_HEAD
           TRUSTED_MAIN_SHA="$(git -C "$TRUSTED_MAIN_DIR" rev-parse HEAD)"
-          printf 'TRUSTED_MAIN_SHA=%s\\n' "$TRUSTED_MAIN_SHA" >> "$GITHUB_ENV"
+          printf 'TRUSTED_MAIN_SHA=%s\n' "$TRUSTED_MAIN_SHA" >> "$GITHUB_ENV"
           test -f "$TRUSTED_MAIN_DIR/supabase/config.toml"
           printf 'TRUSTED_MAIN_DIR=%s\n' "$TRUSTED_MAIN_DIR" >> "$GITHUB_ENV"
 
