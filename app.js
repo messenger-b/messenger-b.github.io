@@ -3239,12 +3239,12 @@
 
   $('#recovery-continue-btn').addEventListener('click', async () => {
     try {
-      await api('/api/auth/recovery/finish', { method: 'POST' });
+      $('#recovery-continue-btn').disabled = true;
+      await enterApp(await api('/api/auth/me'));
       $('#recovery-continue-btn').classList.add('hidden');
       $('#recovery-status').classList.add('hidden');
-      $('#auth-tabs').classList.remove('hidden');
-      await enterApp(await api('/api/auth/me'));
     } catch (err) {
+      $('#recovery-continue-btn').disabled = false;
       $('#recovery-status').textContent = err.message || 'Не удалось открыть Мессенджер. Попробуйте войти вручную.';
     }
   });
