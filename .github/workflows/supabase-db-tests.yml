@@ -26,6 +26,17 @@ jobs:
         uses: supabase/setup-cli@v1
         with:
           version: latest
+      - name: Add the forward-dependency stub for the disposable v9 snapshot
+        run: |
+          cat > supabase/migrations/20261130095000_disposable_v9_is_chat_member_stub.sql <<'SQL'
+          create or replace function public.is_chat_member(p_chat_id bigint)
+          returns boolean
+          language sql
+          stable
+          as $function$
+            select false;
+          $function$;
+          SQL
       - name: Add historical baseline to the disposable checkout only
         run: cp supabase-schema.sql supabase/migrations/20261130100000_disposable_legacy_v9_baseline.sql
       - name: Start disposable local Supabase
