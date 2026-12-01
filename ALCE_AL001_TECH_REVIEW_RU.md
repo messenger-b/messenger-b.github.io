@@ -80,6 +80,15 @@ Access test создаёт только синтетические auth.users, �
 - Удалена только эта неучтённая дублирующая копия из текущей ветки; каноническая версия `20261130121359` оставлена. Production и история применённых миграций не менялись.
 - Это устранение некорректного migration artifact, а не переименование или переписывание уже применённой production-миграции.
 
+[2026-12-01T14:28:58+01:00 | Europe/Amsterdam | РОЛЬ: ПРОГРАММИСТ | ТИП: ДОБАВЛЕНИЕ]
+
+### Базовая схема для disposable CI
+
+- Следующая проверка свежей БД выявила, что репозиторные миграции Messenger B зависят от исторической базовой схемы и не стартуют на пустой Supabase БД: первая ALCE-миграция ссылается на `public.profiles`.
+- В GitHub Actions добавляется временная копия `supabase-schema.sql` как migration `20261130100000_disposable_legacy_v9_baseline.sql` только внутри disposable checkout перед `supabase start`.
+- Сам `supabase-schema.sql` помечен в репозитории как исторический v9 и запрещён для применения к существующей production-базе. В workflow он используется только в отдельной одноразовой локальной базе, после чего поверх него в хронологическом порядке накатываются все отслеживаемые миграции.
+- Это не production schema diff и не предложение применять legacy snapshot к production. Точная эквивалентность disposable v9 + migrations и production ещё не доказана; это только доступный в репозитории baseline для CI.
+
 ## Тестирование и ограничения
 
 - CONFIRMED: статический review текущего main, PR #15 diff, production policies/RPC/trigger/grants, Supabase migration history, counts без чтения содержимого заявлений.
