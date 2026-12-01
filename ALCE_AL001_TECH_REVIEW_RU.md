@@ -70,6 +70,16 @@ Access test создаёт только синтетические auth.users, �
 
 Для каждой записи сохраняются application_id, actor_id, from_status и to_status. INSERT по-прежнему создаёт submitted. Все вставки происходят в той же транзакции, что и UPDATE. Не добавлялись новые event_type; удаление-only изменения массива не маскируются под document_added.
 
+[2026-12-01T14:26:41+01:00 | Europe/Amsterdam | РОЛЬ: ПРОГРАММИСТ | ТИП: ДОБАВЛЕНИЕ]
+
+### Дополнительная проблема миграционной последовательности
+
+- В репозитории обнаружен короткий migration filename `20261130_alce_applicant_corrections_v1_2.sql`, содержащий устаревшую копию корректной миграции `20261130121359_alce_applicant_corrections_v1_2.sql`.
+- Production `supabase_migrations.schema_migrations` содержит версию `20261130121359`, но не содержит версию `20261130`.
+- В свежей локальной Supabase базе короткая версия сортируется до создания `public.alce_applications` и блокирует запуск до тестов.
+- Удалена только эта неучтённая дублирующая копия из текущей ветки; каноническая версия `20261130121359` оставлена. Production и история применённых миграций не менялись.
+- Это устранение некорректного migration artifact, а не переименование или переписывание уже применённой production-миграции.
+
 ## Тестирование и ограничения
 
 - CONFIRMED: статический review текущего main, PR #15 diff, production policies/RPC/trigger/grants, Supabase migration history, counts без чтения содержимого заявлений.
