@@ -169,11 +169,11 @@ select extensions.is(
   'Assigned reviewer can read history for their assigned application'
 );
 select extensions.lives_ok(
-  $select public.alce_process_application('a2000000-0000-4000-8000-000000000012', 'in_review', null)$,
+  $$select public.alce_process_application('a2000000-0000-4000-8000-000000000012', 'in_review', null)$$,
   'Assigned reviewer can process their own assigned application'
 );
 select extensions.lives_ok(
-  $select public.alce_process_application('a2000000-0000-4000-8000-000000000012', null, 'Synthetic public message by assigned reviewer')$,
+  $$select public.alce_process_application('a2000000-0000-4000-8000-000000000012', null, 'Synthetic public message by assigned reviewer')$$,
   'Assigned reviewer can update public_message through the guarded RPC'
 );
 select extensions.is(
@@ -197,17 +197,17 @@ set local role authenticated;
 set local "request.jwt.claim.sub" = 'a1000000-0000-4000-8000-000000000012';
 
 select extensions.throws_ok(
-  $update public.alce_applications set assigned_reviewer_id = null where id = 'a2000000-0000-4000-8000-000000000011'$,
+  $$update public.alce_applications set assigned_reviewer_id = null where id = 'a2000000-0000-4000-8000-000000000011'$$,
   '42501',
   'Reviewer cannot bypass the workflow RPC to unassign an application'
 );
 select extensions.throws_ok(
-  $update public.alce_applications set status = 'approved' where id = 'a2000000-0000-4000-8000-000000000011'$,
+  $$update public.alce_applications set status = 'approved' where id = 'a2000000-0000-4000-8000-000000000011'$$,
   '42501',
   'Reviewer cannot bypass the workflow RPC to change status directly'
 );
 select extensions.throws_ok(
-  $update public.alce_applications set public_message = 'Direct REST message' where id = 'a2000000-0000-4000-8000-000000000011'$,
+  $$update public.alce_applications set public_message = 'Direct REST message' where id = 'a2000000-0000-4000-8000-000000000011'$$,
   '42501',
   'Reviewer cannot bypass the workflow RPC to change public_message directly'
 );
