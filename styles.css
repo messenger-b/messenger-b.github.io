@@ -210,6 +210,9 @@ input:focus, textarea:focus, .select-input:focus { border-color: var(--accent); 
 .pin-lock-card { max-width: 360px; text-align: center; }
 .pin-lock-card input { text-align: center; font-size: 24px; letter-spacing: 8px; margin: 16px 0 12px; }
 .auth-header { text-align: center; margin-bottom: 18px; }
+.auth-inline-link { display:block; margin: -4px 0 12px auto; padding: 4px 0; color: var(--accent); font-size: 13px; }
+.auth-recovery-status { margin-top: 12px; text-align:center; line-height:1.45; }
+.auth-form .btn + .btn { margin-top: 8px; }
 .auth-logo {
   width: 58px; height: 58px; border-radius: 18px;
   background: linear-gradient(135deg, var(--accent), #1A73E8); color: #fff;
