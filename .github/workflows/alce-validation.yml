@@ -58,6 +58,10 @@ jobs:
         run: |
           set -Eeuo pipefail
           mkdir -p "$RUNNER_TEMP/alce-validation"
+          docker run --rm postgres:17-alpine psql "$ALCE_SCHEMA_DUMP_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "select case when max(version) = '20261130210534' and count(*) filter (where version in ('20261201131228','20261201190000')) = 0 then 'BASELINE_OK' else 'BASELINE_DRIFT' end from supabase_migrations.schema_migrations" \
+            > "$RUNNER_TEMP/alce-validation/production-migration-baseline.txt"
+          grep -Fxq 'BASELINE_OK' "$RUNNER_TEMP/alce-validation/production-migration-baseline.txt"
           supabase db dump \
             --remote="$ALCE_SCHEMA_DUMP_DB_URL" \
             --schema public \
