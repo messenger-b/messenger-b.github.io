@@ -136,7 +136,7 @@ jobs:
           }
 
           DB_PARTS_FILE="$PRIVATE_DIR/production-connection-parts.txt"
-          python3 - "$ALCE_SCHEMA_DUMP_DB_URL" "$PGPASSFILE" <<'PY'
+          python3 - "$ALCE_SCHEMA_DUMP_DB_URL" "$PGPASSFILE" > "$DB_PARTS_FILE" <<'PY'
           import os, sys
           from urllib.parse import urlparse, unquote
 
@@ -160,7 +160,6 @@ jobs:
           for value in (host, port, user, database):
               print(value)
           PY
-          > "$DB_PARTS_FILE"
           mapfile -t DB_PARTS < "$DB_PARTS_FILE"
           rm -f "$DB_PARTS_FILE"
           [[ "${#DB_PARTS[@]}" -eq 4 ]] || {
