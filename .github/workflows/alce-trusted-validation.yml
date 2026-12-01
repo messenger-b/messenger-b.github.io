@@ -357,28 +357,121 @@ jobs:
           rm -f "$PRIVATE_DIR/production-public-schema.sql" "$PRIVATE_DIR/public-schema-local.sql"
           echo "PRODUCTION_SCHEMA_SNAPSHOT_REMOVED_AFTER_RESTORE=PASS" > "$LOG_DIR/00-snapshot-cleanup.log"
 
-          if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 \
-              -f "$PR_DIR/supabase/migrations/20261201131228_alce_event_log_and_assignment_guard.sql" \
-              > "$PRIVATE_DIR/pr16-migration.raw.log" 2>&1; then
-            sanitize_log "$PRIVATE_DIR/pr16-migration.raw.log" "$LOG_DIR/01-pr16-migration.log"
-            exit 12
+          # Execute all PR-controlled psql scripts under a dedicated OS account.
+          # It can reach only the local Postgres and Supabase API ports.
+          TEST_USER="alce-e2e"
+          if ! id "$TEST_USER" >/dev/null 2>&1; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$TEST_USER"
           fi
+          TEST_UID="$(id -u "$TEST_USER")"
+          PSQL_BIN="$(command -v psql)"
+
+          LOCAL_PORTS_FILE="$PRIVATE_DIR/local-ports.txt"
+          python3 - "$DB_URL" "$API_URL" > "$LOCAL_PORTS_FILE" <<'PY'
+          import sys
+          from urllib.parse import urlparse
+          db, api = (urlparse(value) for value in sys.argv[1:])
+          if db.scheme not in ("postgres", "postgresql") or db.hostname not in ("127.0.0.1", "localhost") or not db.port:
+              raise SystemExit("Local DB URL must point to a loopback port.")
+          if api.scheme != "http" or api.hostname not in ("127.0.0.1", "localhost") or not api.port:
+              raise SystemExit("Local API URL must point to a loopback port.")
+          authority = db.netloc.rsplit("@", 1)
+          if len(authority) != 2:
+              raise SystemExit("Local DB URL must include local database credentials.")
+          normalized_db = db._replace(netloc=authority[0] + "@127.0.0.1:" + str(db.port)).geturl()
+          print(db.port)
+          print(api.port)
+          print(normalized_db)
+          PY
+          mapfile -t LOCAL_PORTS < "$LOCAL_PORTS_FILE"
+          rm -f "$LOCAL_PORTS_FILE"
+          [[ "${#LOCAL_PORTS[@]}" -eq 3 ]] || {
+            echo "::error::Could not parse local-only test endpoints."
+            exit 16
+          }
+          DB_PORT="${LOCAL_PORTS[0]}"
+          API_PORT="${LOCAL_PORTS[1]}"
+          DB_URL_LOOPBACK="${LOCAL_PORTS[2]}"
+
+          # Host-side firewall: the PR executor may only connect to loopback
+          # Postgres and the local Supabase gateway. IPv6 and DNS are denied.
+          sudo iptables -N ALCE_TEST_USER 2>/dev/null || true
+          sudo iptables -F ALCE_TEST_USER
+          sudo iptables -A ALCE_TEST_USER -o lo -p tcp -d 127.0.0.1 --dport "$DB_PORT" -j ACCEPT
+          sudo iptables -A ALCE_TEST_USER -o lo -p tcp -d 127.0.0.1 --dport "$API_PORT" -j ACCEPT
+          sudo iptables -A ALCE_TEST_USER -j REJECT
+          sudo iptables -C OUTPUT -m owner --uid-owner "$TEST_UID" -j ALCE_TEST_USER 2>/dev/null || \
+            sudo iptables -I OUTPUT 1 -m owner --uid-owner "$TEST_UID" -j ALCE_TEST_USER
+
+          sudo ip6tables -N ALCE_TEST_USER6 2>/dev/null || true
+          sudo ip6tables -F ALCE_TEST_USER6
+          sudo ip6tables -A ALCE_TEST_USER6 -j REJECT
+          sudo ip6tables -C OUTPUT -m owner --uid-owner "$TEST_UID" -j ALCE_TEST_USER6 2>/dev/null || \
+            sudo ip6tables -I OUTPUT 1 -m owner --uid-owner "$TEST_UID" -j ALCE_TEST_USER6
+
+          sudo iptables -I OUTPUT 1 -p udp --dport 53 -m comment --comment ALCE_TEST_DNS -j REJECT
+          sudo iptables -I OUTPUT 1 -p tcp --dport 53 -m comment --comment ALCE_TEST_DNS -j REJECT
+
+          # Docker containers hosting Postgres/Storage also lose external egress.
+          # Same-bridge container traffic and established host-to-container replies
+          # remain allowed; new connections to gateways and other networks are denied.
+          sudo iptables -S DOCKER-USER >/dev/null 2>&1 || {
+            echo "::error::Docker DOCKER-USER firewall chain is unavailable; refusing to execute PR SQL."
+            exit 17
+          }
+          sudo iptables -N ALCE_DOCKER_NO_EGRESS 2>/dev/null || true
+          sudo iptables -F ALCE_DOCKER_NO_EGRESS
+          DOCKER_NETWORK_COUNT=0
+          while read -r NETWORK_ID NETWORK_NAME; do
+            [[ -n "$NETWORK_ID" && "$NETWORK_NAME" != "bridge" ]] || continue
+            IPV6_ENABLED="$(docker network inspect -f '{{.EnableIPv6}}' "$NETWORK_ID")"
+            [[ "$IPV6_ENABLED" != "true" ]] || {
+              echo "::error::IPv6-enabled Docker network found; refusing to execute PR SQL."
+              exit 17
+            }
+            NETWORK_CONFIG="$(docker network inspect -f '{{range .IPAM.Config}}{{println .Subnet .Gateway}}{{end}}' "$NETWORK_ID")"
+            while read -r NET_SUBNET NET_GATEWAY; do
+              [[ -n "$NET_SUBNET" ]] || continue
+              sudo iptables -A ALCE_DOCKER_NO_EGRESS -s "$NET_SUBNET" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+              if [[ -n "$NET_GATEWAY" ]]; then
+                sudo iptables -A ALCE_DOCKER_NO_EGRESS -s "$NET_SUBNET" -d "$NET_GATEWAY" -m conntrack --ctstate NEW -j REJECT
+              fi
+              sudo iptables -A ALCE_DOCKER_NO_EGRESS -s "$NET_SUBNET" -d "$NET_SUBNET" -j ACCEPT
+              sudo iptables -A ALCE_DOCKER_NO_EGRESS -s "$NET_SUBNET" -j REJECT
+              DOCKER_NETWORK_COUNT=$((DOCKER_NETWORK_COUNT + 1))
+            done <<< "$NETWORK_CONFIG"
+          done < <(docker network ls --filter driver=bridge --format '{{.ID}} {{.Name}}')
+          [[ "$DOCKER_NETWORK_COUNT" -gt 0 ]] || {
+            echo "::error::No custom Supabase bridge network found; refusing to execute PR SQL."
+            exit 17
+          }
+          sudo iptables -C DOCKER-USER -j ALCE_DOCKER_NO_EGRESS 2>/dev/null || \
+            sudo iptables -I DOCKER-USER 1 -j ALCE_DOCKER_NO_EGRESS
+          echo "PR_EXECUTION_SANDBOX=OS_USER_NO_EXTERNAL_EGRESS_DOCKER_EGRESS_BLOCKED" > "$LOG_DIR/pr-execution-sandbox.log"
+
+          run_pr_sql() {
+            local name="$1"
+            local expected_file="$2"
+            local raw="$PRIVATE_DIR/$name.raw.log"
+            local clean="$LOG_DIR/$name.log"
+            if ! sudo -u "$TEST_USER" env -i HOME=/tmp PATH=/usr/bin:/bin \
+                "$PSQL_BIN" "$DB_URL_LOOPBACK" -X -v ON_ERROR_STOP=1 \
+                -f "$PR_DIR/$expected_file" > "$raw" 2>&1; then
+              sanitize_log "$raw" "$clean"
+              echo "::error::PR SQL execution failed in $name"
+              return 1
+            fi
+            sanitize_log "$raw" "$clean"
+            echo "PASS $name"
+          }
+
+          run_pr_sql 01-pr16-migration supabase/migrations/20261201131228_alce_event_log_and_assignment_guard.sql
           echo "APPLY_PR16_MIGRATION_20261201131228=PASS" > "$LOG_DIR/01-pr16-migration.log"
 
-          if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 \
-              -f "$PR_DIR/supabase/migrations/20261201190000_alce_reviewer_single_service_scope.sql" \
-              > "$PRIVATE_DIR/pr15-migration.raw.log" 2>&1; then
-            sanitize_log "$PRIVATE_DIR/pr15-migration.raw.log" "$LOG_DIR/02-pr15-migration.log"
-            exit 13
-          fi
+          run_pr_sql 02-pr15-migration supabase/migrations/20261201190000_alce_reviewer_single_service_scope.sql
           echo "APPLY_PR15_MIGRATION_20261201190000=PASS" > "$LOG_DIR/02-pr15-migration.log"
 
-          if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 \
-              -f "$PR_DIR/supabase/tests/support/alce_storage_insert_policy.sql" \
-              > "$PRIVATE_DIR/storage-baseline.raw.log" 2>&1; then
-            sanitize_log "$PRIVATE_DIR/storage-baseline.raw.log" "$LOG_DIR/03-storage-baseline.log"
-            exit 14
-          fi
+          run_pr_sql 03-storage-baseline supabase/tests/support/alce_storage_insert_policy.sql
           echo "RESTORE_LOCAL_AUTH_TRIGGER_AND_STORAGE_INSERT_POLICY=PASS" > "$LOG_DIR/03-storage-baseline.log"
 
           if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 \
@@ -396,7 +489,8 @@ jobs:
             local raw="$PRIVATE_DIR/$name.raw.log"
             local clean="$LOG_DIR/$name.log"
 
-            if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
+            if ! sudo -u "$TEST_USER" env -i HOME=/tmp PATH=/usr/bin:/bin \
+                "$PSQL_BIN" "$DB_URL_LOOPBACK" -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
                 -f "$PR_DIR/$test_file" > "$raw" 2>&1; then
               sanitize_log "$raw" "$clean"
               echo "::error::pgTAP execution failed in $name"
