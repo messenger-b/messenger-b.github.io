@@ -28,13 +28,14 @@ async function loadAuthorization(){
  $('#client-name').textContent=data.client?.name||'Неизвестный OAuth-клиент';$('#redirect-uri').textContent=data.redirect_uri||'Не указан';renderScopes(data.scope);show(consentPanel);setStatus('Проверьте приложение и разрешения.');
 }
 async function loadGrants(){
- const list=$('#grant-list');list.replaceChildren();const {data,error}=await sb.auth.oauth.getUserGrants();if(error)throw error;const grants=Array.isArray(data)?data:[];
+ const list=$('#grant-list');list.replaceChildren();if(typeof sb.auth.oauth?.listGrants!=='function')throw new Error('Текущая версия Supabase Auth SDK не поддерживает listGrants. Обновите страницу и повторите попытку.');
+ const {data,error}=await sb.auth.oauth.listGrants();if(error)throw error;const grants=Array.isArray(data)?data:[];
  if(!grants.length){const p=root.createElement('p');p.className='muted';p.textContent='Пока нет авторизованных OAuth-клиентов.';list.append(p)}
  for(const grant of grants){
   const row=root.createElement('div');row.className='grant';const detail=root.createElement('div'),name=root.createElement('strong'),scopes=root.createElement('small');
-  name.textContent=grant.client_name||grant.client_id||'OAuth-клиент';scopes.textContent=Array.isArray(grant.scopes)?grant.scopes.join(' '):'';detail.append(name,scopes);
+  name.textContent=grant.client?.name||grant.client?.id||'OAuth-клиент';scopes.textContent=Array.isArray(grant.scopes)?grant.scopes.join(' '):'';detail.append(name,scopes);
   const revoke=root.createElement('button');revoke.type='button';revoke.textContent='Отозвать';
-  revoke.addEventListener('click',async()=>{if(!confirm('Отозвать доступ этого OAuth-клиента?'))return;revoke.disabled=true;const {error}=await sb.auth.oauth.revokeGrant(grant.client_id);if(error){setStatus(error.message,true);revoke.disabled=false;return}setStatus('OAuth-доступ отозван.');await loadGrants()});
+  revoke.addEventListener('click',async()=>{if(!confirm('Отозвать доступ этого OAuth-клиента?'))return;revoke.disabled=true;const {error}=await sb.auth.oauth.revokeGrant({clientId:grant.client?.id});if(error){setStatus(error.message,true);revoke.disabled=false;return}setStatus('OAuth-доступ отозван.');await loadGrants()});
   row.append(detail,revoke);list.append(row);
  }
  show(grantsPanel);

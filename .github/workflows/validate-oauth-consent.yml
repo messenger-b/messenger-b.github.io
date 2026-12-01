@@ -1,0 +1,31 @@
+name: Validate OAuth consent
+
+on:
+  pull_request:
+    paths:
+      - "oauth/consent.js"
+      - "oauth/consent.html"
+      - "scripts/oauth-consent.test.mjs"
+      - ".github/workflows/validate-oauth-consent.yml"
+  push:
+    branches:
+      - main
+      - fix/oauth-consent-grants-api-20261201
+    paths:
+      - "oauth/consent.js"
+      - "oauth/consent.html"
+      - "scripts/oauth-consent.test.mjs"
+      - ".github/workflows/validate-oauth-consent.yml"
+
+jobs:
+  oauth-consent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check consent script syntax
+        run: node --check oauth/consent.js
+      - name: Test OAuth grant management
+        run: node --test scripts/oauth-consent.test.mjs
