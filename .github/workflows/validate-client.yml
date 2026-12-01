@@ -30,6 +30,7 @@ jobs:
           node --check message-grouping.js
           node --check oauth/consent.js
           node --check supabase-bridge.js
+          node --check scripts/alce-storage-e2e.mjs
           node --check sw.js
       - name: Check password recovery flow and cache version
         run: node --test scripts/recovery-flow.test.mjs
