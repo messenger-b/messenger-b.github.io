@@ -51,8 +51,10 @@ begin
 
   select count(*) into v_policy_count
   from pg_policies
-  where (schemaname = 'public' and tablename in ('alce_applications', 'alce_application_events'))
-     or (schemaname = 'storage' and tablename = 'objects' and policyname = 'SELECT 1qpqz5v_0')
+  where (
+    (schemaname = 'public' and tablename in ('alce_applications', 'alce_application_events'))
+    or (schemaname = 'storage' and tablename = 'objects' and policyname = 'SELECT 1qpqz5v_0')
+  )
     and coalesce(qual, '') ilike '%service_type is null%';
 
   if v_policy_count <> 0 then
