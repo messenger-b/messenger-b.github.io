@@ -3155,10 +3155,7 @@
     request: $('#recovery-request-form'),
     update: $('#recovery-update-form'),
   };
-  let recoveryMode = false;
-
   function showRecoveryView(mode) {
-    recoveryMode = mode;
     $('#login-form').classList.toggle('hidden', mode !== 'login');
     $('#register-form').classList.toggle('hidden', mode !== 'login' || !$('#register-tab').classList.contains('active'));
     recoveryForms.request.classList.toggle('hidden', mode !== 'request');
@@ -3194,12 +3191,12 @@
     showLoginWithRecoveryStatus('Не удалось проверить ссылку восстановления. Запросите новую ссылку.');
   });
 
-  $('.auth-tab').forEach((btn) => btn.addEventListener('click', () => {
-    $('.auth-tab').forEach((b) => b.classList.remove('active')); btn.classList.add('active');
+  $$(".auth-tab").forEach((btn) => btn.addEventListener('click', () => {
+    $$(".auth-tab").forEach((b) => b.classList.remove('active')); btn.classList.add('active');
     showRecoveryView('login');
   }));
   $('#forgot-password-btn').addEventListener('click', () => showRecoveryView('request'));
-  $('[data-recovery-back]').forEach((btn) => btn.addEventListener('click', () => showRecoveryView('login')));
+  $$("[data-recovery-back]").forEach((btn) => btn.addEventListener('click', () => showRecoveryView('login')));
 
   recoveryForms.request.addEventListener('submit', async (e) => {
     e.preventDefault();
