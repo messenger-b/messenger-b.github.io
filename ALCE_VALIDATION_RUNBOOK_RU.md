@@ -33,7 +33,7 @@
 
 При любом расхождении workflow останавливается. Нельзя просто обновить ожидаемую версию: сначала нужно исследовать новую миграцию и согласовать baseline.
 
-Supabase CLI `db dump` запускается с `--schema public`. CLI исключает управляемые платформой схемы `auth` и `storage`; они предоставляются локальным stack. Dump содержит только структуру, без строк production-таблиц.
+Workflow использует `supabase/setup-cli@v3` с каналом `v3.stable`; точная версия CLI записывается в лог запуска. В CLI v3 команды БД по умолчанию локальные, поэтому единственная удалённая команда явно использует `--remote` и выполняет только schema dump. Supabase CLI `db dump` запускается с `--schema public`. CLI исключает управляемые платформой схемы `auth` и `storage`; они предоставляются локальным stack. Dump содержит только структуру, без строк production-таблиц.
 
 Пользовательский Auth trigger на `auth.users` и Alce Storage INSERT policy восстанавливаются из точных определений production catalog, прочитанных 1 декабря 2026 года. Целевая Storage SELECT policy создаётся миграцией PR #15. Bucket `alce-private` создаётся как private через локальный Storage API.
 
