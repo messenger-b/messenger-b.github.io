@@ -93,7 +93,8 @@ Access test создаёт только синтетические auth.users, �
 
 - CONFIRMED: статический review текущего main, PR #15 diff, production policies/RPC/trigger/grants, Supabase migration history, counts без чтения содержимого заявлений.
 - PREPARED: SQL tests для 15 комбинаций обновления четырёх полей и поведенческая матрица ролей.
-- PREPARED: GitHub Actions workflow должен поднять локальный disposable Supabase, применить миграции и выполнить pgTAP.
+- PREPARED: три pgTAP-файла для запуска после применения актуальной схемы в staging/disposable DB.
+- NOT RUN: полный SQL/pgTAP CI. Экспериментальный workflow дошёл до миграций, но остановился до запуска тестов из-за неполного legacy v9 baseline и дефекта SQL-разделителя в исторической миграции; workflow удалён из финального PR, чтобы не маскировать проблему фиктивными schema/RPC stubs.
 - NOT RUN локально: в рабочем окружении отсутствуют Supabase CLI, psql и Docker.
 - NOT RUN: отдельная платная Supabase staging branch не создавалась.
 - NOT RUN: HTTP/Storage E2E загрузки, чтения документа и выдачи signed URL под реальными тестовыми JWT.
@@ -115,3 +116,16 @@ Access test создаёт только синтетические auth.users, �
 - Production не трогать до отдельного письменного разрешения.
 - Если ошибка обнаружится в disposable среде — удалить/пересоздать её и повторить тесты.
 - Если после отдельного будущего разрешения проблема возникнет уже в production, останавливать rollout и выпускать только reviewed forward-fix migration; не использовать DROP ... CASCADE и не редактировать миграционную историю.
+
+[2026-12-01T14:39:18+01:00 | Europe/Amsterdam | РОЛЬ: ПРОГРАММИСТ | ТИП: УТОЧНЕНИЕ]
+
+### Итог эксперимента с disposable CI и статус тестов
+
+- Экспериментальный workflow не включён в финальное дерево PR. Причина: текущий репозиторий не воспроизводит актуальную production schema из чистой базы без исторического snapshot и временных подмен функций. Продолжение через дополнительные mock/stub могло бы дать ложную уверенность в parity и маскировать реальные ошибки.
+- В репозитории есть короткая дублирующая миграция `20261130_alce_applicant_corrections_v1_2.sql`; она удалена из ветки, поскольку production history содержит только каноническую `20261130121359_alce_applicant_corrections_v1_2`. Короткая версия ломала сортировку миграций на чистой базе.
+- Исторический `supabase-schema.sql` помечен как legacy v9. В одноразовой CI-копии выявлена зависимость определения `get_message_read_status()` от `is_chat_member()`, объявляемой позже; также в snapshot отсутствуют несколько более поздних RPC, на которые ссылаются миграции.
+- При попытке пройти дальше обнаружено, что исходный файл `20261130204602_alce_reviewer_processing_rpc_20261201.sql` в GitHub не содержит завершающую точку с запятой после определения функции перед `REVOKE`. Production function существует и проверена через `pg_get_functiondef`; применённую migration history и этот исторический файл не переписывал.
+- Все эти проблемы привели к остановке `supabase start` до этапа `supabase test db`. Следовательно, pgTAP assertions не выполнялись и не считаются passed.
+- Клиентский GitHub Actions workflow завершался success на проверенных head commits; V8 parser check для изменённого `supabase-bridge.js` также прошёл. Это не заменяет SQL-тестирование.
+- Корректный следующий этап: развернуть согласованную staging/disposable DB, основанную на актуальном schema baseline, применить миграции в порядке production и выполнить тестовые SQL-файлы. Платная Supabase branch не создавалась.
+
