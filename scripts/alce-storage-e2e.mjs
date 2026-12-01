@@ -18,7 +18,7 @@ function safeBody(result) {
     return data == null ? null : '[non-JSON body omitted]';
   }
   const allowed = {};
-  for (const key of ['code', 'message', 'details', 'hint']) {
+  for (const key of ['code', 'statusCode', 'status', 'error', 'message', 'details', 'hint']) {
     if (typeof data[key] === 'string') allowed[key] = data[key]
       .replace(/Bearer\s+[^\s]+/gi, 'Bearer [REDACTED]')
       .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED_JWT]')
