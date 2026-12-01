@@ -2,7 +2,7 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
-select extensions.plan(14);
+select extensions.plan(15);
 
 insert into auth.users (
   id, aud, role, email, encrypted_password, email_confirmed_at,
@@ -278,6 +278,29 @@ select extensions.is(
      and event_type = 'document_added'),
   0,
   'Removing a document is not falsely labelled as document_added'
+);
+
+insert into public.alce_applications (
+  id, applicant_id, service_type, form_data, attachment_paths
+) values (
+  'a3000000-0000-4000-8000-000000000005',
+  'a1000000-0000-4000-8000-000000000001',
+  'passport',
+  '{"synthetic_case":"null-and-empty-paths"}'::jsonb,
+  '{}'::text[]
+);
+
+update public.alce_applications
+set attachment_paths = array[null::text, '']::text[]
+where id = 'a3000000-0000-4000-8000-000000000005';
+
+select extensions.is(
+  (select count(*)::integer
+   from public.alce_application_events
+   where application_id = 'a3000000-0000-4000-8000-000000000005'
+     and event_type = 'document_added'),
+  0,
+  'NULL and empty attachment entries do not create false document_added events'
 );
 
 select * from extensions.finish();

@@ -71,11 +71,13 @@ begin
      and exists (
        select 1
        from pg_catalog.unnest(coalesce(new.attachment_paths, '{}'::text[])) as new_path(path)
-       where not exists (
-         select 1
-         from pg_catalog.unnest(coalesce(old.attachment_paths, '{}'::text[])) as old_path(path)
-         where old_path.path is not distinct from new_path.path
-       )
+       where new_path.path is not null
+         and new_path.path <> ''
+         and not exists (
+           select 1
+           from pg_catalog.unnest(coalesce(old.attachment_paths, '{}'::text[])) as old_path(path)
+           where old_path.path is not distinct from new_path.path
+         )
      ) then
     insert into public.alce_application_events (
       application_id, actor_id, event_type, from_status, to_status, message
