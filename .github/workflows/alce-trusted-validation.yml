@@ -1,0 +1,442 @@
+name: AL-001 trusted SQL and Storage validation
+
+run-name: AL-001 validation — PR #${{ inputs.pr_number }} at ${{ inputs.head_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Open pull request number targeting main"
+        required: true
+        type: string
+      head_sha:
+        description: "Exact 40-character PR head commit SHA to validate"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  validate:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: alce-schema-readonly
+    steps:
+      - name: Require trusted default-branch dispatch
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/main" ]] || {
+            echo "::error::This privileged workflow may run only from refs/heads/main."
+            exit 2
+          }
+          [[ "$GITHUB_REPOSITORY" == "messenger-b/messenger-b.github.io" ]] || {
+            echo "::error::Unexpected repository context."
+            exit 2
+          }
+
+      - name: Validate PR ownership, target, state and exact head SHA
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ inputs.head_sha }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || {
+            echo "::error::pr_number must be an integer."
+            exit 2
+          }
+          [[ "$EXPECTED_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::head_sha must be a full 40-character lowercase commit SHA."
+            exit 2
+          }
+
+          gh api -H "Accept: application/vnd.github+json" \
+            "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+            > "$RUNNER_TEMP/alce-pr-metadata.json"
+
+          python3 - "$RUNNER_TEMP/alce-pr-metadata.json" "$PR_NUMBER" "$EXPECTED_HEAD_SHA" "$GITHUB_REPOSITORY" <<'PY'
+          import json, sys
+          path, number, expected_sha, repository = sys.argv[1:]
+          with open(path, encoding="utf-8") as handle:
+              pr = json.load(handle)
+
+          checks = {
+              "PR number matches": str(pr.get("number")) == number,
+              "PR is open": pr.get("state") == "open",
+              "PR is not merged": pr.get("merged_at") is None,
+              "base repository is the expected repository": (pr.get("base") or {}).get("repo", {}).get("full_name") == repository,
+              "head repository is the expected repository": (pr.get("head") or {}).get("repo", {}).get("full_name") == repository,
+              "base branch is main": (pr.get("base") or {}).get("ref") == "main",
+              "head SHA exactly matches the requested SHA": (pr.get("head") or {}).get("sha") == expected_sha,
+          }
+          failed = [name for name, passed in checks.items() if not passed]
+          for name, passed in checks.items():
+              print(("PASS " if passed else "FAIL ") + name)
+          if failed:
+              raise SystemExit("PR metadata validation failed; production credentials will not be accessed.")
+          PY
+
+          printf 'PR_NUMBER=%s\nEXPECTED_HEAD_SHA=%s\n' "$PR_NUMBER" "$EXPECTED_HEAD_SHA" \
+            >> "$GITHUB_ENV"
+
+      - name: Install PostgreSQL client tools
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql-client
+          pg_dump --version
+          psql --version
+
+      - name: Set up pinned Supabase CLI
+        uses: supabase/setup-cli@1ac6c040f201059a463b8656248c1610c9768475 # reviewed setup-cli commit
+        with:
+          version: 3.4.0
+
+      - name: Fetch trusted main configuration (no PR code)
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          TRUSTED_MAIN_DIR="$RUNNER_TEMP/alce-trusted-main"
+          mkdir -p "$TRUSTED_MAIN_DIR"
+          git -C "$TRUSTED_MAIN_DIR" init -q
+          git -C "$TRUSTED_MAIN_DIR" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git -C "$TRUSTED_MAIN_DIR" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$TRUSTED_MAIN_DIR" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$TRUSTED_MAIN_DIR" rev-parse HEAD)" = "$GITHUB_SHA"
+          test -f "$TRUSTED_MAIN_DIR/supabase/config.toml"
+          printf 'TRUSTED_MAIN_DIR=%s\n' "$TRUSTED_MAIN_DIR" >> "$GITHUB_ENV"
+
+      # This is the ONLY step that receives the production connection secret.
+      # No PR code has been fetched or executed before this step.
+      - name: Read migration baseline and dump production public schema only
+        shell: bash
+        env:
+          ALCE_SCHEMA_DUMP_DB_URL: ${{ secrets.ALCE_SCHEMA_DUMP_DB_URL }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+
+          PRIVATE_DIR="$RUNNER_TEMP/alce-private"
+          mkdir -p "$PRIVATE_DIR"
+          chmod 700 "$PRIVATE_DIR"
+          PGPASSFILE="$PRIVATE_DIR/production.pgpass"
+          DUMP_FILE="$PRIVATE_DIR/production-public-schema.sql"
+          trap 'rm -f "$PGPASSFILE"' EXIT
+
+          [[ -n "${ALCE_SCHEMA_DUMP_DB_URL:-}" ]] || {
+            echo "::error::The protected read-only database secret is not configured."
+            exit 2
+          }
+
+          mapfile -t DB_PARTS < <(python3 - "$ALCE_SCHEMA_DUMP_DB_URL" "$PGPASSFILE" <<'PY'
+          import os, sys
+          from urllib.parse import urlparse, unquote
+
+          uri, passfile = sys.argv[1:]
+          parsed = urlparse(uri)
+          if parsed.scheme not in ("postgres", "postgresql") or not parsed.hostname:
+              raise SystemExit("A PostgreSQL connection URI is required.")
+          host = parsed.hostname
+          port = parsed.port or 5432
+          user = unquote(parsed.username or "")
+          password = unquote(parsed.password or "")
+          database = unquote(parsed.path.lstrip("/") or "postgres")
+          if not user or not password:
+              raise SystemExit("The PostgreSQL URI must contain a username and password.")
+
+          def escape(value):
+              return str(value).replace("\\", "\\\\").replace(":", "\\:")
+          with open(passfile, "w", encoding="utf-8") as handle:
+              handle.write(":".join(escape(value) for value in (host, port, database, user, password)) + "\n")
+          os.chmod(passfile, 0o600)
+          for value in (host, port, user, database):
+              print(value)
+          PY
+          )
+
+          PGHOST="${DB_PARTS[0]}"
+          PGPORT="${DB_PARTS[1]}"
+          PGUSER="${DB_PARTS[2]}"
+          PGDATABASE="${DB_PARTS[3]}"
+          export PGPASSFILE PGHOST PGPORT PGUSER PGDATABASE
+          export PGSSLMODE=require
+
+          MIGRATION_BASELINE="$(psql -X -v ON_ERROR_STOP=1 -Atc \
+            "select case when max(version) = '20261130210534' and count(*) filter (where version in ('20261201131228','20261201190000')) = 0 then 'BASELINE_OK' else 'BASELINE_DRIFT' end from supabase_migrations.schema_migrations")"
+
+          [[ "$MIGRATION_BASELINE" == "BASELINE_OK" ]] || {
+            echo "::error::Production migration history differs from the reviewed baseline; stopping before dump."
+            exit 3
+          }
+
+          pg_dump --schema-only --schema=public --no-owner --no-acl --format=plain \
+            --file="$DUMP_FILE"
+
+          test -s "$DUMP_FILE"
+          grep -Eq 'CREATE TABLE public\.(profiles|alce_applications)' "$DUMP_FILE"
+          grep -Eq 'CREATE TABLE public\.alce_reviewers' "$DUMP_FILE"
+          if grep -Eq '^COPY public\.' "$DUMP_FILE"; then
+            echo "::error::Schema-only dump unexpectedly contains table data."
+            exit 4
+          fi
+
+          mkdir -p "$RUNNER_TEMP/alce-artifacts"
+          printf 'PRODUCTION_MIGRATION_BASELINE=20261130210534\n' \
+            > "$RUNNER_TEMP/alce-artifacts/production-baseline-check.txt"
+          printf 'PRODUCTION_DUMP=SCHEMA_ONLY_PUBLIC_NO_ROWS\n' \
+            >> "$RUNNER_TEMP/alce-artifacts/production-baseline-check.txt"
+          echo "Read-only migration baseline and schema-only dump completed. Dump remains in the runner temporary directory."
+
+      # The secret-bearing step has ended. The PR SHA is fetched only now.
+      - name: Fetch the exact validated PR commit after credential step
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          PR_DIR="$RUNNER_TEMP/alce-pr-code"
+          mkdir -p "$PR_DIR"
+          git -C "$PR_DIR" init -q
+          git -C "$PR_DIR" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git -C "$PR_DIR" fetch --quiet --depth=1 origin "$EXPECTED_HEAD_SHA"
+          git -C "$PR_DIR" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$PR_DIR" rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+          for file in \
+            supabase/migrations/20261201131228_alce_event_log_and_assignment_guard.sql \
+            supabase/migrations/20261201190000_alce_reviewer_single_service_scope.sql \
+            supabase/tests/alce_access_behavior.sql \
+            supabase/tests/alce_event_log_behavior.sql \
+            supabase/tests/alce_reviewer_single_service_scope.sql \
+            supabase/tests/support/alce_storage_insert_policy.sql \
+            scripts/alce-storage-e2e.mjs; do
+            test -f "$PR_DIR/$file" || {
+              echo "::error::Required AL-001 file missing at the validated PR SHA: $file"
+              exit 5
+            }
+          done
+          printf 'PR_DIR=%s\n' "$PR_DIR" >> "$GITHUB_ENV"
+
+      - name: Restore snapshot and run all SQL behavior tests on disposable local Supabase
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          PRIVATE_DIR="$RUNNER_TEMP/alce-private"
+          LOG_DIR="$RUNNER_TEMP/alce-artifacts"
+          mkdir -p "$LOG_DIR"
+          chmod 700 "$PRIVATE_DIR"
+
+          cd "$TRUSTED_MAIN_DIR"
+          supabase --version > "$LOG_DIR/supabase-cli-version.txt"
+          if ! supabase start > "$PRIVATE_DIR/supabase-start.raw.log" 2>&1; then
+            echo "SUPABASE_LOCAL_START=FAILED" > "$LOG_DIR/supabase-stack.txt"
+            exit 10
+          fi
+          echo "SUPABASE_LOCAL_START=PASS" > "$LOG_DIR/supabase-stack.txt"
+
+          supabase status -o env > "$PRIVATE_DIR/supabase-local.env"
+          chmod 600 "$PRIVATE_DIR/supabase-local.env"
+          set -a
+          # Local stack keys only; they never come from the production secret.
+          source "$PRIVATE_DIR/supabase-local.env"
+          set +a
+          [[ -n "${DB_URL:-}" && -n "${API_URL:-}" && -n "${ANON_KEY:-}" && -n "${SERVICE_ROLE_KEY:-}" ]]
+
+          sed -E \
+            -e '/^CREATE SCHEMA public;$/d' \
+            -e '/^ALTER SCHEMA public OWNER TO /d' \
+            -e '/^COMMENT ON SCHEMA public IS /d' \
+            "$PRIVATE_DIR/production-public-schema.sql" \
+            > "$PRIVATE_DIR/public-schema-local.sql"
+
+          sanitize_log() {
+            local source="$1"
+            local target="$2"
+            python3 - "$source" "$target" <<'PY'
+          import re, sys
+          source, target = sys.argv[1:]
+          with open(source, encoding="utf-8", errors="replace") as handle:
+              text = handle.read()
+          patterns = [
+              (r"(?i)Bearer\\s+[^\\s]+", "Bearer [REDACTED]"),
+              (r"\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
+              (r"(?i)(postgres(?:ql)?://)[^\\s'\"]+", "[REDACTED_POSTGRES_URI]"),
+              (r"(?i)(access_token|refresh_token|service_role_key|anon_key|authorization|signature|token|password)\\s*[:=]\\s*[^\\s,;]+", r"\\1=[REDACTED]"),
+              (r"https?://[^\\s'\"]*/storage/v1/object/sign/[^\\s'\"]+", "[REDACTED_SIGNED_URL]"),
+          ]
+          for pattern, replacement in patterns:
+              text = re.sub(pattern, replacement, text)
+          with open(target, "w", encoding="utf-8") as handle:
+              handle.write(text)
+          PY
+          }
+
+          if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$PRIVATE_DIR/public-schema-local.sql" \
+              > "$PRIVATE_DIR/restore.raw.log" 2>&1; then
+            sanitize_log "$PRIVATE_DIR/restore.raw.log" "$LOG_DIR/00-restore-schema.log"
+            exit 11
+          fi
+          echo "RESTORE_PRODUCTION_PUBLIC_SCHEMA=PASS" > "$LOG_DIR/00-restore-schema.log"
+
+          if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 \
+              -f "$PR_DIR/supabase/migrations/20261201131228_alce_event_log_and_assignment_guard.sql" \
+              > "$PRIVATE_DIR/pr16-migration.raw.log" 2>&1; then
+            sanitize_log "$PRIVATE_DIR/pr16-migration.raw.log" "$LOG_DIR/01-pr16-migration.log"
+            exit 12
+          fi
+          echo "APPLY_PR16_MIGRATION_20261201131228=PASS" > "$LOG_DIR/01-pr16-migration.log"
+
+          if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 \
+              -f "$PR_DIR/supabase/migrations/20261201190000_alce_reviewer_single_service_scope.sql" \
+              > "$PRIVATE_DIR/pr15-migration.raw.log" 2>&1; then
+            sanitize_log "$PRIVATE_DIR/pr15-migration.raw.log" "$LOG_DIR/02-pr15-migration.log"
+            exit 13
+          fi
+          echo "APPLY_PR15_MIGRATION_20261201190000=PASS" > "$LOG_DIR/02-pr15-migration.log"
+
+          if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 \
+              -f "$PR_DIR/supabase/tests/support/alce_storage_insert_policy.sql" \
+              > "$PRIVATE_DIR/storage-baseline.raw.log" 2>&1; then
+            sanitize_log "$PRIVATE_DIR/storage-baseline.raw.log" "$LOG_DIR/03-storage-baseline.log"
+            exit 14
+          fi
+          echo "RESTORE_LOCAL_AUTH_TRIGGER_AND_STORAGE_INSERT_POLICY=PASS" > "$LOG_DIR/03-storage-baseline.log"
+
+          if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 \
+              -c "create extension if not exists pgtap with schema extensions;" \
+              > "$PRIVATE_DIR/pgtap-extension.raw.log" 2>&1; then
+            sanitize_log "$PRIVATE_DIR/pgtap-extension.raw.log" "$LOG_DIR/04-pgtap-extension.log"
+            exit 15
+          fi
+          echo "PGTAP_EXTENSION=PASS" > "$LOG_DIR/04-pgtap-extension.log"
+
+          run_pgtap() {
+            local name="$1"
+            local expected="$2"
+            local test_file="$3"
+            local raw="$PRIVATE_DIR/$name.raw.log"
+            local clean="$LOG_DIR/$name.log"
+
+            if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
+                -f "$PR_DIR/$test_file" > "$raw" 2>&1; then
+              sanitize_log "$raw" "$clean"
+              echo "::error::pgTAP execution failed in $name"
+              return 1
+            fi
+            sanitize_log "$raw" "$clean"
+
+            grep -Fxq "1..$expected" "$clean" || {
+              echo "::error::pgTAP plan mismatch in $name"
+              return 1
+            }
+            if grep -Eq '(^|[[:space:]])not ok([[:space:]]|$)|ERROR:' "$clean"; then
+              echo "::error::One or more pgTAP assertions failed in $name"
+              return 1
+            fi
+            local actual
+            actual="$(grep -Ec '^ok [0-9]+' "$clean" || true)"
+            [[ "$actual" -eq "$expected" ]] || {
+              echo "::error::Expected $expected assertions in $name; found $actual"
+              return 1
+            }
+            printf '%s=%s/%s\n' "$name" "$actual" "$expected" >> "$LOG_DIR/pgTAP-summary.txt"
+            echo "PASS $name: $actual/$expected"
+          }
+
+          : > "$LOG_DIR/pgTAP-summary.txt"
+          run_pgtap alce-access 41 supabase/tests/alce_access_behavior.sql
+          run_pgtap alce-event-log 15 supabase/tests/alce_event_log_behavior.sql
+          run_pgtap alce-reviewer-scope 8 supabase/tests/alce_reviewer_single_service_scope.sql
+
+          printf 'ALCE_PGTAP_TOTAL=64/64\n' >> "$LOG_DIR/pgTAP-summary.txt"
+          echo "ALCE_PGTAP_TOTAL=64/64"
+
+      - name: Run sanitized HTTP E2E as an unprivileged no-egress user
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+          PRIVATE_DIR="$RUNNER_TEMP/alce-private"
+          LOG_DIR="$RUNNER_TEMP/alce-artifacts"
+          RAW="$PRIVATE_DIR/storage-http.raw.log"
+          CLEAN="$LOG_DIR/storage-http-e2e.log"
+
+          cd "$TRUSTED_MAIN_DIR"
+          supabase status -o env > "$PRIVATE_DIR/supabase-local.env"
+          chmod 600 "$PRIVATE_DIR/supabase-local.env"
+          set -a
+          source "$PRIVATE_DIR/supabase-local.env"
+          set +a
+
+          TEST_USER="alce-e2e"
+          if ! id "$TEST_USER" >/dev/null 2>&1; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$TEST_USER"
+          fi
+          TEST_UID="$(id -u "$TEST_USER")"
+
+          # PR-controlled Node code receives only disposable local API keys. Block
+          # external IPv4/IPv6 egress for this unprivileged UID; loopback to local
+          # Supabase APIs remains available. The process has no sudo/Docker access.
+          sudo iptables -I OUTPUT 1 -m owner --uid-owner "$TEST_UID" -o lo -j ACCEPT
+          sudo iptables -A OUTPUT -m owner --uid-owner "$TEST_UID" -j REJECT
+          sudo ip6tables -I OUTPUT 1 -m owner --uid-owner "$TEST_UID" -o lo -j ACCEPT
+          sudo ip6tables -A OUTPUT -m owner --uid-owner "$TEST_UID" -j REJECT
+
+          set +e
+          sudo -u "$TEST_USER" env \
+            API_URL="$API_URL" ANON_KEY="$ANON_KEY" SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+            node "$PR_DIR/scripts/alce-storage-e2e.mjs" > "$RAW" 2>&1
+          TEST_EXIT=$?
+          set -e
+
+          python3 - "$RAW" "$CLEAN" <<'PY'
+          import re, sys
+          source, target = sys.argv[1:]
+          with open(source, encoding="utf-8", errors="replace") as handle:
+              text = handle.read()
+          patterns = [
+              (r"(?i)Bearer\\s+[^\\s]+", "Bearer [REDACTED]"),
+              (r"\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
+              (r"(?i)(postgres(?:ql)?://)[^\\s'\"]+", "[REDACTED_POSTGRES_URI]"),
+              (r"(?i)(access_token|refresh_token|service_role_key|anon_key|authorization|signature|token|password)\\s*[:=]\\s*[^\\s,;]+", r"\\1=[REDACTED]"),
+              (r"https?://[^\\s'\"]*/storage/v1/object/sign/[^\\s'\"]+", "[REDACTED_SIGNED_URL]"),
+          ]
+          for pattern, replacement in patterns:
+              text = re.sub(pattern, replacement, text)
+          with open(target, "w", encoding="utf-8") as handle:
+              handle.write(text)
+          PY
+
+          rm -f "$RAW"
+          if [[ "$TEST_EXIT" -ne 0 ]]; then
+            echo "::error::Storage HTTP E2E failed; inspect sanitized storage-http-e2e.log."
+            exit "$TEST_EXIT"
+          fi
+          grep -Eq '^ALCE_HTTP_ASSERTIONS=[0-9]+$' "$CLEAN"
+          grep -Fxq 'ALCE_STORAGE_E2E_RESULT=PASS' "$CLEAN"
+          ASSERTIONS="$(sed -n 's/^ALCE_HTTP_ASSERTIONS=//p' "$CLEAN" | tail -n 1)"
+          echo "ALCE_HTTP_ASSERTIONS=$ASSERTIONS"
+          echo "ALCE_STORAGE_HTTP_E2E=PASS"
+
+      - name: Upload sanitized SQL and HTTP test logs (never the schema dump)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alce-validation-pr-${{ inputs.pr_number }}-${{ inputs.head_sha }}
+          path: ${{ runner.temp }}/alce-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Stop disposable Supabase stack
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          cd "$TRUSTED_MAIN_DIR"
+          supabase stop --no-backup >/dev/null 2>&1
