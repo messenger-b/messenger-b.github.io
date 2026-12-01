@@ -439,9 +439,19 @@ jobs:
           # PR-controlled Node code receives only disposable local API keys. Block
           # external IPv4/IPv6 egress for this unprivileged UID; loopback to local
           # Supabase APIs remains available. The process has no sudo/Docker access.
-          sudo iptables -I OUTPUT 1 -m owner --uid-owner "$TEST_UID" -o lo -j ACCEPT
+          API_PORT="$(python3 - "$API_URL" <<'PY'
+          import sys
+          from urllib.parse import urlparse
+          parsed = urlparse(sys.argv[1])
+          if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost") or not parsed.port:
+              raise SystemExit("Local API URL must be an HTTP loopback endpoint.")
+          print(parsed.port)
+          PY
+          )"
+          API_URL="http://127.0.0.1:$API_PORT"
+          export API_URL
+          sudo iptables -I OUTPUT 1 -m owner --uid-owner "$TEST_UID" -o lo -p tcp -d 127.0.0.1 --dport "$API_PORT" -j ACCEPT
           sudo iptables -A OUTPUT -m owner --uid-owner "$TEST_UID" -j REJECT
-          sudo ip6tables -I OUTPUT 1 -m owner --uid-owner "$TEST_UID" -o lo -j ACCEPT
           sudo ip6tables -A OUTPUT -m owner --uid-owner "$TEST_UID" -j REJECT
 
           set +e
@@ -489,10 +499,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Stop disposable Supabase stack
+      - name: Stop disposable Supabase stack and erase runner-private material
         if: always()
         shell: bash
         run: |
           set +e
-          cd "$RUNNER_TEMP/alce-local-stack"
-          supabase stop --no-backup >/dev/null 2>&1
+          if [[ -n "${LOCAL_STACK_DIR:-}" && -d "$LOCAL_STACK_DIR" ]]; then
+            cd "$LOCAL_STACK_DIR"
+            supabase stop --no-backup >/dev/null 2>&1
+          fi
+          rm -rf "$RUNNER_TEMP/alce-private" "$RUNNER_TEMP/alce-local-stack" "$RUNNER_TEMP/alce-pr-code" "$RUNNER_TEMP/alce-trusted-main"
