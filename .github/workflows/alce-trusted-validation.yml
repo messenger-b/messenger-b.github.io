@@ -333,12 +333,29 @@ jobs:
           PY
           }
 
+          # Clear local default grants before restoring the snapshot. The dump
+          # contains the production default ACLs and restores those explicitly.
+          if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "
+            ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated, service_role;
+            ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated, service_role;
+            ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM PUBLIC, anon, authenticated, service_role;
+            ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated, service_role;
+            ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated, service_role;
+            ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM PUBLIC, anon, authenticated, service_role;
+          " > "$PRIVATE_DIR/default-acl.raw.log" 2>&1; then
+            sanitize_log "$PRIVATE_DIR/default-acl.raw.log" "$LOG_DIR/00-local-default-acl.log"
+            exit 11
+          fi
+          echo "LOCAL_DEFAULT_ACL_BASELINE=RESET_FOR_PRODUCTION_SNAPSHOT" > "$LOG_DIR/00-local-default-acl.log"
+
           if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$PRIVATE_DIR/public-schema-local.sql" \
               > "$PRIVATE_DIR/restore.raw.log" 2>&1; then
             sanitize_log "$PRIVATE_DIR/restore.raw.log" "$LOG_DIR/00-restore-schema.log"
             exit 11
           fi
           echo "RESTORE_PRODUCTION_PUBLIC_SCHEMA=PASS" > "$LOG_DIR/00-restore-schema.log"
+          rm -f "$PRIVATE_DIR/production-public-schema.sql" "$PRIVATE_DIR/public-schema-local.sql"
+          echo "PRODUCTION_SCHEMA_SNAPSHOT_REMOVED_AFTER_RESTORE=PASS" > "$LOG_DIR/00-snapshot-cleanup.log"
 
           if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 \
               -f "$PR_DIR/supabase/migrations/20261201131228_alce_event_log_and_assignment_guard.sql" \
