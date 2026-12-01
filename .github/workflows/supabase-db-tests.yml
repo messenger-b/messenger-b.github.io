@@ -26,13 +26,13 @@ jobs:
         uses: supabase/setup-cli@v1
         with:
           version: latest
-      - name: Start disposable local Supabase
-        run: supabase start
       - name: Remove obsolete duplicate migration from the disposable checkout
         run: |
           # The canonical timestamped equivalent is retained in migrations/.
           # The 8-digit legacy copy sorts before the schema-creation migration.
           rm supabase/migrations/20261130_alce_applicant_corrections_v1_2.sql
+      - name: Start disposable local Supabase
+        run: supabase start
       - name: Apply repository migrations to the disposable database
         run: supabase db reset --local --no-seed
       - name: Run pgTAP database tests
