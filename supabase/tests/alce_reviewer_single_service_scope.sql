@@ -55,7 +55,7 @@ begin
     (schemaname = 'public' and tablename in ('alce_applications', 'alce_application_events'))
     or (schemaname = 'storage' and tablename = 'objects' and policyname = 'SELECT 1qpqz5v_0')
   )
-    and coalesce(qual, '') ilike '%service_type is null%';
+    and (coalesce(qual, '') || ' ' || coalesce(with_check, '')) ilike '%service_type is null%';
 
   if v_policy_count <> 0 then
     raise exception 'A reviewer RLS/Storage policy still contains NULL wildcard semantics';
