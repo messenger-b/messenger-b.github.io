@@ -72,6 +72,9 @@ jobs:
           # are supplied by the local stack; only the captured custom Auth trigger
           # and Alce Storage INSERT policy are restored by the support SQL below.
 
+      - name: Check HTTP E2E harness syntax
+        run: node --check scripts/alce-storage-e2e.mjs
+
       - name: Start isolated local Supabase stack and execute validation
         shell: bash
         run: |
