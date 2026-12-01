@@ -2563,7 +2563,8 @@
   function renderAlceReviewerAdmin() {
     const el = $('#alce-reviewer-admin');
     if (!el || state.user?.role !== 'admin') return;
-    const people = state.users.filter((user) => user.id !== state.user.id);
+    const assignedReviewerIds = new Set(state.alceReviewers.map((reviewer) => reviewer.user_id));
+    const people = state.users.filter((user) => user.id !== state.user.id && !assignedReviewerIds.has(user.id));
     el.innerHTML = `<div class="settings-card alce-reviewer-admin-card">
       <div class="alce-applications-head"><div><h3>Уполномоченные проверяющие</h3><p class="muted small">Назначайте сотрудников по направлениям. Доступ к заявлениям появится только после назначения.</p></div></div>
       <form id="alce-reviewer-form" class="alce-reviewer-form">
