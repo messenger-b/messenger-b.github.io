@@ -45,7 +45,7 @@ begin
   where conrelid = 'public.alce_reviewers'::regclass
     and conname = 'alce_reviewers_service_type_check';
 
-  if v_check is null or position('IS NULL' in upper(v_check)) > 0 then
+  if v_check is null or position('IS NOT NULL' in upper(v_check)) = 0 or position('IS NULL' in upper(v_check)) > 0 then
     raise exception 'Reviewer service_type check still permits NULL: %', v_check;
   end if;
 
