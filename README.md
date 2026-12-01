@@ -7,6 +7,8 @@
 
 Messenger B — учебный мессенджер/PWA для 7 «Б» класса. Клиент публикуется через GitHub Pages; Supabase предоставляет Auth, PostgreSQL, RLS, Realtime, Storage и Edge Functions. Alce — модуль заявлений, назначений проверяющих и журнала обработки.
 
+> **Архивное решение владельца от 2026-12-01:** Messenger B Control (включая v2) заброшен и не является актуальным или доступным инструментом. Не устанавливать, не использовать, не рекомендовать и не пытаться восстанавливать его без отдельного прямого запроса владельца. Архивные plugin IDs: `plugins_6b0d72f0aee0819194e8ef079f2b753f`, `plugins_6b0e99e805c4819198451ccc0f8d1ccd`. Проект обслуживается штатными подключениями GitHub, Supabase, Browser/TinyFish и другими доступными средствами.
+
 ## Текущая архитектура
 
 - **Web/PWA:** `index.html`, `app.js`, `supabase-bridge.js`, `styles.css`, `sw.js`.
@@ -31,20 +33,14 @@ Messenger B — учебный мессенджер/PWA для 7 «Б» клас
 - Вложения чата читаются только участниками соответствующего чата; доступ к аватарам отдельно проверяется политикой профиля.
 - Клиент не имеет прямого доступа к строкам `poll_votes`; агрегаты голосования выдаются RPC.
 - Прямой UPDATE Alce workflow fields `status`, `assigned_reviewer_id`, `public_message` отозван у authenticated. Обработка выполняется через `public.alce_process_application`, где проверяющий определяется из `auth.uid()`.
-- Закрытая схема `project_internal` не открыта ролям anon/authenticated/service_role. MCP читает её только через allowlist RPC.
+- Закрытая схема `project_internal` не открыта ролям anon/authenticated/service_role. Доступ к ней выполняется только через проверенные allowlist RPC и штатные интеграции.
 - Не помещать в GitHub, код клиента или документы пароли, access/refresh tokens, service-role keys, VAPID/FCM private secrets, PIN-коды и полные Push endpoints.
 
-## Secure MCP для Messenger B Control
+## MCP backend — не использовать как Messenger B Control
 
-Новый MCP endpoint:
+Защищённый серверный endpoint `mcp-secure` и OAuth-инфраструктура остаются в Supabase как сохранённая инфраструктура/история. Однако клиентский плагин Messenger B Control не был успешно зарегистрирован в ChatGPT: его MCP-инструменты не появились в доступном реестре, а authenticated `initialize/tools/list` через ChatGPT не подтверждены.
 
-`https://snpdhynodoetuknfvpob.supabase.co/functions/v1/mcp-secure`
-
-Он использует Supabase OAuth protected-resource middleware и пользовательский JWT. Инструменты только read-only/diagnostic: Agents.md, канонический реестр, project memory, source documents, DB catalog, агрегированные счётчики, incident triage и release gate.
-
-Служебный профиль `chatgpt_depcifry` внесён в отдельный allowlist только с уровнем `read`; его обычная роль Messenger B остаётся `student`. Не повышать роль до admin ради MCP.
-
-**OAuth 2.1 ещё нужно включить в Supabase Dashboard.** До включения authorization server discovery отвечает 404, поэтому plugin endpoint пока не следует переключать с прежнего публичного `/functions/v1/mcp`. Подробная инструкция: [MCP_SETUP_RU.md](MCP_SETUP_RU.md). Consent page: https://messenger-b.github.io/oauth/consent.html.
+**Не считать Messenger B Control рабочим интерфейсом к этому backend.** Не подключать и не восстанавливать его автоматически. Использовать другие штатные интеграции для чтения GitHub, Supabase и браузерных источников. Не выдавать результаты этих интеграций за вызовы Messenger B Control. Сам backend, OAuth-настройки, Edge Functions и старые grants этим решением не удаляются и не меняются.
 
 ## Работа с Supabase migrations
 
@@ -60,7 +56,7 @@ Messenger B — учебный мессенджер/PWA для 7 «Б» клас
 
 ## Документы
 
-- [Настройка secure MCP и OAuth](MCP_SETUP_RU.md)
+- [Архивная техническая заметка о MCP backend](MCP_SETUP_RU.md) — не является инструкцией по установке/использованию Messenger B Control.
 - [Процесс Alce](ALCE_WORKFLOW_RU.md)
 - [Настройка private Storage Alce](ALCE_STORAGE_SETUP_RU.md)
 - [Security hardening snapshot](SECURITY_HARDENING_20261201.md)
@@ -72,9 +68,9 @@ Messenger B — учебный мессенджер/PWA для 7 «Б» клас
 2. Выполнить физический Android/iPhone QA.
 3. Проверить реальные системные Push для сообщений и реакций в foreground/background/closed PWA.
 4. Пройти Alce E2E по четырём направлениям с синтетическими данными и private file lifecycle.
-5. Включить Supabase OAuth 2.1 и завершить MCP initialize/tools/list; только после этого переключить plugin endpoint.
+5. MCP-001 для подключения Messenger B Control отменена владельцем 2026-12-01; не возобновлять без отдельного прямого запроса. Серверный backend не считается клиентским инструментом ChatGPT.
 6. Включить leaked-password protection в Supabase Auth Dashboard.
 7. Завершить пофункциональный review SECURITY DEFINER и CSP.
 8. Уточнить решения владельца по reviewer queue/admin scope, Google Form, retention и критериям массового запуска.
 
-См. canonical task registry v2 в закрытой схеме Supabase `project_internal`.
+См. canonical task registry v5 в закрытой схеме Supabase `project_internal`.
