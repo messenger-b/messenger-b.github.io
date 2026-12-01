@@ -1180,7 +1180,7 @@
         if (me.role !== 'admin') return jsonRes({ error: 'Доступ только для администратора' }, 403);
         const userId = String(body.userId || '');
         const serviceType = typeof body.serviceType === 'string' ? body.serviceType : '';
-        if (!userId || userId === me.id || !alceTypes.includes(serviceType)) {
+        if (!userId || userId.toLowerCase() === String(me.id).toLowerCase() || !alceTypes.includes(serviceType)) {
           return jsonRes({ error: 'Укажите другого пользователя и ровно одно допустимое направление' }, 400);
         }
         const { data, error } = await sb.from('alce_reviewers')
