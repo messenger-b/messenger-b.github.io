@@ -82,6 +82,7 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
+          supabase --version
           supabase start
           eval "$(supabase status -o env)"
           test -n "${API_URL:-}"
@@ -104,7 +105,7 @@ jobs:
               -v "$RUNNER_TEMP/alce-validation:/validation" \
               -v "$RUNNER_TEMP/alce-baseline:/baseline" \
               -w /work postgres:17-alpine \
-              psql "$DB_URL" -X -v ON_ERROR_STOP=1 "$@"
+              psql "$DB_URL" -X -v ON_ERROR_STOP=1 -A -t -P pager=off "$@"
           }
 
           psql_local -f /baseline/public-schema-local.sql \
