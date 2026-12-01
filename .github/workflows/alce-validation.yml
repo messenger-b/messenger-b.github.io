@@ -95,7 +95,7 @@ jobs:
             -e '/^CREATE SCHEMA public;$/d' \
             -e '/^ALTER SCHEMA public OWNER TO /d' \
             -e '/^COMMENT ON SCHEMA public IS /d' \
-            "$RUNNER_TEMP/alce-validation/production-public-schema.sql" \
+            "$RUNNER_TEMP/alce-baseline/production-public-schema.sql" \
             > "$RUNNER_TEMP/alce-baseline/public-schema-local.sql"
 
           psql_local() {
