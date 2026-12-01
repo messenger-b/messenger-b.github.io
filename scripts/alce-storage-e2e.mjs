@@ -82,7 +82,7 @@ async function signedUrl(user, path, expiresIn = 60) {
 async function upload(user, path) {
   return request('/storage/v1/object/' + bucket + '/' + path, {
     token: user.token, key: anonKey, method: 'POST',
-    body: new Blob([Buffer.from('%PDF-1.4\\nSynthetic Alce E2E document\\n%%EOF')], { type: 'application/pdf' }),
+    body: new Blob([Buffer.from('%PDF-1.4\nSynthetic Alce E2E document\n%%EOF')], { type: 'application/pdf' }),
     headers: { 'Content-Type': 'application/pdf', 'x-upsert': 'false' },
   });
 }
