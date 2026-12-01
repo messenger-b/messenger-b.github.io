@@ -101,7 +101,7 @@ jobs:
           psql_local() {
             docker run --rm --network host \
               -v "$GITHUB_WORKSPACE:/work" \
-              -v "$RUNNER_TEMP/alce-validation:/validation" \\
+              -v "$RUNNER_TEMP/alce-validation:/validation" \
               -v "$RUNNER_TEMP/alce-baseline:/baseline" \
               -w /work postgres:17-alpine \
               psql "$DB_URL" -X -v ON_ERROR_STOP=1 "$@"
