@@ -12,6 +12,10 @@ on:
       - 'supabase/**'
       - '.github/workflows/supabase-db-tests.yml'
 
+concurrency:
+  group: alce-db-tests-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
