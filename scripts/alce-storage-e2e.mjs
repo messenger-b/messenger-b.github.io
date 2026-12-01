@@ -130,7 +130,7 @@ function assertStorageDenied(label, result) {
   checkHttp(
     label,
     result,
-    (r) => !r.ok && [400, 403, 404].includes(r.status),
+    (r) => !r.ok && [400, 403, 404].includes(r.status) && !r.data?.signedURL && !r.data?.signedUrl,
     'HTTP 400/403/404 and no object data or signed URL',
   );
 }
