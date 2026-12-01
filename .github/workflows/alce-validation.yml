@@ -35,9 +35,9 @@ jobs:
           node-version: 22
 
       - name: Set up Supabase CLI
-        uses: supabase/setup-cli@v1
+        uses: supabase/setup-cli@v3
         with:
-          version: latest
+          version: v3.stable
 
       - name: Validate required protected environment secret
         shell: bash
