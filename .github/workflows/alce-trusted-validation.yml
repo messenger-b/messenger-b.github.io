@@ -1,6 +1,6 @@
 name: AL-001 trusted SQL and Storage validation
 
-run-name: AL-001 validation — PR #${{ inputs.pr_number }} at ${{ inputs.head_sha }}
+run-name: "AL-001 validation — PR #${{ inputs.pr_number }} at ${{ inputs.head_sha }}"
 
 on:
   workflow_dispatch:
@@ -106,9 +106,10 @@ jobs:
           mkdir -p "$TRUSTED_MAIN_DIR"
           git -C "$TRUSTED_MAIN_DIR" init -q
           git -C "$TRUSTED_MAIN_DIR" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          GIT_TERMINAL_PROMPT=0 git -C "$TRUSTED_MAIN_DIR" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$TRUSTED_MAIN_DIR" fetch --quiet --depth=1 origin refs/heads/main
           git -C "$TRUSTED_MAIN_DIR" checkout --quiet --detach FETCH_HEAD
-          test "$(git -C "$TRUSTED_MAIN_DIR" rev-parse HEAD)" = "$GITHUB_SHA"
+          TRUSTED_MAIN_SHA="$(git -C "$TRUSTED_MAIN_DIR" rev-parse HEAD)"
+          printf 'TRUSTED_MAIN_SHA=%s\\n' "$TRUSTED_MAIN_SHA" >> "$GITHUB_ENV"
           test -f "$TRUSTED_MAIN_DIR/supabase/config.toml"
           printf 'TRUSTED_MAIN_DIR=%s\n' "$TRUSTED_MAIN_DIR" >> "$GITHUB_ENV"
 
@@ -209,7 +210,7 @@ jobs:
           mkdir -p "$PR_DIR"
           git -C "$PR_DIR" init -q
           git -C "$PR_DIR" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          GIT_TERMINAL_PROMPT=0 git -C "$PR_DIR" fetch --quiet --depth=1 origin "$EXPECTED_HEAD_SHA"
+          git -C "$PR_DIR" fetch --quiet --depth=1 origin "refs/pull/$PR_NUMBER/head"
           git -C "$PR_DIR" checkout --quiet --detach FETCH_HEAD
           test "$(git -C "$PR_DIR" rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
           for file in \
