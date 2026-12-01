@@ -174,7 +174,8 @@ jobs:
           PGUSER="${DB_PARTS[2]}"
           PGDATABASE="${DB_PARTS[3]}"
           export PGPASSFILE PGHOST PGPORT PGUSER PGDATABASE
-          export PGSSLMODE=verify-full\n          export PGSSLROOTCERT=/etc/ssl/certs/ca-certificates.crt
+          export PGSSLMODE=verify-full
+          export PGSSLROOTCERT=/etc/ssl/certs/ca-certificates.crt
 
           MIGRATION_BASELINE="$(psql -X -v ON_ERROR_STOP=1 -Atc \
             "select case when max(version) = '20261130210534' and count(*) filter (where version in ('20261201131228','20261201190000')) = 0 then 'BASELINE_OK' else 'BASELINE_DRIFT' end from supabase_migrations.schema_migrations")"
@@ -245,6 +246,7 @@ jobs:
           # local migrations + seeds; this isolated directory prevents replaying the
           # main migration tree before the production schema snapshot is restored.
           LOCAL_STACK_DIR="$RUNNER_TEMP/alce-local-stack"
+          printf 'LOCAL_STACK_DIR=%s\n' "$LOCAL_STACK_DIR" >> "$GITHUB_ENV"
           mkdir -p "$LOCAL_STACK_DIR/supabase/migrations"
           cp "$TRUSTED_MAIN_DIR/supabase/config.toml" "$LOCAL_STACK_DIR/supabase/config.toml"
           sed -i -E "s/^project_id = .*/project_id = \"alce-validation-$GITHUB_RUN_ID\"/" \
