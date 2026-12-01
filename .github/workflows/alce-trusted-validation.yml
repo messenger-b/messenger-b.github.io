@@ -137,11 +137,12 @@ jobs:
           }
 
           DB_PARTS_FILE="$PRIVATE_DIR/production-connection-parts.txt"
-          python3 - "$ALCE_SCHEMA_DUMP_DB_URL" "$PGPASSFILE" > "$DB_PARTS_FILE" <<'PY'
+          python3 - "$PGPASSFILE" > "$DB_PARTS_FILE" <<'PY'
           import os, sys
           from urllib.parse import urlparse, unquote
 
-          uri, passfile = sys.argv[1:]
+          passfile = sys.argv[1]
+          uri = os.environ.get("ALCE_SCHEMA_DUMP_DB_URL", "")
           parsed = urlparse(uri)
           if parsed.scheme not in ("postgres", "postgresql") or not parsed.hostname:
               raise SystemExit("A PostgreSQL connection URI is required.")
@@ -150,7 +151,7 @@ jobs:
           user = unquote(parsed.username or "")
           password = unquote(parsed.password or "")
           database = unquote(parsed.path.lstrip("/") or "postgres")
-          if not user or not password:
+          if not user or not password or any(ch in (host + user + password + database) for ch in "\\r\\n\\x00"):
               raise SystemExit("The PostgreSQL URI must contain a username and password.")
 
           def escape(value):
@@ -253,6 +254,26 @@ jobs:
           # Local stack keys only; they never come from the production secret.
           source "$PRIVATE_DIR/supabase-local.env"
           set +a
+          node <<'NODE'
+          const response = await fetch(process.env.API_URL + '/storage/v1/bucket', {
+            method: 'POST',
+            headers: {
+              apikey: process.env.SERVICE_ROLE_KEY,
+              Authorization: 'Bearer ' + process.env.SERVICE_ROLE_KEY,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              id: 'alce-private',
+              name: 'alce-private',
+              public: false,
+              file_size_limit: 10485760,
+            }),
+          });
+          if (!response.ok) {
+            throw new Error('Disposable alce-private bucket creation failed; HTTP ' + response.status);
+          }
+          console.log('LOCAL_ALCE_PRIVATE_BUCKET=PASS');
+          NODE
           [[ -n "${DB_URL:-}" && -n "${API_URL:-}" && -n "${ANON_KEY:-}" && -n "${SERVICE_ROLE_KEY:-}" ]]
 
           sed -E \
