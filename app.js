@@ -2531,7 +2531,7 @@
       const previous = new Map(state.alceApplications.map((item) => [item.id, item]));
       for (const item of next) {
         const old = previous.get(item.id);
-        if (!old && state.alceReviewerServices.some((service) => !service || service === item.service_type)) {
+        if (!old && state.alceReviewerServices.includes(item.service_type)) {
           toast('Поступило новое заявление ' + item.tracking_code, 'info');
           continue;
         }
@@ -2568,10 +2568,10 @@
       <div class="alce-applications-head"><div><h3>Уполномоченные проверяющие</h3><p class="muted small">Назначайте сотрудников по направлениям. Доступ к заявлениям появится только после назначения.</p></div></div>
       <form id="alce-reviewer-form" class="alce-reviewer-form">
         <label class="field"><span>Пользователь</span><select name="userId" class="select-input" required><option value="">Выберите пользователя</option>${people.map((user) => `<option value="${escapeHtml(user.id)}">${escapeHtml(user.displayName)} (@${escapeHtml(user.username)})</option>`).join('')}</select></label>
-        <label class="field"><span>Направление</span><select name="serviceType" class="select-input"><option value="">Все направления</option>${Object.entries(ALCE_SERVICE_LABELS).map(([key,label]) => `<option value="${key}">${escapeHtml(label)}</option>`).join('')}</select></label>
+        <label class="field"><span>Направление</span><select name="serviceType" class="select-input" required><option value="">Выберите одно направление</option>${Object.entries(ALCE_SERVICE_LABELS).map(([key,label]) => `<option value="${key}">${escapeHtml(label)}</option>`).join('')}</select></label>
         <button type="submit" class="btn btn-primary">Назначить</button>
       </form>
-      <div class="alce-reviewer-list">${state.alceReviewers.map((reviewer) => `<div class="alce-reviewer-row"><span>${escapeHtml(reviewer.profiles?.display_name || reviewer.user_id)} <small class="muted">${escapeHtml(reviewer.profiles?.username ? '@' + reviewer.profiles.username : '')}</small></span><span class="tag">${escapeHtml(reviewer.service_type ? ALCE_SERVICE_LABELS[reviewer.service_type] : 'Все направления')}</span><button type="button" class="btn btn-xs btn-danger" data-alce-remove-reviewer="${reviewer.id}">Убрать</button></div>`).join('') || '<span class="muted small">Проверяющие пока не назначены.</span>'}</div>
+      <div class="alce-reviewer-list">${state.alceReviewers.map((reviewer) => `<div class="alce-reviewer-row"><span>${escapeHtml(reviewer.profiles?.display_name || reviewer.user_id)} <small class="muted">${escapeHtml(reviewer.profiles?.username ? '@' + reviewer.profiles.username : '')}</small></span><span class="tag">${escapeHtml(ALCE_SERVICE_LABELS[reviewer.service_type] || reviewer.service_type)}</span><button type="button" class="btn btn-xs btn-danger" data-alce-remove-reviewer="${reviewer.id}">Убрать</button></div>`).join('') || '<span class="muted small">Проверяющие пока не назначены.</span>'}</div>
     </div>`;
   }
 
@@ -2599,7 +2599,7 @@
         <label class="field"><span>Выберите файл</span><input type="file" data-alce-upload-input accept="${uploadChoices[0][2]}"></label>
         <button type="button" class="btn btn-primary btn-sm" data-alce-upload-submit="${escapeHtml(app.id)}">Загрузить документ</button>
       </div>` : '';
-      const reviewer = state.alceReviewerServices.some((x) => !x || x === app.service_type);
+      const reviewer = state.alceReviewerServices.includes(app.service_type);
       const isAssigned = !app.assigned_reviewer_id || app.assigned_reviewer_id === state.user?.id;
       return `<article class="alce-application-card">
         <div class="alce-application-top"><div><div class="alce-tracking">${escapeHtml(app.tracking_code)}</div><strong>${escapeHtml(ALCE_SERVICE_LABELS[app.service_type] || app.service_type)}</strong></div>
@@ -2747,8 +2747,11 @@
     event.preventDefault();
     const form = event.target;
     const userId = form.elements.userId.value;
-    const serviceType = form.elements.serviceType.value || null;
-    if (!userId) return;
+    const serviceType = form.elements.serviceType.value;
+    if (!userId || !ALCE_SERVICE_LABELS[serviceType]) {
+      toast('Выберите пользователя и ровно одно направление', 'error');
+      return;
+    }
     try {
       await api('/api/alce/reviewers', { method: 'POST', body: { userId, serviceType } });
       toast('Проверяющий назначен', 'success');
