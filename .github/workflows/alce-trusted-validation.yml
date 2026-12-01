@@ -240,13 +240,35 @@ jobs:
           mkdir -p "$LOG_DIR"
           chmod 700 "$PRIVATE_DIR"
 
-          cd "$TRUSTED_MAIN_DIR"
+          # Start from trusted main configuration, but deliberately use an empty
+          # migrations directory and disable seeds. supabase start normally applies
+          # local migrations + seeds; this isolated directory prevents replaying the
+          # main migration tree before the production schema snapshot is restored.
+          LOCAL_STACK_DIR="$RUNNER_TEMP/alce-local-stack"
+          mkdir -p "$LOCAL_STACK_DIR/supabase/migrations"
+          cp "$TRUSTED_MAIN_DIR/supabase/config.toml" "$LOCAL_STACK_DIR/supabase/config.toml"
+          sed -i -E "s/^project_id = .*/project_id = \"alce-validation-$GITHUB_RUN_ID\"/" \
+            "$LOCAL_STACK_DIR/supabase/config.toml"
+          cat >> "$LOCAL_STACK_DIR/supabase/config.toml" <<'TOML'
+
+          [db.seed]
+          enabled = false
+
+          [edge_runtime]
+          enabled = false
+          TOML
+          if find "$LOCAL_STACK_DIR/supabase/migrations" -type f -name '*.sql' | grep -q .; then
+            echo "::error::Disposable stack must start with an empty product migration directory."
+            exit 9
+          fi
+
+          cd "$LOCAL_STACK_DIR"
           supabase --version > "$LOG_DIR/supabase-cli-version.txt"
           if ! supabase start > "$PRIVATE_DIR/supabase-start.raw.log" 2>&1; then
             echo "SUPABASE_LOCAL_START=FAILED" > "$LOG_DIR/supabase-stack.txt"
             exit 10
           fi
-          echo "SUPABASE_LOCAL_START=PASS" > "$LOG_DIR/supabase-stack.txt"
+          echo "SUPABASE_LOCAL_START=PASS_NO_PRODUCT_MIGRATIONS_NO_SEED" > "$LOG_DIR/supabase-stack.txt"
 
           supabase status -o env > "$PRIVATE_DIR/supabase-local.env"
           chmod 600 "$PRIVATE_DIR/supabase-local.env"
@@ -254,6 +276,11 @@ jobs:
           # Local stack keys only; they never come from the production secret.
           source "$PRIVATE_DIR/supabase-local.env"
           set +a
+          [[ -n "${DB_URL:-}" && -n "${API_URL:-}" && -n "${ANON_KEY:-}" && -n "${SERVICE_ROLE_KEY:-}" ]] || {
+            echo "::error::Local Supabase status did not return all required local credentials."
+            exit 10
+          }
+
           node <<'NODE'
           const response = await fetch(process.env.API_URL + '/storage/v1/bucket', {
             method: 'POST',
@@ -274,7 +301,6 @@ jobs:
           }
           console.log('LOCAL_ALCE_PRIVATE_BUCKET=PASS');
           NODE
-          [[ -n "${DB_URL:-}" && -n "${API_URL:-}" && -n "${ANON_KEY:-}" && -n "${SERVICE_ROLE_KEY:-}" ]]
 
           sed -E \
             -e '/^CREATE SCHEMA public;$/d' \
@@ -395,7 +421,7 @@ jobs:
           RAW="$PRIVATE_DIR/storage-http.raw.log"
           CLEAN="$LOG_DIR/storage-http-e2e.log"
 
-          cd "$TRUSTED_MAIN_DIR"
+          cd "$LOCAL_STACK_DIR"
           supabase status -o env > "$PRIVATE_DIR/supabase-local.env"
           chmod 600 "$PRIVATE_DIR/supabase-local.env"
           set -a
@@ -466,5 +492,5 @@ jobs:
         shell: bash
         run: |
           set +e
-          cd "$TRUSTED_MAIN_DIR"
+          cd "$RUNNER_TEMP/alce-local-stack"
           supabase stop --no-backup >/dev/null 2>&1
