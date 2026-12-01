@@ -158,8 +158,11 @@ async function upload(user, path) {
 async function signedFetch(result) {
   const signed = result.data?.signedURL || result.data?.signedUrl;
   assert.ok(result.ok && signed, 'signed URL not returned: ' + JSON.stringify(summary(result)));
+  const baseUrl = new URL(base);
   const normalized = signed.startsWith('/storage/v1/') ? signed : '/storage/v1' + (signed.startsWith('/') ? signed : '/' + signed);
-  const url = signed.startsWith('http') ? signed : new URL(normalized, base).toString();
+  const url = new URL(signed.startsWith('http') ? signed : normalized, baseUrl);
+  assert.equal(url.origin, baseUrl.origin, 'Signed URL must remain on the disposable local Supabase origin');
+  assert.ok(url.pathname.startsWith('/storage/v1/object/sign/'), 'Unexpected signed URL path');
   return fetch(url);
 }
 
