@@ -26,6 +26,8 @@ jobs:
         uses: supabase/setup-cli@v1
         with:
           version: latest
+      - name: Add historical baseline to the disposable checkout only
+        run: cp supabase-schema.sql supabase/migrations/20261130100000_disposable_legacy_v9_baseline.sql
       - name: Start disposable local Supabase
         run: supabase start
       - name: Apply repository migrations to the disposable database
