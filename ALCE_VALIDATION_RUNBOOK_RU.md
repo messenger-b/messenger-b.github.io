@@ -19,7 +19,7 @@
 2. Добавить Environment secret `ALCE_SCHEMA_DUMP_DB_URL`.
 3. Значение должно быть PostgreSQL URI выделенной read-only роли через прямое подключение или session pooler. Transaction pooler не использовать.
 4. Роль должна иметь право чтения `supabase_migrations.schema_migrations` и метаданных, необходимых для schema-only dump схемы `public`. Права записи ей не нужны и не должны выдаваться.
-5. Не помещать URI в repository variables, workflow output, artifacts или файлы репозитория.
+5. Создать label `alce-validation-approved` в репозитории и добавить его к PR #16 только после настройки Environment и проверки read-only secret. Именно этот label разрешает запуск тестового job по событию pull_request.\n6. Не помещать URI в repository variables, workflow output, artifacts или файлы репозитория.
 
 Создание отдельной read-only роли в production является изменением production security configuration. В рамках текущего задания оно не выполняется. Если готовой read-only учётной записи нет, работу следует остановить и запросить отдельное разрешение владельца на создание строго ограниченной роли. Нельзя подменять её postgres/service-role credentials.
 
