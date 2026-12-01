@@ -432,11 +432,10 @@ jobs:
             NETWORK_CONFIG="$(docker network inspect -f '{{range .IPAM.Config}}{{println .Subnet .Gateway}}{{end}}' "$NETWORK_ID")"
             while read -r NET_SUBNET NET_GATEWAY; do
               [[ -n "$NET_SUBNET" ]] || continue
-              sudo iptables -A ALCE_DOCKER_NO_EGRESS -s "$NET_SUBNET" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-              if [[ -n "$NET_GATEWAY" ]]; then
-                sudo iptables -A ALCE_DOCKER_NO_EGRESS -s "$NET_SUBNET" -d "$NET_GATEWAY" -m conntrack --ctstate NEW -j REJECT
-              fi
               sudo iptables -A ALCE_DOCKER_NO_EGRESS -s "$NET_SUBNET" -d "$NET_SUBNET" -j ACCEPT
+              if [[ -n "$NET_GATEWAY" ]]; then
+                sudo iptables -A ALCE_DOCKER_NO_EGRESS -s "$NET_SUBNET" -d "$NET_GATEWAY" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+              fi
               sudo iptables -A ALCE_DOCKER_NO_EGRESS -s "$NET_SUBNET" -j REJECT
               DOCKER_NETWORK_COUNT=$((DOCKER_NETWORK_COUNT + 1))
             done <<< "$NETWORK_CONFIG"
@@ -466,13 +465,13 @@ jobs:
           }
 
           run_pr_sql 01-pr16-migration supabase/migrations/20261201131228_alce_event_log_and_assignment_guard.sql
-          echo "APPLY_PR16_MIGRATION_20261201131228=PASS" > "$LOG_DIR/01-pr16-migration.log"
+          printf 'PR_SQL_RESULT=PASS\\n' >> "$LOG_DIR/01-pr16-migration.log"
 
           run_pr_sql 02-pr15-migration supabase/migrations/20261201190000_alce_reviewer_single_service_scope.sql
-          echo "APPLY_PR15_MIGRATION_20261201190000=PASS" > "$LOG_DIR/02-pr15-migration.log"
+          printf 'PR_SQL_RESULT=PASS\\n' >> "$LOG_DIR/02-pr15-migration.log"
 
           run_pr_sql 03-storage-baseline supabase/tests/support/alce_storage_insert_policy.sql
-          echo "RESTORE_LOCAL_AUTH_TRIGGER_AND_STORAGE_INSERT_POLICY=PASS" > "$LOG_DIR/03-storage-baseline.log"
+          printf 'PR_SQL_RESULT=PASS\\n' >> "$LOG_DIR/03-storage-baseline.log"
 
           if ! psql "$DB_URL" -X -v ON_ERROR_STOP=1 \
               -c "create extension if not exists pgtap with schema extensions;" \
