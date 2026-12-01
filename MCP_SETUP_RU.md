@@ -1,51 +1,41 @@
-# Messenger B Control — защищённый MCP
+# Архивная техническая заметка: MCP backend Messenger B
 
-## Endpoint
+> **ВНИМАНИЕ — решение владельца от 2026-12-01:** клиентский плагин Messenger B Control (включая v2) заброшен. Не устанавливать, не использовать, не рекомендовать и не восстанавливать его без отдельного прямого запроса владельца. Его MCP-инструменты не регистрируются в ChatGPT. Архивные plugin IDs: `plugins_6b0d72f0aee0819194e8ef079f2b753f` и `plugins_6b0e99e805c4819198451ccc0f8d1ccd`. Эта заметка сохраняет техническую историю backend; она **не является инструкцией по подключению или использованию плагина**.
+
+## Сохранённый endpoint
+
 `https://snpdhynodoetuknfvpob.supabase.co/functions/v1/mcp-secure`
 
-Старый `/functions/v1/mcp` остаётся отдельным публичным read-only health/diagnostic MCP.
+Edge Function и OAuth-инфраструктура не удалялись и не менялись этим решением. Их наличие не означает, что клиентский плагин доступен в ChatGPT.
 
-## Production implementation
-- `mcp-secure` Edge Function deployed and ACTIVE (version 1; перепроверить перед эксплуатационными изменениями).
-- Supabase OAuth middleware: `withOAuthProtectedResource()` and `withSupabase({ auth: "user" })`.
-- Project uses asymmetric JWT signing.
-- Private schema `project_internal` is not directly exposed to client roles.
-- Read-only database RPC `public.mcp_project_read` checks `auth.uid()` against `project_internal.mcp_access_allowlist`.
-- Allowlist is intended for `chatgpt_depcifry`; Messenger B role remains `student`. OAuth consent does not elevate application roles.
-- MCP tools expose project memory, task registry, technical source documents, schema catalog and aggregate counts. No arbitrary SQL, chat/file access, role management or deployment tools.
+## Историческая реализация backend
 
-## MCP tool inventory
+- `mcp-secure` Edge Function deployed; текущую версию необходимо перепроверять перед любыми эксплуатационными изменениями.
+- Supabase OAuth protected-resource middleware и пользовательский JWT.
+- Private schema `project_internal` не открыта напрямую клиентским ролям.
+- Read-only database RPC `public.mcp_project_read` проверяет `auth.uid()` по `project_internal.mcp_access_allowlist`.
+- Allowlist предназначался для `chatgpt_depcifry`; роль Messenger B остаётся `student`. OAuth consent не повышает роль приложения.
+- Исторически сервер описывался как read-only/diagnostic интерфейс к project memory, task registry, technical source documents, schema catalog и aggregate counts. Нет arbitrary SQL, доступа к содержимому чатов/файлов, управления ролями или deployment tools.
+
+## Исторический MCP tool inventory
+
 `get_project_snapshot`, `get_recent_project_changes`, `get_agent_instructions`, `get_canonical_task_registry`, `search_project_memory`, `list_project_memory`, `list_project_source_documents`, `get_project_source_document`, `get_database_catalog`, `get_project_counts`, `triage_incident`, `prepare_release_gate`.
 
-## OAuth discovery — live verification 2026-12-01
-The following public discovery endpoints currently return OAuth/OIDC metadata (HTTP fetch succeeded):
+Это перечень из старой документации сервера, а не утверждение, что эти инструменты доступны в ChatGPT. Реальные вызовы через Messenger B Control не были подтверждены.
+
+## Исторические OAuth discovery сведения
+
+Ранее проверялись следующие discovery endpoints:
 - `https://snpdhynodoetuknfvpob.supabase.co/.well-known/oauth-authorization-server/auth/v1`
 - `https://snpdhynodoetuknfvpob.supabase.co/auth/v1/.well-known/oauth-authorization-server`
 - `https://snpdhynodoetuknfvpob.supabase.co/auth/v1/.well-known/openid-configuration`
 
-The metadata advertises authorization code + refresh token grants, PKCE methods `S256` and `plain`, and DCR endpoint `/auth/v1/oauth/clients/register`. This confirms public discovery only; it does not prove that a ChatGPT client has registered, completed consent, or authenticated to MCP.
+Исторические ответы metadata подтверждали публичное discovery и DCR metadata, но не подтверждали регистрацию ChatGPT-клиента, согласие владельца или authenticated MCP initialize/tools/list.
 
-## Supabase Dashboard configuration
-1. Authentication → OAuth Server: verify OAuth 2.1 Server is enabled.
-2. Authorization Path: `/oauth/consent.html`.
-3. Dynamic Client Registration: enable only if the connecting MCP client requires automatic registration.
-4. Authentication → URL Configuration: verify Site URL is `https://messenger-b.github.io`.
-5. Do not change production Auth settings or redirect allowlists without owner approval.
+## Статус и дальнейшие ограничения
 
-DCR may register clients. Before approving, inspect the exact client name, redirect URI and requested scopes on the live consent screen. Reject unknown or unexpected clients.
-
-## Consent page and SDK API
-- Consent page: `https://messenger-b.github.io/oauth/consent.html`.
-- Separate storage key: `messenger-b-mcp-session-v1`; it does not overwrite Messenger B's usual session.
-- The page verifies `profiles.username = chatgpt_depcifry` before showing approval.
-- With `authorization_id`, it calls `supabase.auth.oauth.getAuthorizationDetails(id)`, displays client, redirect URI and scopes, then offers explicit approve/deny.
-- Without `authorization_id`, it lists existing grants with `supabase.auth.oauth.listGrants()` and revokes a selected grant with `revokeGrant({ clientId })`.
-- The current JavaScript SDK OAuth Server API uses `listGrants()`; do not use the older/mismatched `getUserGrants()` call.
-- Grant objects expose `client.id`, `client.name`, `scopes` and `granted_at`.
-
-## Verification state
-- Public OAuth/OIDC discovery metadata: confirmed reachable on 2026-12-01.
-- Secure MCP endpoint health and protected-resource metadata: previously verified; recheck current deployment before claiming current runtime health.
-- Consent-page login and grant-list UI: previously failed with `sb.auth.oauth.getUserGrants is not a function`; fix is proposed in a separate PR and is not production until merged/deployed.
-- OAuth authorization approval and authenticated MCP `initialize/tools/list`: still unverified until the owner initiates the connection and explicitly reviews the exact client, redirect URI and scopes.
-- Never store passwords, service-role keys, OAuth client secrets, access/refresh tokens or cookies in GitHub or project memory.
+- 2026-12-01 владелец проекта признал Messenger B Control и v2 заброшенными.
+- Не пытаться чинить, обновлять, переустанавливать или пересоздавать клиентский плагин без отдельного прямого запроса.
+- Для работы с проектом использовать другие штатные доступные интеграции GitHub, Supabase, Browser/TinyFish и другие инструменты по мере необходимости; не выдавать их результаты за вызовы заброшенного плагина.
+- Не удалять Edge Functions, OAuth configuration/grants, allowlist, таблицы или исторические записи на основании решения об архивировании плагина.
+- Никогда не хранить пароли, service-role keys, OAuth client secrets, access/refresh tokens или cookies в GitHub или project memory.
