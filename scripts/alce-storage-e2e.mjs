@@ -147,7 +147,9 @@ check('Unauthorized applicant is denied signed URL issuance', !deniedApplicant.o
 const deniedCross = await signedUrl(reviewerCross, path1, 60);
 check('Cross-direction reviewer is denied signed URL issuance', !deniedCross.ok, 'HTTP ' + deniedCross.status);
 
-await updateRows('alce_applications', 'id=eq.' + app1, { assigned_reviewer_id: reviewerA.id });\nconst previouslyIssuedUrl = await signedFetch(renewed);\ncheck('Previously issued signed URL remains a bearer link until its own expiry', previouslyIssuedUrl.ok);
+await updateRows('alce_applications', 'id=eq.' + app1, { assigned_reviewer_id: reviewerA.id });
+const previouslyIssuedUrl = await signedFetch(renewed);
+check('Previously issued signed URL remains a bearer link until its own expiry', previouslyIssuedUrl.ok);
 check('Assigned reviewer retains object read access', (await objectRead(reviewerA, path1)).ok);
 check('Other same-direction reviewer loses object read after assignment', !(await objectRead(reviewerB, path1)).ok);
 const deniedAfterAssignment = await signedUrl(reviewerB, path1, 60);
