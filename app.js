@@ -3151,11 +3151,95 @@
   }
 
   // ==================== EVENT LISTENERS ====================
-  $$('.auth-tab').forEach((btn) => btn.addEventListener('click', () => {
-    $$('.auth-tab').forEach((b) => b.classList.remove('active')); btn.classList.add('active');
-    $('#login-form').classList.toggle('hidden', btn.dataset.authTab !== 'login');
-    $('#register-form').classList.toggle('hidden', btn.dataset.authTab !== 'register');
+  const recoveryForms = {
+    request: $('#recovery-request-form'),
+    update: $('#recovery-update-form'),
+  };
+  let recoveryMode = false;
+
+  function showRecoveryView(mode) {
+    recoveryMode = mode;
+    $('#login-form').classList.toggle('hidden', mode !== 'login');
+    $('#register-form').classList.toggle('hidden', mode !== 'login' || !$('#register-tab').classList.contains('active'));
+    recoveryForms.request.classList.toggle('hidden', mode !== 'request');
+    recoveryForms.update.classList.toggle('hidden', mode !== 'update');
+    $('#auth-tabs').classList.toggle('hidden', mode !== 'login');
+    $('#recovery-status').classList.add('hidden');
+    if (mode === 'request') {
+      recoveryForms.request.elements.email.value = $('#login-form').elements.identifier.value.trim();
+      $('#recovery-request-error').classList.add('hidden');
+    }
+    if (mode === 'update') $('#recovery-update-error').classList.add('hidden');
+  }
+
+  function showLoginWithRecoveryStatus(message = '') {
+    showRecoveryView('login');
+    if (message) {
+      $('#recovery-status').textContent = message;
+      $('#recovery-status').classList.remove('hidden');
+    }
+    $('#auth-view').classList.remove('hidden');
+  }
+
+  document.addEventListener('messenger-b:password-recovery', () => {
+    $('#app-shell').classList.add('hidden');
+    $('#pin-lock-screen').classList.add('hidden');
+    $('#auth-view').classList.remove('hidden');
+    showRecoveryView('update');
+  });
+  document.addEventListener('messenger-b:password-recovery-error', () => {
+    showLoginWithRecoveryStatus('Ссылка для восстановления недействительна или устарела. Запросите новую ссылку.');
+  });
+  document.addEventListener('messenger-b:password-recovery-session-error', () => {
+    showLoginWithRecoveryStatus('Не удалось проверить ссылку восстановления. Запросите новую ссылку.');
+  });
+
+  $('.auth-tab').forEach((btn) => btn.addEventListener('click', () => {
+    $('.auth-tab').forEach((b) => b.classList.remove('active')); btn.classList.add('active');
+    showRecoveryView('login');
   }));
+  $('#forgot-password-btn').addEventListener('click', () => showRecoveryView('request'));
+  $('[data-recovery-back]').forEach((btn) => btn.addEventListener('click', () => showRecoveryView('login')));
+
+  recoveryForms.request.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errorEl = $('#recovery-request-error');
+    errorEl.classList.add('hidden');
+    const submit = recoveryForms.request.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      await api('/api/auth/recovery/request', { method: 'POST', body: { email: recoveryForms.request.elements.email.value.trim() } });
+      showLoginWithRecoveryStatus('Если адрес зарегистрирован, письмо со ссылкой для восстановления будет отправлено.');
+    } catch (err) {
+      errorEl.textContent = err.message || 'Не удалось отправить запрос. Попробуйте позже.';
+      errorEl.classList.remove('hidden');
+    } finally { submit.disabled = false; }
+  });
+
+  recoveryForms.update.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errorEl = $('#recovery-update-error');
+    errorEl.classList.add('hidden');
+    const fd = new FormData(recoveryForms.update);
+    const password = String(fd.get('password') || '');
+    if (password !== String(fd.get('confirmPassword') || '')) {
+      errorEl.textContent = 'Пароли не совпадают.';
+      errorEl.classList.remove('hidden');
+      return;
+    }
+    const submit = recoveryForms.update.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      await api('/api/auth/recovery/update', { method: 'POST', body: { password } });
+      await api('/api/auth/recovery/finish', { method: 'POST' });
+      recoveryForms.update.reset();
+      showLoginWithRecoveryStatus('Пароль изменён. Войдите с новым паролем.');
+    } catch (err) {
+      errorEl.textContent = err.message || 'Не удалось изменить пароль. Запросите новую ссылку и повторите попытку.';
+      errorEl.classList.remove('hidden');
+    } finally { submit.disabled = false; }
+  });
+
   $('#login-form').addEventListener('submit', async (e) => {
     e.preventDefault(); const errEl = $('#login-error'); errEl.classList.add('hidden');
     const fd = new FormData(e.target);

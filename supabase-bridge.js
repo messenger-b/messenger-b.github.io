@@ -53,6 +53,26 @@
     },
   });
 
+  let passwordRecoveryActive = false;
+  sb.auth.onAuthStateChange((event, session) => {
+    if (event === 'PASSWORD_RECOVERY') {
+      passwordRecoveryActive = true;
+      document.dispatchEvent(new CustomEvent('messenger-b:password-recovery'));
+      return;
+    }
+    if (event === 'SIGNED_OUT' && passwordRecoveryActive) {
+      passwordRecoveryActive = false;
+      return;
+    }
+    if (event === 'INITIAL_SESSION' && !session) {
+      const authError = new URLSearchParams(location.hash.slice(1)).get('error');
+      if (authError) {
+        history.replaceState(null, '', location.pathname + location.search);
+        document.dispatchEvent(new CustomEvent('messenger-b:password-recovery-error'));
+      }
+    }
+  });
+
   const nativeFetch = window.fetch.bind(window);
   let wsEmit = () => {};
   let realtimeChannel = null;
@@ -776,6 +796,33 @@
         invalidateProfileCache();
         const me = await getCurrentProfile(true);
         return jsonRes({ user: formatProfile(me), settings: formatSettings({ has_app_lock_pin: false }) }, 201);
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/recovery/request') {
+        const email = String(body.email || '').trim().toLowerCase();
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          return jsonRes({ error: 'Введите корректный адрес электронной почты' }, 400);
+        }
+        const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+        if (error) return jsonRes({ error: 'Не удалось отправить письмо восстановления. Попробуйте позже.' }, 400);
+        return jsonRes({ ok: true });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/recovery/update') {
+        if (!passwordRecoveryActive) return jsonRes({ error: 'Ссылка восстановления недействительна или устарела' }, 401);
+        const password = String(body.password || '');
+        if (password.length < 6) return jsonRes({ error: 'Пароль должен содержать не менее 6 символов' }, 400);
+        const { error } = await sb.auth.updateUser({ password });
+        if (error) return jsonRes({ error: error.message }, 400);
+        return jsonRes({ ok: true });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/recovery/finish') {
+        if (!passwordRecoveryActive) return jsonRes({ error: 'Сессия восстановления завершена или недействительна' }, 401);
+        const { error } = await sb.auth.signOut({ scope: 'local' });
+        if (error) return jsonRes({ error: error.message }, 400);
+        passwordRecoveryActive = false;
+        return jsonRes({ ok: true });
       }
 
       if (method === 'POST' && pathname === '/api/auth/login') {

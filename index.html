@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261201.13" />
+  <link rel="stylesheet" href="/styles.css?v=20261201.15" />
 </head>
 <body>
   <div id="connection-banner" class="connection-banner hidden">
@@ -49,9 +49,9 @@
         <strong>Первая настройка:</strong> новый аккаунт создаётся с ролью ученика. Администратор назначается владельцу вручную в Supabase.
       </div>
 
-      <div class="auth-tabs">
+      <div class="auth-tabs" id="auth-tabs">
         <button type="button" class="auth-tab active" data-auth-tab="login">Вход</button>
-        <button type="button" class="auth-tab" data-auth-tab="register">Регистрация</button>
+        <button type="button" id="register-tab" class="auth-tab" data-auth-tab="register">Регистрация</button>
       </div>
 
       <form id="login-form" class="auth-form">
@@ -63,9 +63,37 @@
           <label>Пароль</label>
           <input type="password" name="password" placeholder="Введите пароль" required autocomplete="current-password" />
         </div>
+        <button type="button" id="forgot-password-btn" class="btn btn-ghost auth-inline-link">Забыли пароль?</button>
         <p id="login-error" class="form-error hidden"></p>
         <button type="submit" class="btn btn-primary full-width">Войти в мессенджер</button>
       </form>
+
+      <form id="recovery-request-form" class="auth-form hidden">
+        <p class="muted small">Укажите почту аккаунта. Если она зарегистрирована, мы отправим ссылку для восстановления.</p>
+        <div class="field">
+          <label>Электронная почта</label>
+          <input type="email" id="recovery-email" name="email" placeholder="ivanov@school.ru" required autocomplete="email" />
+        </div>
+        <p id="recovery-request-error" class="form-error hidden"></p>
+        <button type="submit" class="btn btn-primary full-width">Отправить ссылку</button>
+        <button type="button" class="btn btn-ghost full-width" data-recovery-back>Вернуться ко входу</button>
+      </form>
+
+      <form id="recovery-update-form" class="auth-form hidden">
+        <p class="muted small">Введите новый пароль для своего аккаунта.</p>
+        <div class="field">
+          <label>Новый пароль</label>
+          <input type="password" name="password" placeholder="Минимум 6 символов" required minlength="6" autocomplete="new-password" />
+        </div>
+        <div class="field">
+          <label>Повторите пароль</label>
+          <input type="password" name="confirmPassword" placeholder="Повторите новый пароль" required minlength="6" autocomplete="new-password" />
+        </div>
+        <p id="recovery-update-error" class="form-error hidden"></p>
+        <button type="submit" class="btn btn-primary full-width">Сохранить новый пароль</button>
+      </form>
+
+      <p id="recovery-status" class="auth-recovery-status muted small hidden" role="status" aria-live="polite"></p>
 
       <form id="register-form" class="auth-form hidden">
         <div class="field"><label>Имя и фамилия</label><input type="text" name="displayName" placeholder="Например: Алексей Смирнов" required /></div>
@@ -820,12 +848,12 @@
   <div id="msg-context-menu" class="context-menu hidden"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="/icons.js?v=20261201.14"></script>
-  <script src="/config.js?v=20261201.14"></script>
-  <script src="/fcm-bridge.js?v=20261201.14"></script>
-  <script src="/supabase-bridge.js?v=20261201.14"></script>
-  <script src="/homework-date.js?v=20261201.14"></script>
-  <script src="/message-grouping.js?v=20261201.14"></script>
-  <script src="/app.js?v=20261201.14"></script>
+  <script src="/icons.js?v=20261201.15"></script>
+  <script src="/config.js?v=20261201.15"></script>
+  <script src="/fcm-bridge.js?v=20261201.15"></script>
+  <script src="/supabase-bridge.js?v=20261201.15"></script>
+  <script src="/homework-date.js?v=20261201.15"></script>
+  <script src="/message-grouping.js?v=20261201.15"></script>
+  <script src="/app.js?v=20261201.15"></script>
 </body>
 </html>
