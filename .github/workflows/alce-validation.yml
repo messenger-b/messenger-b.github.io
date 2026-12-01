@@ -60,7 +60,7 @@ jobs:
           ALCE_SCHEMA_DUMP_DB_URL: ${{ secrets.ALCE_SCHEMA_DUMP_DB_URL }}
         run: |
           set -Eeuo pipefail
-          mkdir -p "$RUNNER_TEMP/alce-validation"
+          mkdir -p "$RUNNER_TEMP/alce-validation" "$RUNNER_TEMP/alce-baseline"
           docker run --rm postgres:17-alpine psql "$ALCE_SCHEMA_DUMP_DB_URL" -X -v ON_ERROR_STOP=1 -Atc \
             "select case when max(version) = '20261130210534' and count(*) filter (where version in ('20261201131228','20261201190000')) = 0 then 'BASELINE_OK' else 'BASELINE_DRIFT' end from supabase_migrations.schema_migrations" \
             > "$RUNNER_TEMP/alce-validation/production-migration-baseline.txt"
@@ -68,9 +68,9 @@ jobs:
           supabase db dump \
             --remote="$ALCE_SCHEMA_DUMP_DB_URL" \
             --schema public \
-            --file "$RUNNER_TEMP/alce-validation/production-public-schema.sql"
-          test -s "$RUNNER_TEMP/alce-validation/production-public-schema.sql"
-          grep -Eq 'CREATE TABLE public\.(profiles|alce_applications)' "$RUNNER_TEMP/alce-validation/production-public-schema.sql"
+            --file "$RUNNER_TEMP/alce-baseline/production-public-schema.sql"
+          test -s "$RUNNER_TEMP/alce-baseline/production-public-schema.sql"
+          grep -Eq 'CREATE TABLE public\.(profiles|alce_applications)' "$RUNNER_TEMP/alce-baseline/production-public-schema.sql"
           # The CLI excludes Supabase-managed auth/storage schemas. Those services
           # are supplied by the local stack; only the captured custom Auth trigger
           # and Alce Storage INSERT policy are restored by the support SQL below.
@@ -96,17 +96,18 @@ jobs:
             -e '/^ALTER SCHEMA public OWNER TO /d' \
             -e '/^COMMENT ON SCHEMA public IS /d' \
             "$RUNNER_TEMP/alce-validation/production-public-schema.sql" \
-            > "$RUNNER_TEMP/alce-validation/public-schema-local.sql"
+            > "$RUNNER_TEMP/alce-baseline/public-schema-local.sql"
 
           psql_local() {
             docker run --rm --network host \
               -v "$GITHUB_WORKSPACE:/work" \
-              -v "$RUNNER_TEMP/alce-validation:/validation" \
+              -v "$RUNNER_TEMP/alce-validation:/validation" \\
+              -v "$RUNNER_TEMP/alce-baseline:/baseline" \
               -w /work postgres:17-alpine \
               psql "$DB_URL" -X -v ON_ERROR_STOP=1 "$@"
           }
 
-          psql_local -f /validation/public-schema-local.sql \
+          psql_local -f /baseline/public-schema-local.sql \
             > "$RUNNER_TEMP/alce-validation/00-restore-baseline.log" 2>&1
 
           # Apply the two PR migrations in timestamp order. No remote migration command
