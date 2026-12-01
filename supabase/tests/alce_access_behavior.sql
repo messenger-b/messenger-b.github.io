@@ -97,16 +97,6 @@ insert into public.alce_applications (
   ('a2000000-0000-4000-8000-000000000015', 'a1000000-0000-4000-8000-000000000011', 'legal_entity', '{"synthetic":true,"case":"legal-unassigned"}', 'submitted', null),
   ('a2000000-0000-4000-8000-000000000016', 'a1000000-0000-4000-8000-000000000011', 'civil_status_recall', '{"synthetic":true,"case":"civil-unassigned"}', 'submitted', null);
 
-insert into public.alce_application_events (
-  application_id, actor_id, event_type, from_status, to_status, message
-) values
-  ('a2000000-0000-4000-8000-000000000011', 'a1000000-0000-4000-8000-000000000011', 'submitted', null, 'submitted', 'Synthetic event'),
-  ('a2000000-0000-4000-8000-000000000012', 'a1000000-0000-4000-8000-000000000011', 'submitted', null, 'submitted', 'Synthetic event'),
-  ('a2000000-0000-4000-8000-000000000013', 'a1000000-0000-4000-8000-000000000011', 'submitted', null, 'submitted', 'Synthetic event'),
-  ('a2000000-0000-4000-8000-000000000014', 'a1000000-0000-4000-8000-000000000011', 'submitted', null, 'submitted', 'Synthetic event'),
-  ('a2000000-0000-4000-8000-000000000015', 'a1000000-0000-4000-8000-000000000011', 'submitted', null, 'submitted', 'Synthetic event'),
-  ('a2000000-0000-4000-8000-000000000016', 'a1000000-0000-4000-8000-000000000011', 'submitted', null, 'submitted', 'Synthetic event');
-
 -- 1-4: applicant can read only their own rows and cannot process or edit workflow fields.
 set local role authenticated;
 set local "request.jwt.claim.sub" = 'a1000000-0000-4000-8000-000000000011';
