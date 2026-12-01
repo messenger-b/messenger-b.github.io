@@ -11,7 +11,7 @@ alter table public.alce_reviewers
 
 alter table public.alce_reviewers
   add constraint alce_reviewers_service_type_check
-  check (service_type in (
+  check (service_type is not null and service_type in (
     'passport',
     'legal_entity',
     'employment',
