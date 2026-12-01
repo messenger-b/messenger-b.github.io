@@ -87,6 +87,7 @@
   let notifStatusCheckId = 0;
   let lastWebPushError = '';
   let webPushServerSaved = null;
+  let passwordRecoveryPending = Boolean(window.__MB_PASSWORD_RECOVERY_PENDING__);
   let appLocked = false;
   let initializedAppUserId = null;
   let appInitPromise = null;
@@ -3090,7 +3091,8 @@
     finally { appInitPromise = null; }
   }
 
-  async function enterApp(meData) {
+  async function enterApp(meData, options = {}) {
+    if (passwordRecoveryPending && options.allowRecovery !== true) return;
     state.user = meData.user;
     state.classes = meData.classes || state.classes;
     state.className = meData.user.className || meData.defaultClass || '7Б';
@@ -3143,6 +3145,7 @@
 
     try {
       const me = await api('/api/auth/me');
+      if (passwordRecoveryPending) return;
       await enterApp(me);
     } catch {
       $('#app-shell').classList.add('hidden');
@@ -3178,12 +3181,16 @@
     $('#auth-view').classList.remove('hidden');
   }
 
-  document.addEventListener('messenger-b:password-recovery', () => {
+  const activatePasswordRecovery = () => {
+    passwordRecoveryPending = true;
+    window.__MB_PASSWORD_RECOVERY_PENDING__ = true;
     $('#app-shell').classList.add('hidden');
     $('#pin-lock-screen').classList.add('hidden');
     $('#auth-view').classList.remove('hidden');
     showRecoveryView('update');
-  });
+  };
+  document.addEventListener('messenger-b:password-recovery', activatePasswordRecovery);
+  if (passwordRecoveryPending) activatePasswordRecovery();
   document.addEventListener('messenger-b:password-recovery-error', () => {
     showLoginWithRecoveryStatus('Ссылка для восстановления недействительна или устарела. Запросите новую ссылку.');
   });
@@ -3240,7 +3247,7 @@
   $('#recovery-continue-btn').addEventListener('click', async () => {
     try {
       $('#recovery-continue-btn').disabled = true;
-      await enterApp(await api('/api/auth/me'));
+      await enterApp(await api('/api/auth/me'), { allowRecovery: true });
       $('#recovery-continue-btn').classList.add('hidden');
       $('#recovery-status').classList.add('hidden');
     } catch (err) {

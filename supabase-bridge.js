@@ -57,6 +57,7 @@
   sb.auth.onAuthStateChange((event, session) => {
     if (event === 'PASSWORD_RECOVERY') {
       passwordRecoveryActive = true;
+      window.__MB_PASSWORD_RECOVERY_PENDING__ = true;
       document.dispatchEvent(new CustomEvent('messenger-b:password-recovery'));
       return;
     }
