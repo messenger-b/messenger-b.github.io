@@ -1179,9 +1179,9 @@
       if (method === 'POST' && pathname === '/api/alce/reviewers') {
         if (me.role !== 'admin') return jsonRes({ error: 'Доступ только для администратора' }, 403);
         const userId = String(body.userId || '');
-        const serviceType = body.serviceType ? String(body.serviceType) : null;
-        if (!userId || (serviceType && !alceTypes.includes(serviceType))) {
-          return jsonRes({ error: 'Выберите пользователя и допустимое направление' }, 400);
+        const serviceType = typeof body.serviceType === 'string' ? body.serviceType : '';
+        if (!userId || !alceTypes.includes(serviceType)) {
+          return jsonRes({ error: 'Выберите пользователя и ровно одно допустимое направление' }, 400);
         }
         const { data, error } = await sb.from('alce_reviewers')
           .insert({ user_id: userId, service_type: serviceType, is_active: true })
