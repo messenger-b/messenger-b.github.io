@@ -90,7 +90,8 @@ async function upload(user, path) {
 async function signedFetch(result) {
   const signed = result.data?.signedURL || result.data?.signedUrl;
   assert.ok(result.ok && signed, 'signed URL not returned: ' + JSON.stringify(result.data));
-  const normalized = signed.startsWith('/storage/v1/') ? signed : '/storage/v1' + (signed.startsWith('/') ? signed : '/' + signed);\n  const url = signed.startsWith('http') ? signed : new URL(normalized, base).toString();
+  const normalized = signed.startsWith('/storage/v1/') ? signed : '/storage/v1' + (signed.startsWith('/') ? signed : '/' + signed);
+  const url = signed.startsWith('http') ? signed : new URL(normalized, base).toString();
   return fetch(url);
 }
 
