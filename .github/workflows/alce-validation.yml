@@ -20,7 +20,6 @@ jobs:
     timeout-minutes: 45
     environment: alce-schema-readonly
     env:
-      ALCE_SCHEMA_DUMP_DB_URL: ${{ secrets.ALCE_SCHEMA_DUMP_DB_URL }}
       SUPABASE_TELEMETRY_DISABLED: "1"
       DO_NOT_TRACK: "1"
     steps:
@@ -39,6 +38,8 @@ jobs:
 
       - name: Validate required protected environment secret
         shell: bash
+        env:
+          ALCE_SCHEMA_DUMP_DB_URL: ${{ secrets.ALCE_SCHEMA_DUMP_DB_URL }}
         run: |
           set -Eeuo pipefail
           if [[ -z "${ALCE_SCHEMA_DUMP_DB_URL:-}" ]]; then
@@ -50,8 +51,10 @@ jobs:
             *) echo "::error::ALCE_SCHEMA_DUMP_DB_URL must be a PostgreSQL connection URI."; exit 2 ;;
           esac
 
-      - name: Dump current production public schema only (read-only)
+      - name: Verify production migration baseline and dump public schema only (read-only)
         shell: bash
+        env:
+          ALCE_SCHEMA_DUMP_DB_URL: ${{ secrets.ALCE_SCHEMA_DUMP_DB_URL }}
         run: |
           set -Eeuo pipefail
           mkdir -p "$RUNNER_TEMP/alce-validation"
