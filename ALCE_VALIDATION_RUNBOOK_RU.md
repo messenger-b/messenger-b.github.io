@@ -1,86 +1,88 @@
-# AL-001 disposable validation runbook
+# AL-001 — регламент изолированной технической валидации
 
-Status: harness prepared; no pgTAP or Storage HTTP E2E result is claimed until the manual GitHub Actions workflow completes successfully.
+**Состояние:** тестовая инфраструктура подготовлена. Результаты pgTAP и Storage HTTP E2E не заявляются до успешного выполнения ручного workflow GitHub Actions.
 
-## Safety model
+## Модель безопасности
 
-- GitHub Actions starts a fresh local Supabase stack on an ephemeral runner.
-- The only remote operation is a schema-only dump of the production `public` schema plus a read-only check of migration history.
-- No production migration, INSERT, UPDATE, DELETE, Storage upload, Auth operation, Edge Function deployment, or project setting change is performed.
-- The dump contains no table rows and is not uploaded as an artifact. Only test logs are retained.
-- PR #16 remains open and unmerged. The two candidate migrations are applied only to the local disposable database.
-- The workflow does not create a Supabase development branch or incur Supabase branch compute charges.
+- GitHub Actions запускает новый локальный Supabase stack на одноразовом runner.
+- Единственные обращения к production — чтение migration history и schema-only dump схемы `public`.
+- Production migrations, INSERT/UPDATE/DELETE, загрузка файлов, Auth-операции, деплой Edge Functions и изменение настроек не выполняются.
+- Dump не содержит строк таблиц и не загружается в GitHub artifacts. В artifacts сохраняются только логи тестирования.
+- Миграции PR #15 и PR #16 применяются только к локальной disposable базе.
+- Supabase development branch не создаётся; расходов на её compute нет.
 
-## One-time GitHub configuration required
+## Однократная настройка GitHub
 
-Create a protected GitHub Environment named `alce-schema-readonly`:
+Создать защищённое GitHub Environment с именем `alce-schema-readonly`:
 
-1. Require approval by a repository owner before deployment to this environment.
-2. Add environment secret `ALCE_SCHEMA_DUMP_DB_URL`.
-3. The secret must be a direct/session-pooler PostgreSQL URI for a dedicated read-only database role. Do not use a transaction pooler.
-4. The role needs read access to `supabase_migrations.schema_migrations` and schema/catalog metadata needed for a schema-only dump of `public`. It must not have write privileges.
-5. Never add the URI as a repository variable, workflow output, artifact, or committed file.
+1. Включить обязательное подтверждение владельцем репозитория перед использованием Environment.
+2. Добавить Environment secret `ALCE_SCHEMA_DUMP_DB_URL`.
+3. Значение должно быть PostgreSQL URI выделенной read-only роли через прямое подключение или session pooler. Transaction pooler не использовать.
+4. Роль должна иметь право чтения `supabase_migrations.schema_migrations` и метаданных, необходимых для schema-only dump схемы `public`. Права записи ей не нужны и не должны выдаваться.
+5. Не помещать URI в repository variables, workflow output, artifacts или файлы репозитория.
 
-Creating a dedicated production read-only role is a production security change and is not performed by this task. If no suitable read-only credential already exists, stop and obtain separate owner approval for that narrowly scoped role change. Do not substitute the postgres/service-role credential.
+Создание отдельной read-only роли в production является изменением production security configuration. В рамках текущего задания оно не выполняется. Если готовой read-only учётной записи нет, работу следует остановить и запросить отдельное разрешение владельца на создание строго ограниченной роли. Нельзя подменять её postgres/service-role credentials.
 
-## Baseline verification
+## Проверка исходного baseline
 
-The workflow first verifies that production migration history is still at `20261130210534` and that neither target migration is applied:
+Перед dump workflow проверяет production migration history:
 
-- PR #16 event logger / assignment guard: `20261201131228`
-- PR #15 reviewer service scope: `20261201190000`
+- последняя версия должна быть `20261130210534`;
+- PR #16 event logger / assignment guard `20261201131228` не должна быть применена;
+- PR #15 reviewer service scope `20261201190000` не должна быть применена.
 
-If the migration history differs, the workflow stops. Do not update the expected version blindly; inspect the new migration and reconcile the baseline first.
+При любом расхождении workflow останавливается. Нельзя просто обновить ожидаемую версию: сначала нужно исследовать новую миграцию и согласовать baseline.
 
-Supabase CLI `db dump` is used with `--schema public`. The CLI excludes platform-managed schemas such as `auth` and `storage`; those services come from the disposable local stack. The public-only dump is schema-only and contains no production table data.
+Supabase CLI `db dump` запускается с `--schema public`. CLI исключает управляемые платформой схемы `auth` и `storage`; они предоставляются локальным stack. Dump содержит только структуру, без строк production-таблиц.
 
-The custom Auth trigger on `auth.users` and the Alce Storage INSERT policy are restored from exact read-only catalog definitions captured from production on 2026-12-01. PR #15 supplies the target Alce Storage SELECT policy. The local `alce-private` bucket is created as private using the local Storage API.
+Пользовательский Auth trigger на `auth.users` и Alce Storage INSERT policy восстанавливаются из точных определений production catalog, прочитанных 1 декабря 2026 года. Целевая Storage SELECT policy создаётся миграцией PR #15. Bucket `alce-private` создаётся как private через локальный Storage API.
 
-## Local execution order
+## Порядок выполнения в локальной среде
 
-1. Start the disposable Supabase stack.
-2. Restore the production public schema snapshot into the local database.
-3. Restore the captured Auth trigger and Alce Storage INSERT policy.
-4. Apply PR #16 migration `20261201131228...`.
-5. Apply PR #15 migration `20261201190000...`.
-6. Create a private local `alce-private` bucket.
-7. Execute pgTAP files:
-   - `alce_access_behavior.sql` — 41 assertions.
-   - `alce_event_log_behavior.sql` — 15 assertions.
+1. Запустить одноразовый Supabase stack.
+2. Восстановить production public schema snapshot в локальную базу.
+3. Восстановить зафиксированные Auth trigger и Alce Storage INSERT policy.
+4. Применить миграцию PR #16 `20261201131228...`.
+5. Применить миграцию PR #15 `20261201190000...`.
+6. Создать private bucket `alce-private` в локальном Storage.
+7. Выполнить pgTAP-файлы:
+   - `alce_access_behavior.sql` — 41 assertion;
+   - `alce_event_log_behavior.sql` — 15 assertions;
    - `alce_reviewer_single_service_scope.sql` — 8 assertions.
-8. Execute `scripts/alce-storage-e2e.mjs` against local Auth, PostgREST and Storage HTTP APIs.
-9. Upload SQL and HTTP logs as a GitHub Actions artifact; stop the local stack.
+8. Запустить `scripts/alce-storage-e2e.mjs` против локальных HTTP API Auth, PostgREST и Storage.
+9. Сохранить SQL/HTTP логи как GitHub Actions artifact и остановить локальный stack.
 
-## Storage HTTP E2E coverage
+## Покрытие Storage HTTP E2E
 
-The Node test creates only synthetic local users and records. It performs HTTP requests directly, without Messenger B UI:
+Node-сценарий создаёт только синтетические локальные аккаунты и заявления. Все запросы выполняются напрямую к HTTP API, без интерфейса Messenger B:
 
-- applicant uploads and reads their own document;
-- applicant cannot read another applicant's document;
-- two active same-direction reviewers can read an unassigned queue document;
-- a cross-direction reviewer and unrelated user are denied;
-- a short-lived signed URL works before expiry and fails after expiry;
-- a new signed URL can be issued to an authorized reviewer after expiry;
-- unauthorized applicant and cross-direction reviewer cannot obtain a signed URL;
-- after assignment, the assigned reviewer retains access and the other reviewer loses direct and signed-URL access;
-- direct PostgREST reads are scoped by RLS;
-- direct SECURITY DEFINER processing RPC denies a cross-direction reviewer.
+- заявитель загружает и читает собственный документ;
+- заявитель не читает документ другого заявителя;
+- два активных проверяющих одного направления читают документ неназначенного заявления;
+- проверяющий другого направления и посторонний пользователь получают отказ;
+- краткоживущая signed URL работает до истечения срока и перестаёт работать после;
+- после истечения срока авторизованный проверяющий может получить новую ссылку;
+- чужому заявителю и проверяющему другого направления signed URL не выдаётся;
+- после назначения доступ сохраняется у назначенного проверяющего, а другой проверяющий теряет прямой доступ и возможность получить новую ссылку;
+- прямые PostgREST-запросы ограничены RLS;
+- прямой вызов SECURITY DEFINER RPC отклоняет проверяющего другого направления.
 
-The workflow checks every assertion and fails on a failed check. Synthetic data remains only in the ephemeral local runner and is discarded when the job ends.
+Workflow проверяет каждое условие и завершается ошибкой при любом провале. Синтетические записи существуют только в одноразовой локальной базе runner и уничтожаются вместе с job.
 
-## Manual run
+## Ручной запуск
 
-Open Actions → **AL-001 disposable SQL and Storage validation** → Run workflow on the PR #16 branch. Select the explicit confirmation input. The protected environment must approve access to the schema-only secret.
+Открыть GitHub Actions → **AL-001 disposable SQL and Storage validation** → Run workflow на ветке PR #16. Выбрать явное подтверждение schema-only dump. Защищённый Environment должен одобрить доступ к read-only secret.
 
-The artifact `alce-validation-logs-<run_id>` contains the production migration-baseline check, schema restore log, each migration log, each pgTAP log, and Storage HTTP E2E log.
+Artifact `alce-validation-logs-<run_id>` содержит проверку production migration baseline, восстановление схемы, логи каждой миграции, три pgTAP-лога и Storage HTTP E2E.
 
-## Acceptance
+## Критерии приёмки
 
-AL-001 remains OPEN until:
-- all 64 pgTAP assertions pass;
-- all Storage HTTP E2E assertions pass;
-- SQL logs show the full plans (41 + 15 + 8) and no `not ok` lines;
-- the workflow run is inspected and its artifact retained;
-- any discovered defects are fixed in separate commits in the existing PR #16 branch and the complete workflow is rerun.
+AL-001 остаётся OPEN, пока одновременно не выполнены условия:
 
-A successful static parser, client-validation workflow, schema restore, or PR status alone does not close AL-001.
+- все 64 pgTAP assertions прошли;
+- все Storage HTTP E2E assertions прошли;
+- SQL-логи показывают полные планы 41 + 15 + 8 без строк `not ok`;
+- workflow run и его artifact просмотрены;
+- найденные дефекты исправлены отдельными коммитами в существующей ветке PR #16, после чего полный workflow повторно прошёл.
+
+Успешный статический анализ, клиентский CI, восстановление схемы или сам факт существования PR не закрывают AL-001.
