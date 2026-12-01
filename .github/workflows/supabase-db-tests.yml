@@ -67,8 +67,8 @@ jobs:
           from pathlib import Path
           path = Path("supabase/migrations/20261130204602_alce_reviewer_processing_rpc_20261201.sql")
           source = path.read_text()
-          target = "$function$\\n\\nrevoke all on function public.alce_process_application"
-          replacement = "$function$;\\n\\nrevoke all on function public.alce_process_application"
+          target = "$function$" + chr(10) + chr(10) + "revoke all on function public.alce_process_application"
+          replacement = "$function$;" + chr(10) + chr(10) + "revoke all on function public.alce_process_application"
           if source.count(target) != 1:
               raise SystemExit("Expected exactly one known missing delimiter in the disposable migration copy")
           path.write_text(source.replace(target, replacement, 1))
