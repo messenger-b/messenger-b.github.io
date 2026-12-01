@@ -106,7 +106,7 @@ jobs:
           mkdir -p "$TRUSTED_MAIN_DIR"
           git -C "$TRUSTED_MAIN_DIR" init -q
           git -C "$TRUSTED_MAIN_DIR" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          git -C "$TRUSTED_MAIN_DIR" fetch --quiet --depth=1 origin refs/heads/main
+          git -C "$TRUSTED_MAIN_DIR" fetch --quiet --depth=1 origin "$GITHUB_SHA"
           git -C "$TRUSTED_MAIN_DIR" checkout --quiet --detach FETCH_HEAD
           TRUSTED_MAIN_SHA="$(git -C "$TRUSTED_MAIN_DIR" rev-parse HEAD)"
           printf 'TRUSTED_MAIN_SHA=%s\n' "$TRUSTED_MAIN_SHA" >> "$GITHUB_ENV"
@@ -151,7 +151,7 @@ jobs:
           user = unquote(parsed.username or "")
           password = unquote(parsed.password or "")
           database = unquote(parsed.path.lstrip("/") or "postgres")
-          if not user or not password or any(ch in (host + user + password + database) for ch in "\\r\\n\\x00"):
+          if not user or not password or any(ch in (host + user + password + database) for ch in (chr(10), chr(13), chr(0))):
               raise SystemExit("The PostgreSQL URI must contain a username and password.")
 
           def escape(value):
@@ -174,7 +174,7 @@ jobs:
           PGUSER="${DB_PARTS[2]}"
           PGDATABASE="${DB_PARTS[3]}"
           export PGPASSFILE PGHOST PGPORT PGUSER PGDATABASE
-          export PGSSLMODE=require
+          export PGSSLMODE=verify-full\n          export PGSSLROOTCERT=/etc/ssl/certs/ca-certificates.crt
 
           MIGRATION_BASELINE="$(psql -X -v ON_ERROR_STOP=1 -Atc \
             "select case when max(version) = '20261130210534' and count(*) filter (where version in ('20261201131228','20261201190000')) = 0 then 'BASELINE_OK' else 'BASELINE_DRIFT' end from supabase_migrations.schema_migrations")"
