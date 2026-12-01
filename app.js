@@ -3224,13 +3224,29 @@
     submit.disabled = true;
     try {
       await api('/api/auth/recovery/update', { method: 'POST', body: { password } });
-      await api('/api/auth/recovery/finish', { method: 'POST' });
       recoveryForms.update.reset();
-      showLoginWithRecoveryStatus('Пароль изменён. Войдите с новым паролем.');
+      const status = $('#recovery-status');
+      status.textContent = 'Пароль изменён. Теперь можно перейти в Мессенджер.';
+      status.classList.remove('hidden');
+      $('#auth-tabs').classList.add('hidden');
+      recoveryForms.update.classList.add('hidden');
+      $('#recovery-continue-btn').classList.remove('hidden');
     } catch (err) {
       errorEl.textContent = err.message || 'Не удалось изменить пароль. Запросите новую ссылку и повторите попытку.';
       errorEl.classList.remove('hidden');
     } finally { submit.disabled = false; }
+  });
+
+  $('#recovery-continue-btn').addEventListener('click', async () => {
+    try {
+      await api('/api/auth/recovery/finish', { method: 'POST' });
+      $('#recovery-continue-btn').classList.add('hidden');
+      $('#recovery-status').classList.add('hidden');
+      $('#auth-tabs').classList.remove('hidden');
+      await enterApp(await api('/api/auth/me'));
+    } catch (err) {
+      $('#recovery-status').textContent = err.message || 'Не удалось открыть Мессенджер. Попробуйте войти вручную.';
+    }
   });
 
   $('#login-form').addEventListener('submit', async (e) => {
