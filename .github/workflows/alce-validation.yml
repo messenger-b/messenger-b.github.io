@@ -1,6 +1,9 @@
 name: AL-001 disposable SQL and Storage validation
 
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
       confirm_schema_only:
@@ -15,7 +18,7 @@ permissions:
 
 jobs:
   alce-validation:
-    if: ${{ inputs.confirm_schema_only == 'I confirm schema-only dump' }}
+    if: ${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'alce-validation-approved')) || (github.event_name == 'workflow_dispatch' && inputs.confirm_schema_only == 'I confirm schema-only dump') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: alce-schema-readonly
