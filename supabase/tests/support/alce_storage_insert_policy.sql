@@ -20,3 +20,11 @@ with check (
       and a.status in ('submitted', 'needs_info')
   )
 );
+
+-- The auth.users trigger lives in a Supabase-managed schema and is therefore
+-- intentionally excluded from the public-only schema dump. Recreate the exact
+-- production trigger that invokes the captured public.handle_new_user() function.
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+after insert on auth.users
+for each row execute function public.handle_new_user();
