@@ -20,7 +20,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Parse all client JavaScript
+      - name: Parse client JavaScript and AL-001 HTTP E2E harness
         run: |
           node --check app.js
           node --check config.js
