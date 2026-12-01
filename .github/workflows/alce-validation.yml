@@ -1,0 +1,162 @@
+name: AL-001 disposable SQL and Storage validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_schema_only:
+        description: "Confirm that the remote connection is used only for a schema-only dump; all tests run on disposable local Supabase."
+        required: true
+        type: choice
+        options:
+          - "I confirm schema-only dump"
+
+permissions:
+  contents: read
+
+jobs:
+  alce-validation:
+    if: ${{ inputs.confirm_schema_only == 'I confirm schema-only dump' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: alce-schema-readonly
+    env:
+      ALCE_SCHEMA_DUMP_DB_URL: ${{ secrets.ALCE_SCHEMA_DUMP_DB_URL }}
+      SUPABASE_TELEMETRY_DISABLED: "1"
+      DO_NOT_TRACK: "1"
+    steps:
+      - name: Check out PR branch
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Validate required protected environment secret
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if [[ -z "${ALCE_SCHEMA_DUMP_DB_URL:-}" ]]; then
+            echo "::error::Set ALCE_SCHEMA_DUMP_DB_URL in protected GitHub environment alce-schema-readonly."
+            exit 2
+          fi
+          case "$ALCE_SCHEMA_DUMP_DB_URL" in
+            postgres://*|postgresql://*) ;;
+            *) echo "::error::ALCE_SCHEMA_DUMP_DB_URL must be a PostgreSQL connection URI."; exit 2 ;;
+          esac
+
+      - name: Dump current production public schema only (read-only)
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/alce-validation"
+          supabase db dump \
+            --remote="$ALCE_SCHEMA_DUMP_DB_URL" \
+            --schema public \
+            --file "$RUNNER_TEMP/alce-validation/production-public-schema.sql"
+          test -s "$RUNNER_TEMP/alce-validation/production-public-schema.sql"
+          grep -Eq 'CREATE TABLE public\.(profiles|alce_applications)' "$RUNNER_TEMP/alce-validation/production-public-schema.sql"
+          # The CLI excludes Supabase-managed auth/storage schemas. Those services
+          # are supplied by the local stack; only the captured custom Auth trigger
+          # and Alce Storage INSERT policy are restored by the support SQL below.
+
+      - name: Start isolated local Supabase stack and execute validation
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          supabase start
+          eval "$(supabase status -o env)"
+          test -n "${API_URL:-}"
+          test -n "${DB_URL:-}"
+          test -n "${ANON_KEY:-}"
+          test -n "${SERVICE_ROLE_KEY:-}"
+
+          # Restore the schema-only production baseline into the fresh local DB.
+          # Strip only the pg_dump declaration for the already-created local public schema.
+          sed -E \
+            -e '/^CREATE SCHEMA public;$/d' \
+            -e '/^ALTER SCHEMA public OWNER TO /d' \
+            -e '/^COMMENT ON SCHEMA public IS /d' \
+            "$RUNNER_TEMP/alce-validation/production-public-schema.sql" \
+            > "$RUNNER_TEMP/alce-validation/public-schema-local.sql"
+
+          psql_local() {
+            docker run --rm --network host \
+              -v "$GITHUB_WORKSPACE:/work" \
+              -v "$RUNNER_TEMP/alce-validation:/validation" \
+              -w /work postgres:17-alpine \
+              psql "$DB_URL" -X -v ON_ERROR_STOP=1 "$@"
+          }
+
+          psql_local -f /validation/public-schema-local.sql \
+            > "$RUNNER_TEMP/alce-validation/00-restore-baseline.log" 2>&1
+
+          # Apply the two PR migrations in timestamp order. No remote migration command
+          # is used; the database URL here is the local loopback DB_URL only.
+          psql_local -f /work/supabase/migrations/20261201131228_alce_event_log_and_assignment_guard.sql \
+            > "$RUNNER_TEMP/alce-validation/01-pr16-migration.log" 2>&1
+          psql_local -f /work/supabase/migrations/20261201190000_alce_reviewer_single_service_scope.sql \
+            > "$RUNNER_TEMP/alce-validation/02-pr15-migration.log" 2>&1
+
+          # Create a private disposable bucket through the local Storage API.
+          curl --fail-with-body --silent --show-error \
+            -X POST "$API_URL/storage/v1/bucket" \
+            -H "apikey: $SERVICE_ROLE_KEY" \
+            -H "Authorization: Bearer $SERVICE_ROLE_KEY" \
+            -H "Content-Type: application/json" \
+            --data '{"id":"alce-private","name":"alce-private","public":false,"file_size_limit":10485760}' \
+            > "$RUNNER_TEMP/alce-validation/03-create-bucket.json"
+
+          psql_local -f /work/supabase/tests/support/alce_storage_insert_policy.sql \
+            > "$RUNNER_TEMP/alce-validation/04-storage-baseline.log" 2>&1
+          psql_local -c "create extension if not exists pgtap with schema extensions;" \
+            > "$RUNNER_TEMP/alce-validation/05-pgtap-extension.log" 2>&1
+
+          run_pgtap() {
+            local name="$1"
+            local expected="$2"
+            local file="$3"
+            psql_local -a -f "/work/$file" \
+              > "$RUNNER_TEMP/alce-validation/$name.log" 2>&1
+            grep -Fq "1..$expected" "$RUNNER_TEMP/alce-validation/$name.log"
+            if grep -Eq '(^|[[:space:]])not ok([[:space:]]|$)|ERROR:' "$RUNNER_TEMP/alce-validation/$name.log"; then
+              echo "::error::pgTAP failure in $name"
+              return 1
+            fi
+            local actual
+            actual="$(grep -Ec '^[[:space:]]*ok [0-9]+' "$RUNNER_TEMP/alce-validation/$name.log" || true)"
+            if [[ "$actual" -ne "$expected" ]]; then
+              echo "::error::Expected $expected assertions in $name; found $actual"
+              return 1
+            fi
+            echo "PASS $name: $actual/$expected"
+          }
+
+          run_pgtap alce-access 41 supabase/tests/alce_access_behavior.sql
+          run_pgtap alce-event-log 15 supabase/tests/alce_event_log_behavior.sql
+          run_pgtap alce-reviewer-scope 8 supabase/tests/alce_reviewer_single_service_scope.sql
+
+          API_URL="$API_URL" ANON_KEY="$ANON_KEY" SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+            node scripts/alce-storage-e2e.mjs \
+            | tee "$RUNNER_TEMP/alce-validation/storage-http-e2e.log"
+
+          grep -Fq 'ALCE_STORAGE_E2E_RESULT=PASS' "$RUNNER_TEMP/alce-validation/storage-http-e2e.log"
+
+      - name: Upload SQL and Storage E2E logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alce-validation-logs-${{ github.run_id }}
+          path: ${{ runner.temp }}/alce-validation/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Stop disposable Supabase stack
+        if: always()
+        shell: bash
+        run: supabase stop --no-backup
