@@ -215,8 +215,8 @@ jobs:
           # Only the migration ledger and a schema-only dump are read remotely.
           history_error="$private_dir/migration-history.stderr"
           history=""
-          if ! history="$(psql "$ALCE_SCHEMA_DUMP_DB_URL" \
-              -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
+          if ! history="$(psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
+              "$ALCE_SCHEMA_DUMP_DB_URL" \
               -c "select coalesce(max(version), '') || '|' ||
                          count(*) filter (where version in ('20261201131228','20261201190000'))::text
                   from supabase_migrations.schema_migrations" \
@@ -268,7 +268,7 @@ jobs:
             echo "::error::Schema dump unexpectedly contains data statements; aborting."
             exit 1
           fi
-          printf 'Schema-only public dump captured in runner temp; no table data statements detected.\n' \
+          printf 'Schema-only public dump captured in runner temp; no table data statements detected.\nThis validates the current production schema snapshot plus two pending migrations; it is NOT a clean-room replay of the full historical migration chain.\n' \
             > "$logs_dir/schema-dump-result.txt"
           echo "Production URI was used only in this step. Dump remains outside artifacts."
 
@@ -357,7 +357,7 @@ jobs:
           done
 
           psql_local() {
-            psql "$DB_URL" -X -v ON_ERROR_STOP=1 -A -t -P pager=off "$@"
+            psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off "$DB_URL" "$@"
           }
 
           sed -E \
