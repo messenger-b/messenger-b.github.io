@@ -240,6 +240,33 @@ jobs:
             exit 1
           fi
 
+          # Reject privileged accounts and memberships before any schema dump.
+          credential_profile=""
+          if ! credential_profile="$(psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
+              -c "select (r.rolsuper
+                          or r.rolbypassrls
+                          or r.rolcreatedb
+                          or r.rolcreaterole
+                          or r.rolreplication
+                          or pg_has_role(current_user,'postgres','MEMBER')
+                          or pg_has_role(current_user,'supabase_admin','MEMBER')
+                          or pg_has_role(current_user,'service_role','MEMBER')
+                          or pg_has_role(current_user,'pg_read_all_data','MEMBER')
+                          or pg_has_role(current_user,'pg_write_all_data','MEMBER')
+                          or pg_has_role(current_user,'pg_read_server_files','MEMBER')
+                          or pg_has_role(current_user,'pg_write_server_files','MEMBER')
+                          or pg_has_role(current_user,'pg_execute_server_program','MEMBER'))::text
+                  from pg_roles r where r.rolname = current_user" \
+              "$ALCE_SCHEMA_DUMP_DB_URL" 2>"$private_dir/credential-profile.stderr")"; then
+            echo "::error::Could not verify least-privilege profile; production dump aborted."
+            exit 1
+          fi
+          if [[ "$credential_profile" != "f" ]]; then
+            echo "::error::Production snapshot credential is privileged or inherits a prohibited role. Dump aborted."
+            exit 1
+          fi
+          echo "production_snapshot_credential_profile=least_privilege_pass" > "$logs_dir/credential-profile.txt"
+
           extension_manifest="$logs_dir/production-extensions.txt"
           extension_error="$private_dir/production-extensions.stderr"
           if ! psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
