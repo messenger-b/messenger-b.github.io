@@ -216,7 +216,7 @@ jobs:
           history_error="$private_dir/migration-history.stderr"
           history=""
           if ! history="$(psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
-              -c "select coalesce(max(version), '') || '|' ||
+              -c "select coalesce(string_agg(version, ',' order by version), '') || '|' ||
                          count(*) filter (where version in ('20261201131228','20261201190000'))::text
                   from supabase_migrations.schema_migrations" \
               "$ALCE_SCHEMA_DUMP_DB_URL" \
@@ -234,8 +234,31 @@ jobs:
           fi
 
           printf '%s\n' "$history" > "$logs_dir/production-migration-baseline.txt"
-          if [[ "$history" != "20261130210534|0" ]]; then
+          expected_history="20261130115748,20261130115827,20261130121359,20261130121459,20261130131730,20261130162632,20261130163132,20261130163344,20261130163409,20261130164339,20261130164626,20261130165046,20261130165333,20261130165845,20261130170520,20261130170753,20261130181002,20261130204602,20261130205017,20261130210534|0"
+          if [[ "$history" != "$expected_history" ]]; then
             echo "::error::Production migration baseline differs from the reviewed snapshot. Dump aborted."
+            exit 1
+          fi
+
+          extension_manifest="$logs_dir/production-extensions.txt"
+          extension_error="$private_dir/production-extensions.stderr"
+          if ! psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
+              -c "select e.extname || '|' || n.nspname || '|' || e.extversion
+                  from pg_extension e
+                  join pg_namespace n on n.oid = e.extnamespace
+                  where e.extname <> 'plpgsql'
+                  order by e.extname" \
+              "$ALCE_SCHEMA_DUMP_DB_URL" \
+              >"$extension_manifest" 2>"$extension_error"; then
+            ALCE_SCHEMA_DUMP_DB_URL="$ALCE_SCHEMA_DUMP_DB_URL" ERROR_FILE="$extension_error" python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          value = Path(os.environ["ERROR_FILE"]).read_text(errors="replace")
+          value = value.replace(os.environ.get("ALCE_SCHEMA_DUMP_DB_URL", ""), "[REDACTED_DB_URI]")
+          value = re.sub(r"postgres(?:ql)?://[^\\s\\"'<>]+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
+          print(value[-3000:])
+          PY
+            echo "::error::Could not capture production extension metadata; connection data was redacted."
             exit 1
           fi
 
@@ -359,6 +382,24 @@ jobs:
           psql_local() {
             psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off "$@" "$DB_URL"
           }
+
+          # The schema dump excludes extension-owned schemas. Validate that the
+          # disposable stack has the exact production extension versions before restore.
+          while IFS='|' read -r ext_name ext_schema ext_version; do
+            case "$ext_name" in
+              pg_stat_statements|pgcrypto|supabase_vault|uuid-ossp) ;;
+              *)
+                echo "::error::Unexpected production extension $ext_name; inspect before proceeding."
+                exit 1
+                ;;
+            esac
+            local_extension="$(psql_local -c "select n.nspname || '|' || e.extversion from pg_extension e join pg_namespace n on n.oid=e.extnamespace where e.extname = '$ext_name'")"
+            if [[ "$local_extension" != "$ext_schema|$ext_version" ]]; then
+              echo "::error::Local extension mismatch for $ext_name. Expected $ext_schema/$ext_version; actual $local_extension."
+              exit 1
+            fi
+          done < "$logs_dir/production-extensions.txt"
+          echo "Production extension manifest matches the disposable local stack." > "$logs_dir/extension-compatibility.txt"
 
           sed -E \
             -e '/^CREATE SCHEMA public;$/d' \
