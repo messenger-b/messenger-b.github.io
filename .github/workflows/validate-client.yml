@@ -72,6 +72,9 @@ jobs:
           grep -qF 'secrets?per_page=100' "$file"
           grep -qF 'needs.validate-target.outputs.environment_ready == '\''true'\''' "$file"
           grep -qF 'and .prevent_self_review == true' "$file"
+          grep -qF 'and .can_admins_bypass == false' "$file"
+          grep -qF 'repository-level secret with the production URI name exists' "$file"
+          grep -qF 'actions/secrets?per_page=100' "$file"
           grep -qF 'actions: read' "$file"
           if grep -Eq 'curl[^[:cntrl:]]*(--request|-X)[[:space:]]+(POST|PUT|PATCH|DELETE)' "$file"; then
             echo "Trusted workflow must not perform GitHub API writes." >&2
