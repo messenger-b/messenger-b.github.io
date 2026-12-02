@@ -357,10 +357,6 @@ jobs:
 
           # Local disposable stack only. Do not use db start/reset: the public
           # schema snapshot is the baseline; only the two target migrations run.
-          if ! supabase start >"$private_dir/local-stack-start.stdout" 2>"$private_dir/local-stack-start.stderr"; then
-            echo "::error::Local Supabase stack failed to start; raw startup output is not published."
-            exit 1
-          fi
           e2e_network=""
           kong_container=""
           cleanup_alce_validation() {
@@ -371,6 +367,11 @@ jobs:
             supabase stop --no-backup >/dev/null 2>&1 || true
           }
           trap cleanup_alce_validation EXIT
+
+          if ! supabase start >"$private_dir/local-stack-start.stdout" 2>"$private_dir/local-stack-start.stderr"; then
+            echo "::error::Local Supabase stack failed to start; raw startup output is not published."
+            exit 1
+          fi
 
           if ! supabase status -o env >"$private_dir/local-supabase.env" 2>"$private_dir/local-status.stderr"; then
             echo "::error::Could not read local Supabase connection settings; raw output is not published."
