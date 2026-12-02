@@ -411,12 +411,18 @@ jobs:
 
           # Local disposable stack only. Do not use db start/reset: the public
           # schema snapshot is the baseline; only the two target migrations run.
+          sql_network=""
+          db_container=""
           e2e_network=""
           kong_container=""
           cleanup_alce_validation() {
             if [[ -n "$e2e_network" && -n "$kong_container" ]]; then
               docker network disconnect "$e2e_network" "$kong_container" >/dev/null 2>&1 || true
               docker network rm "$e2e_network" >/dev/null 2>&1 || true
+            fi
+            if [[ -n "$sql_network" && -n "$db_container" ]]; then
+              docker network disconnect "$sql_network" "$db_container" >/dev/null 2>&1 || true
+              docker network rm "$sql_network" >/dev/null 2>&1 || true
             fi
             supabase stop --no-backup >/dev/null 2>&1 || true
           }
@@ -476,15 +482,119 @@ jobs:
             > "$logs_dir/00-restore-public-schema.log" 2>&1
 
           # Apply target migrations in timestamp order, only to the local DB.
-          psql_local -f "$pr_source/supabase/migrations/20261201131228_alce_event_log_and_assignment_guard.sql" \
-            > "$logs_dir/01-pr16-event-logger-migration.log" 2>&1
-          psql_local -f "$pr_source/supabase/migrations/20261201190000_alce_reviewer_single_service_scope.sql" \
-            > "$logs_dir/02-pr15-reviewer-scope-migration.log" 2>&1
+          # All SQL files from the PR are untrusted code. Never pass them to
+          # host psql: PostgreSQL client meta-commands such as \\! can execute
+          # arbitrary shell commands. Run every PR migration/support/test file in
+          # a locked-down container on an internal network connected only to DB.
+          TEST_DB_URL="$(DB_URL="$DB_URL" python3 - <<'PY'
+          import os
+          from urllib.parse import urlsplit, urlunsplit
+          uri = urlsplit(os.environ["DB_URL"])
+          if not uri.scheme.startswith("postgres") or not uri.username or not uri.password or not uri.path:
+              raise SystemExit("Local DB URL did not contain a complete PostgreSQL user/password/database.")
+          userinfo = uri.netloc.rsplit("@", 1)[0]
+          print(urlunsplit((uri.scheme, userinfo + "@db:5432", uri.path, uri.query, uri.fragment)))
+          PY
+          )"
+          if [[ -z "$TEST_DB_URL" ]]; then
+            echo "::error::Could not derive isolated local database connection URL."
+            exit 1
+          fi
 
-          # Restore only the custom Auth trigger and Alce INSERT policy omitted from
-          # Supabase-managed auth/storage schemas in the public-only schema dump.
-          psql_local -f "$pr_source/supabase/tests/support/alce_storage_insert_policy.sql" \
-            > "$logs_dir/03-local-auth-and-storage-support.log" 2>&1
+          mapfile -t db_containers < <(docker ps --format '{{.Names}}' | grep '^supabase_db_' || true)
+          if [[ "${#db_containers[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one local Supabase database container."
+            exit 1
+          fi
+          db_container="${db_containers[0]}"
+          mapfile -t db_networks < <(docker inspect -f '{{json .NetworkSettings.Networks}}' "$db_container" | jq -r 'keys[]')
+          if [[ "${#db_networks[@]}" -ne 1 || "${db_networks[0]}" != supabase_network_* ]]; then
+            echo "::error::Expected exactly one original Supabase Docker network for DB."
+            exit 1
+          fi
+          sql_network="alce-sql-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker network create --driver bridge --internal "$sql_network" > "$logs_dir/sql-network-create.txt"
+          docker network connect --alias db "$sql_network" "$db_container"
+          docker network inspect "$sql_network" | jq -e \
+            --arg db "$db_container" \
+            '.[0].Internal == true
+             and (.Containers | length) == 1
+             and ([.Containers[] | select(.Name == $db)] | length) == 1' \
+            > "$logs_dir/sql-network-inspection.json"
+
+          sanitize_log() {
+            local raw_file="$1"
+            local clean_file="$2"
+            LOCAL_DB_URL="$DB_URL" LOCAL_TEST_DB_URL="$TEST_DB_URL" \
+            LOCAL_API_URL="$API_URL" LOCAL_ANON_KEY="$ANON_KEY" \
+            LOCAL_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+              python3 - "$raw_file" "$clean_file" <<'PY'
+          import os, re, sys
+          from pathlib import Path
+          raw_path, clean_path = sys.argv[1], sys.argv[2]
+          text = Path(raw_path).read_text(errors="replace")
+          for key in ("LOCAL_DB_URL", "LOCAL_TEST_DB_URL", "LOCAL_API_URL", "LOCAL_ANON_KEY", "LOCAL_SERVICE_ROLE_KEY"):
+              secret = os.environ.get(key, "")
+              if secret:
+                  text = text.replace(secret, "[REDACTED_LOCAL_SECRET]")
+          patterns = [
+              (r"Bearer\\s+[^\\s]+", "Bearer [REDACTED]"),
+              (r"eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
+              (r"postgres(?:ql)?://[^\\s\\"'<>]+", "[REDACTED_POSTGRES_URI]"),
+              (r"(?:https?://[^\\s\\"'<>]+)?/storage/v1/object/sign/[^\\s\\"'<>]+", "[REDACTED_SIGNED_URL]"),
+              (r"(?i)(token|signature|apikey|password)=([^&\\s]+)", r"\\1=[REDACTED]"),
+              (r"https?://[^\\s\\"'<>]+", "[REDACTED_URL]"),
+              (r"\\x1b\\[[0-9;]*[A-Za-z]", ""),
+          ]
+          for pattern, replacement in patterns:
+              text = re.sub(pattern, replacement, text)
+          text = "".join(ch for ch in text if ch in "\\n\\r\\t" or ord(ch) >= 32)
+          Path(clean_path).write_text(text)
+          PY
+          }
+
+          run_pr_sql() {
+            local name="$1"
+            local file="$2"
+            local raw_file="$private_dir/$name.raw.log"
+            local clean_file="$logs_dir/$name.log"
+            local status=0
+
+            set +e
+            timeout --signal=TERM --kill-after=10s 10m \
+              docker run --rm \
+                --network "$sql_network" \
+                --read-only \
+                --user 1000:1000 \
+                --cap-drop=ALL \
+                --security-opt no-new-privileges \
+                --pids-limit 64 \
+                --memory 512m \
+                --cpus 1 \
+                --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+                --volume "$pr_source:/workspace:ro" \
+                --env "TEST_DB_URL=$TEST_DB_URL" \
+                postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73 \
+                sh -ec 'psql -X -w -v ON_ERROR_STOP=1 -A -t -P pager=off "$TEST_DB_URL" -f "/workspace/$1"' \
+                alce-sql "$file" \
+                > "$raw_file" 2>&1
+            status=$?
+            set -e
+
+            sanitize_log "$raw_file" "$clean_file"
+            rm -f "$raw_file"
+            if [[ "$status" -ne 0 ]]; then
+              echo "::error::Sandboxed SQL step $name failed; sanitized log retained."
+              return "$status"
+            fi
+          }
+
+          # These are PR-authored migrations/support SQL. Execute only inside the
+          # SQL sandbox; host psql is reserved for the trusted production snapshot
+          # restore and fixed local setup statements above.
+          run_pr_sql 01-pr16-event-logger-migration "supabase/migrations/20261201131228_alce_event_log_and_assignment_guard.sql"
+          run_pr_sql 02-pr15-reviewer-scope-migration "supabase/migrations/20261201190000_alce_reviewer_single_service_scope.sql"
+          run_pr_sql 03-local-auth-and-storage-support "supabase/tests/support/alce_storage_insert_policy.sql"
 
           curl --fail-with-body --silent --show-error \
             -X POST "$API_URL/storage/v1/bucket" \
@@ -503,7 +613,7 @@ jobs:
             local file="$3"
             local output="$logs_dir/$name.log"
 
-            psql_local -f "$pr_source/supabase/tests/$file" > "$output" 2>&1
+            run_pr_sql "$name" "supabase/tests/$file"
 
             local plan_count ok_count not_ok_count sequence_status
             plan_count="$(grep -Ec "^1\\.\\.$expected$" "$output" || true)"
@@ -526,7 +636,7 @@ jobs:
               return 1
             fi
 
-            printf '%s: %s/%s passed, 0 failed\n' "$name" "$ok_count" "$expected" \
+            printf '%s: %s/%s passed, 0 failed\\n' "$name" "$ok_count" "$expected" \
               | tee -a "$logs_dir/test-summary.txt"
           }
 
