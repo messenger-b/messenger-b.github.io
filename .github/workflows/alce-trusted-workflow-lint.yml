@@ -39,7 +39,7 @@ jobs:
           GOBIN="$RUNNER_TEMP/bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           "$RUNNER_TEMP/bin/actionlint" -color -ignore 'SC2016' \
             .github/workflows/alce-validation-trusted.yml \
-            .github/workflows/alce-trusted-workflow-lint.yml
+            .github/workflows/alce-trusted-workflow-lint.yml \
             .github/workflows/validate-client.yml
 
       - name: Unit-test protected URI parser with synthetic credentials
