@@ -17,10 +17,30 @@ run_blocks = jobs.values.flat_map { |job| job.fetch("steps") }.filter_map { |ste
 abort "No run blocks found in trusted workflow" if run_blocks.empty?
 
 run_blocks.each_with_index do |script, index|
+  step = jobs.values.flat_map { |job| job.fetch("steps") }.select { |candidate| candidate["run"] }.fetch(index)
   shell_path = File.join(Dir.tmpdir, "alce-trusted-step-#{index}.sh")
   File.write(shell_path, script)
   unless system("bash", "-n", shell_path)
     abort "Bash syntax check failed for trusted workflow run block #{index + 1}"
+  end
+
+  # SC2154 is evaluated against each run block. Declare only GitHub runner
+  # defaults and that step's explicit env keys so genuinely undeclared names
+  # remain detectable.
+  github_env = %w[GITHUB_ACTION GITHUB_ACTION_PATH GITHUB_ACTION_REPOSITORY GITHUB_API_URL GITHUB_ENV GITHUB_EVENT_NAME GITHUB_OUTPUT GITHUB_REF GITHUB_REPOSITORY GITHUB_RUN_ATTEMPT GITHUB_RUN_ID GITHUB_SHA GITHUB_STEP_SUMMARY GITHUB_WORKSPACE RUNNER_ARCH RUNNER_OS RUNNER_TEMP]
+  known_env = (github_env + step.fetch("env", {}).keys).uniq
+  declarations = known_env.map { |name| ': "${' + name + ':-}"' }.join("\n")
+  File.write(shell_path, declarations + "\n" + script)
+  stdout, stderr, status = Open3.capture3("shellcheck", "--format=json", "--shell=bash", shell_path)
+  begin
+    diagnostics = JSON.parse(stdout)
+  rescue JSON::ParserError
+    abort "ShellCheck did not return valid JSON for run block #{index + 1}: #{stderr}"
+  end
+  undefined = diagnostics.select { |diagnostic| diagnostic["code"] == 2154 }
+  unless undefined.empty?
+    undefined.each { |diagnostic| warn "SC2154 #{diagnostic["file"]}:#{diagnostic["line"]}: #{diagnostic["message"]}" }
+    abort "Undefined shell variables detected in trusted workflow run block #{index + 1}"
   end
 
   script.scan(/<<'PY'\n(.*?)^PY[ \t]*$/m).flatten.each_with_index do |python, py_index|
