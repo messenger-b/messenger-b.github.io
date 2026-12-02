@@ -259,7 +259,7 @@ plans = {
     "supabase/tests/alce_event_log_behavior.sql": 15,
     "supabase/tests/alce_reviewer_single_service_scope.sql": 8,
 }
-pattern = re.compile(r"(?:select|perform)\\s+extensions\\.(?:ok|is|isnt|like|unlike|throws_ok|lives_ok|cmp_ok|matches|has_table|has_function|has_column)\\s*\\(", re.I)
+pattern = re.compile(r"(?:select|perform)\s+extensions\.(?:ok|is|isnt|like|unlike|throws_ok|lives_ok|cmp_ok|matches|has_table|has_function|has_column)\s*\(", re.I)
 checked = 0
 for filename, expected in plans.items():
     path = pathlib.Path(filename)
@@ -269,7 +269,7 @@ for filename, expected in plans.items():
     # main still has the legacy DO-block check; only validate its pgTAP replacement.
     if "create extension if not exists pgtap" not in content.lower():
         continue
-    match = re.search(r"extensions\\.plan\\((\\d+)\\)", content)
+    match = re.search(r"extensions\.plan\((\d+)\)", content)
     actual = len(pattern.findall(content))
     if not match or int(match.group(1)) != expected or actual != expected:
         raise SystemExit(f"{filename}: plan/assertion mismatch (plan={match.group(1) if match else 'missing'}, assertions={actual}, expected={expected})")
