@@ -44,16 +44,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      target_pr_number: \${{ steps.validate.outputs.target_pr_number }}
-      target_pr_head_sha: \${{ steps.validate.outputs.target_pr_head_sha }}
+      target_pr_number: ${{ steps.validate.outputs.target_pr_number }}
+      target_pr_head_sha: ${{ steps.validate.outputs.target_pr_head_sha }}
     steps:
       - name: Validate trusted ref and exact PR identity
         id: validate
         shell: bash
         env:
-          GH_TOKEN: \${{ github.token }}
-          TARGET_PR_NUMBER: \${{ inputs.target_pr_number }}
-          TARGET_PR_HEAD_SHA: \${{ inputs.target_pr_head_sha }}
+          GH_TOKEN: ${{ github.token }}
+          TARGET_PR_NUMBER: ${{ inputs.target_pr_number }}
+          TARGET_PR_HEAD_SHA: ${{ inputs.target_pr_head_sha }}
         run: |
           set -Eeuo pipefail
 
@@ -101,7 +101,7 @@ jobs:
   run-disposable-tests:
     name: Protected schema snapshot + disposable SQL/HTTP tests
     needs: validate-target
-    if: \${{ github.ref == 'refs/heads/main' && inputs.confirm_privileged_run == 'yes' && needs.validate-target.result == 'success' }}
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirm_privileged_run == 'yes' && needs.validate-target.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment:
@@ -116,7 +116,7 @@ jobs:
       - name: Check out the trusted workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: \${{ github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 1
 
@@ -150,9 +150,9 @@ jobs:
       - name: Revalidate exact PR target before production credential step
         shell: bash
         env:
-          GH_TOKEN: \${{ github.token }}
-          TARGET_PR_NUMBER: \${{ needs.validate-target.outputs.target_pr_number }}
-          TARGET_PR_HEAD_SHA: \${{ needs.validate-target.outputs.target_pr_head_sha }}
+          GH_TOKEN: ${{ github.token }}
+          TARGET_PR_NUMBER: ${{ needs.validate-target.outputs.target_pr_number }}
+          TARGET_PR_HEAD_SHA: ${{ needs.validate-target.outputs.target_pr_head_sha }}
         run: |
           set -Eeuo pipefail
           [[ "$GITHUB_REF" == "refs/heads/main" ]] || {
@@ -185,12 +185,12 @@ jobs:
         id: production-schema-dump
         shell: bash
         env:
-          ALCE_SCHEMA_DUMP_DB_URL: \${{ secrets.ALCE_SCHEMA_DUMP_DB_URL }}
+          ALCE_SCHEMA_DUMP_DB_URL: ${{ secrets.ALCE_SCHEMA_DUMP_DB_URL }}
         run: |
           set -Eeuo pipefail
           umask 077
 
-          if [[ -z "\${ALCE_SCHEMA_DUMP_DB_URL:-}" ]]; then
+          if [[ -z "${ALCE_SCHEMA_DUMP_DB_URL:-}" ]]; then
             echo "::error::The protected Environment read-only secret is not configured."
             exit 1
           fi
@@ -275,9 +275,9 @@ jobs:
       - name: Revalidate PR HEAD after snapshot and before PR checkout
         shell: bash
         env:
-          GH_TOKEN: \${{ github.token }}
-          TARGET_PR_NUMBER: \${{ needs.validate-target.outputs.target_pr_number }}
-          TARGET_PR_HEAD_SHA: \${{ needs.validate-target.outputs.target_pr_head_sha }}
+          GH_TOKEN: ${{ github.token }}
+          TARGET_PR_NUMBER: ${{ needs.validate-target.outputs.target_pr_number }}
+          TARGET_PR_HEAD_SHA: ${{ needs.validate-target.outputs.target_pr_head_sha }}
         run: |
           set -Eeuo pipefail
           response="$RUNNER_TEMP/alce-target-pr-pre-checkout.json"
@@ -305,8 +305,8 @@ jobs:
       - name: Check out exact PR source (after production URI step)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: \${{ github.repository }}
-          ref: \${{ needs.validate-target.outputs.target_pr_head_sha }}
+          repository: ${{ github.repository }}
+          ref: ${{ needs.validate-target.outputs.target_pr_head_sha }}
           path: pr-source
           persist-credentials: false
           fetch-depth: 1
@@ -314,7 +314,7 @@ jobs:
       - name: Restore snapshot and run disposable SQL + Storage HTTP tests
         shell: bash
         env:
-          EXPECTED_PR_SHA: \${{ needs.validate-target.outputs.target_pr_head_sha }}
+          EXPECTED_PR_SHA: ${{ needs.validate-target.outputs.target_pr_head_sha }}
         run: |
           set -Eeuo pipefail
           umask 077
@@ -350,7 +350,7 @@ jobs:
           source "$private_dir/local-supabase.env"
           set +a
           for name in API_URL DB_URL ANON_KEY SERVICE_ROLE_KEY; do
-            if [[ -z "\${!name:-}" ]]; then
+            if [[ -z "${!name:-}" ]]; then
               echo "::error::Local Supabase did not provide the required $name setting."
               exit 1
             fi
@@ -481,7 +481,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: alce-validation-logs-\${{ github.run_id }}
-          path: \${{ runner.temp }}/alce-validation/logs/**
+          name: alce-validation-logs-${{ github.run_id }}
+          path: ${{ runner.temp }}/alce-validation/logs/**
           if-no-files-found: warn
           retention-days: 14
