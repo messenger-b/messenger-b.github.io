@@ -155,7 +155,8 @@ def main() -> None:
             data = run_inventory()
             role_row = {entry["role_name"]: entry for entry in data["principals"]}[role]
             assert role_row[flag] is True, f"{role} {grant} was not detected"
-            expect_reject(data, f"role_{role}_{flag}", f"{role} {grant}")
+            reason = f"current_user_{flag}" if role == "synthetic_effective" else f"role_{role}_{flag}"
+            expect_reject(data, reason, f"{role} {grant}")
             sql(f"REVOKE {grant} ON TABLE public.inventory_probe FROM {role};")
 
         # PUBLIC column grants and database TEMP are independent denial paths.
