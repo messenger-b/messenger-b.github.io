@@ -41,6 +41,10 @@ jobs:
             .github/workflows/alce-validation-trusted.yml \
             .github/workflows/alce-trusted-workflow-lint.yml
 
+      - name: Unit-test protected URI parser with synthetic credentials
+        shell: bash
+        run: python3 .github/scripts/test-alce-prepare-pgpass.py
+
       - name: Run static trust-boundary and test-inventory checks
         shell: bash
         run: bash .github/scripts/alce-trusted-workflow-lint.sh
