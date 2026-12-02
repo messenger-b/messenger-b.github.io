@@ -107,6 +107,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
+          # shellcheck disable=SC2215
+          # ShellCheck misparses curl's continued -H flags inside command substitution; Bash syntax is checked separately.
           base="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/alce-schema-readonly"
           environment_json="$RUNNER_TEMP/alce-environment.json"
           status="$(curl --silent --show-error --output "$environment_json" --write-out '%{http_code}' \
@@ -270,6 +272,8 @@ jobs:
           ALCE_SCHEMA_DUMP_DB_URL: ${{ secrets.ALCE_SCHEMA_DUMP_DB_URL }}
         run: |
           set -Eeuo pipefail
+          # shellcheck disable=SC2215,SC2251
+          # ShellCheck misparses Docker's continued option list and the guarded failure branch; Bash syntax is checked separately.
           umask 077
 
           if [[ -z "${ALCE_SCHEMA_DUMP_DB_URL:-}" ]]; then
