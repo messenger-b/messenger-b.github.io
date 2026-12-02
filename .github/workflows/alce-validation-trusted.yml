@@ -127,6 +127,7 @@ jobs:
             ))
             and .deployment_branch_policy.custom_branch_policies == true
             and .deployment_branch_policy.protected_branches == false
+            and .can_admins_bypass == false
           ' "$environment_json" >/dev/null; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "Environment lacks required reviewer protection or custom branch restriction; privileged job skipped."
@@ -161,8 +162,21 @@ jobs:
             exit 0
           fi
 
+          repository_secrets_json="$RUNNER_TEMP/alce-repository-secrets.json"
+          repository_secret_status="$(curl --silent --show-error --output "$repository_secrets_json" --write-out '%{http_code}' \\
+            -H "Authorization: Bearer $GH_TOKEN" \\
+            -H "Accept: application/vnd.github+json" \\
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/secrets?per_page=100")"
+          if [[ "$repository_secret_status" != "200" ]] || jq -e '
+            any(.secrets[]; .name == "ALCE_SCHEMA_DUMP_DB_URL")
+          ' "$repository_secrets_json" >/dev/null; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "A repository-level secret with the production URI name exists or cannot be ruled out; privileged job skipped."
+            exit 0
+          fi
+
           echo "ready=true" >> "$GITHUB_OUTPUT"
-          echo "Protected environment, main-only branch policy and secret metadata verified."
+          echo "Protected environment, main-only branch policy, disabled admin bypass, Environment secret metadata and absence of a repository-level fallback verified."
 
   run-disposable-tests:
     name: Protected schema snapshot + disposable SQL/HTTP tests
