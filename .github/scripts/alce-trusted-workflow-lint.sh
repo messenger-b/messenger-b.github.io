@@ -83,6 +83,11 @@ python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/alce-pre
 grep -qF 'passfile.chmod(0o600)' "$parser"
 grep -qF 'envfile.chmod(0o600)' "$parser"
 grep -qF 'PGPASSFILE' "$parser"
+grep -qF 'PGCONNECT_TIMEOUT' "$parser"
+test -s ".github/scripts/test-alce-prepare-pgpass.py"
+python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/test-alce-prepare-pgpass.py").read_text())'
+python3 .github/scripts/test-alce-prepare-pgpass.py
+grep -qF 'sanitized_log_scan=PASS' "$file"
 if grep -Eq '^[[:space:]]+psql .*\$ALCE_SCHEMA_DUMP_DB_URL|^[[:space:]]+pg_dump .*\$ALCE_SCHEMA_DUMP_DB_URL|^[[:space:]]+--env ALCE_SCHEMA_DUMP_DB_URL' "$file"; then
   echo "::error::Production URI must not be passed through argv or Docker environment."
   exit 1
