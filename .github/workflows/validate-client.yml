@@ -100,6 +100,20 @@ jobs:
           filter=".github/scripts/alce-public-schema-filter.sed"
           test -s "$filter"
           sed -E -f "$filter" /dev/null >/dev/null
+
+          filter_input="$(mktemp)"
+          filter_output="$(mktemp)"
+          trap 'rm -f "$filter_input" "$filter_output"' EXIT
+          printf '\\\\restrict test-token\\n\\\\unrestrict test-token\\nCREATE PUBLICATION "supabase_realtime" WITH (publish = \'insert\');\\nCREATE EVENT TRIGGER "test" ON ddl_command_start\\n         WHEN TAG IN (\'CREATE ROLE\')\\n   EXECUTE FUNCTION "public"."noop"();\\nCREATE TABLE "public"."alce_applications" (id uuid);\\n' > "$filter_input"
+          sed -E -f "$filter" "$filter_input" > "$filter_output"
+          if grep -Eq '^\\\\(un)?restrict ' "$filter_output" \
+              || grep -Eq '^CREATE PUBLICATION "supabase_realtime' "$filter_output" \
+              || grep -Eq '^CREATE EVENT TRIGGER |^         WHEN TAG IN |^   EXECUTE FUNCTION ' "$filter_output"; then
+            echo "::error::Schema dump filter regression: a platform-managed statement remains active."
+            exit 1
+          fi
+          grep -Fq 'CREATE TABLE "public"."alce_applications"' "$filter_output"
+
           grep -qF 'sed -E -f /filter/schema-filter.sed' "$file"
           grep -qF -- '--volume "$schema_dir:/dump:rw"' "$file"
           grep -qF -- '--volume "$GITHUB_WORKSPACE/.github/scripts/alce-public-schema-filter.sed:/filter/schema-filter.sed:ro"' "$file"
