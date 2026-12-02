@@ -10,7 +10,6 @@ on:
       - ".github/scripts/alce-public-schema-filter.sed"
       - ".github/scripts/alce-prepare-pgpass.py"
       - ".github/scripts/test-alce-prepare-pgpass.py"
-      - ".github/scripts/test-alce-prepare-pgpass.py"
       - ".github/scripts/alce-trusted-workflow-lint.sh"
       - "scripts/alce-storage-e2e.mjs"
       - "supabase/tests/*.sql"
