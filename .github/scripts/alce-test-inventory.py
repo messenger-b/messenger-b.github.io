@@ -18,6 +18,7 @@ assertion = re.compile(
     re.I,
 )
 for filename, expected in plans.items():
+    content = pathlib.Path(filename).read_text()
     match = re.search(r"extensions\.plan\((\d+)\)", content)
     actual = len(assertion.findall(content))
     if not match or int(match.group(1)) != expected or actual != expected:
