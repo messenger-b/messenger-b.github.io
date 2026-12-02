@@ -308,25 +308,13 @@ jobs:
               --user "$(id -u):$(id -g)" \
               --env ALCE_SCHEMA_DUMP_DB_URL \
               --volume "$schema_dir:/dump:rw" \
+              --volume "$GITHUB_WORKSPACE/.github/scripts/alce-public-schema-filter.sed:/filter/schema-filter.sed:ro" \
               postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73 \
               sh -ec '
                 pg_dump --version
                 pg_dump --schema-only --schema=public --quote-all-identifiers --no-password \
                   --file=/dump/production-public-schema.raw.sql "$ALCE_SCHEMA_DUMP_DB_URL"
-                sed -E \
-                  -e "s/^\\\\(un)?restrict .*$/-- &/" \
-                  -e "s/^CREATE PUBLICATION \\"supabase_realtime/-- &/" \
-                  -e "s/^ALTER PUBLICATION \\"supabase_realtime_/-- &/" \
-                  -e "s/^CREATE EVENT TRIGGER /-- &/" \
-                  -e "s/^         WHEN TAG IN /-- &/" \
-                  -e "s/^   EXECUTE FUNCTION /-- &/" \
-                  -e "s/^ALTER EVENT TRIGGER /-- &/" \
-                  -e "s/^ALTER FOREIGN DATA WRAPPER (.+) OWNER TO /-- &/" \
-                  -e "s/^ALTER DEFAULT PRIVILEGES FOR ROLE \\\"supabase_admin\\\"/-- &/" \
-                  -e "s/^GRANT ALL ON FOREIGN DATA WRAPPER (.+) TO \\\"postgres\\\" WITH GRANT OPTION/-- &/" \
-                  -e "s/^CREATE POLICY \\"cron_job_/-- &/" \
-                  -e "s/^ALTER TABLE \\"cron\\"/-- &/" \
-                  -e "s/^SET transaction_timeout = 0;/-- &/" \
+                sed -E -f /filter/schema-filter.sed \
                   /dump/production-public-schema.raw.sql \
                   > /dump/production-public-schema.sql
                 rm -f /dump/production-public-schema.raw.sql
