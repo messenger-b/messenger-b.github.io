@@ -7,10 +7,10 @@
 ## Текущее состояние GitHub
 
 - PR #16 — код Alce hardening и тестовый набор: https://github.com/messenger-b/messenger-b.github.io/pull/16
-- PR #16 текущий HEAD на момент этой редакции: `7427eccbf10c978e20e61f28ec09fd8c145c67ba`. PR открыт, не слит.
+- PR #16 текущий HEAD на момент этой редакции: `d237d80d606a6fa0ef0710632c6eed40980a4160`. PR открыт, не слит.
 - PR #17 — отдельный Draft для trusted workflow: https://github.com/messenger-b/messenger-b.github.io/pull/17
 - PR #17 branch: `ci/alce-validation-trusted-workflow-20261202`; base main: `7dccf76441d2ccb31365af04a9cfea4ad6de8653`.
-- PR #17 содержит `.github/workflows/alce-validation-trusted.yml` и безопасный статический lint в `.github/workflows/validate-client.yml`. Он ещё не слит; privileged workflow не запускался.
+- PR #17 содержит `.github/workflows/alce-validation-trusted.yml` и статический lint в `.github/workflows/validate-client.yml`. Текущий HEAD: `4b39e1d3f34823c20bc2a13e7aa90b2ea43d7db0`. Он ещё не слит; privileged workflow не запускался.
 - Environment, secrets, repository labels не создавались. Production URI не запрашивался.
 
 ## Граница доверия workflow
@@ -37,7 +37,15 @@ Workflow с production secret не должен браться из YAML PR, к�
    
    URI не попадает в `GITHUB_ENV`, `GITHUB_OUTPUT`, outputs, artifacts или последующие шаги. Перед dump и после него workflow повторно проверяет PR.
 6. **После credential step.** Только после успешного snapshot и повторной проверки PR workflow скачивает исходный код PR на точном HEAD SHA с `persist-credentials: false`. Production URI отсутствует в следующем job step.
-7. **Тестовая среда.** Тесты выполняются на одноразовом локальном Supabase stack. PR-код получает только ключи этого локального stack и синтетические локальные аккаунты; production credential ему не передаётся.
+7. **Тестовая среда и изоляция недоверенного кода.** PR source checkout и его HTTP harness запускаются только после credential-step, в отдельном locked-down Docker-контейнере:
+   - контейнер запускается с \`--read-only\`, \`--cap-drop=ALL\`, \`--security-opt no-new-privileges\`, лимитами PID/RAM/CPU и временным \`/tmp\`;
+   - монтируется только PR source directory, read-only; snapshot directory, runner temp, Docker socket и остальные каталоги runner не монтируются;
+   - контейнер не использует \`--network host\`; он подключается только к Docker network локального Supabase;
+   - API адрес — внутренний alias \`kong:8000\` на этой сети;
+   - передаются только API URL, anon key и service-role key одноразового локального Supabase. Production URI, production DB credentials и schema snapshot контейнеру не доступны;
+   - Node runtime image закреплён по manifest digest \`node:22.16.0-bookworm-slim@sha256:048ed02c5fd52e86fda6fbd2f6a76cf0d4492fd6c6fee9e2c463ed5108da0e34\`.
+
+   Это устраняет прежнюю возможность PR-кода, исполняемого непосредственно на host runner, читать schema dump из \`$RUNNER_TEMP\`. Container code по-прежнему может обращаться к локальному Supabase в пределах выделенной Docker network.
 8. **Artifacts.** Сохраняются только SQL и санитизированные HTTP-логи. Schema dump, локальные env-файлы, JWT, service-role key, signed URL и DB URI в artifacts не включаются.
 
 Внешние Actions в trusted workflow закреплены полными commit SHA: checkout, setup-cli и upload-artifact. Supabase CLI закреплён на версии 3.5.0. Разрешения workflow ограничены `contents: read` и `pull-requests: read`.
@@ -98,7 +106,8 @@ Workflow фиксирует migration baseline перед получением s
 
 ## Результаты, подтверждённые сейчас
 
-- PR #16 client-validation run [46829030338](https://github.com/messenger-b/messenger-b.github.io/actions/runs/46829030338) — **success** на HEAD `4836f79da02db58da2bef4af28ffb39aab69c349`. Это Node syntax check клиентских файлов и HTTP harness, recovery flow и cache version check; это не pgTAP и не Storage HTTP E2E.
+- PR #16 client-validation run [46831482366](https://github.com/messenger-b/messenger-b.github.io/actions/runs/46831482366) — **success** на PR #16 HEAD `d237d80d606a6fa0ef0710632c6eed40980a4160`. Это Node syntax check клиентских файлов и HTTP harness, recovery flow и cache version check; это не pgTAP и не Storage HTTP E2E.
+- PR #17 trusted-workflow static validation run [46832511769](https://github.com/messenger-b/messenger-b.github.io/actions/runs/46832511769) — **success** на HEAD `4b39e1d3f34823c20bc2a13e7aa90b2ea43d7db0`. Проверены YAML, Bash run blocks, Python heredocs, manual-only trigger, secret isolation, SHA-pinned actions, отсутствие host mounts/host networking и ограниченная Docker-network схема. Это static validation, не выполнение privileged workflow.
 - 64 pgTAP assertions: **NOT EXECUTED**.
 - 44 Storage HTTP E2E assertions: **NOT EXECUTED**.
 - SQL/HTTP logs и artifacts: ещё не существуют, поскольку trusted workflow пока только в Draft PR #17.
@@ -125,3 +134,18 @@ AL-001 остаётся **OPEN**, пока HEAD_CHAT независимо не �
 - Текущий полный ledger фиксирует missing source migration `20261130181002`; это самостоятельный blocker clean-room replay всей исторической цепочки. Snapshot-based проверка явно не называется полным replay.
 
 **Security gate не пройден:** PR #17 остаётся Draft; Environment и secret не созданы; privileged workflow не запускался. Нельзя запрашивать `ALCE_SCHEMA_DUMP_DB_URL` или просить владельца создавать Environment до независимого approval HEAD_CHAT.
+
+
+### Дополнение: защита от доступа PR-кода к host snapshot (2 декабря 2026)
+
+После дополнительного анализа установлено, что недостаточно просто не передавать production URI последующим шагам: JavaScript-код PR, запущенный на том же host runner, потенциально может прочитать другие файлы в \`$RUNNER_TEMP\`. Поэтому workflow изменён:
+
+- E2E JavaScript запускается только в отдельном container runtime, с read-only root filesystem, без Linux capabilities и с \`no-new-privileges\`;
+- единственный mount — каталог проверяемого PR, read-only;
+- schema snapshot, каталоги private/logs и Docker socket в контейнер не монтируются;
+- PR-контейнер не использует host networking; он подключается только к Docker network local Supabase и обращается к стабильному Kong alias \`http://kong:8000\`;
+- в контейнер передаются лишь локальные disposable API URL/anon/service-role credentials; production URI и DB URL не передаются;
+- Docker image для Node закреплён по digest;
+- static lint в PR #17 дополнительно проверяет эти container isolation conditions.
+
+GitHub Actions run [46832511769](https://github.com/messenger-b/messenger-b.github.io/actions/runs/46832511769) завершился success на HEAD \`4b39e1d3f34823c20bc2a13e7aa90b2ea43d7db0\`. Run не выполняет PR JavaScript: он только проверяет структуру YAML/Bash/Python и static trust assertions. Реальные Storage HTTP tests не запускались.
