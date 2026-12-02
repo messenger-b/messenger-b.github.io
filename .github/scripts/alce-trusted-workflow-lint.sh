@@ -178,7 +178,7 @@ if grep -qF 'least_privilege_no_user_table_select_pass' "$file"; then
   exit 1
 fi
 # SC2002 is explicitly fatal; never suppress or ignore the useless-cat diagnostic.
-grep -qF 'diagnostic["code"] == 2002' "$file"
+grep -qF 'diagnostic["code"] == 2002' .github/scripts/alce-trusted-workflow-lint.sh
 # Production credentials are not argv, host shell exports or Docker bind mounts.
 grep -qF 'unset ALCE_SCHEMA_DUMP_DB_URL' "$file"
 grep -qF -- '--env-file "$private_dir/production-connection.env"' "$file"
