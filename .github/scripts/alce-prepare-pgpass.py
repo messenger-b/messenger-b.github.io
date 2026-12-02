@@ -34,9 +34,21 @@ if sslmode not in {"require", "verify-ca", "verify-full"}:
     raise SystemExit("Production database TLS mode must be require or stronger.")
 
 host = uri.hostname
-port = str(uri.port or 5432)
+parsed_port = uri.port
+if parsed_port == 0:
+    raise SystemExit("PostgreSQL port must be between 1 and 65535.")
+port = str(parsed_port or 5432)
 username = unquote(uri.username)
 password = unquote(uri.password)
+
+project_ref = "snpdhynodoetuknfvpob"
+direct_host = f"db.{project_ref}.supabase.co"
+is_project_pooler = host.endswith(".pooler.supabase.com") and username.endswith(f".{project_ref}")
+if host != direct_host and not is_project_pooler:
+    raise SystemExit("Connection host is not an approved endpoint for the target Supabase project.")
+if database != "postgres":
+    raise SystemExit("Only the target Supabase project's postgres database is allowed.")
+
 fields = (host, port, database, username, password)
 if any(any(ch in field for ch in "\r\n\x00") for field in fields):
     raise SystemExit("Connection fields contain a forbidden control character.")
