@@ -25,7 +25,7 @@ function safeBody(result) {
   for (const key of ['code', 'statusCode', 'status', 'error', 'message', 'details', 'hint']) {
     if (typeof data[key] === 'string') allowed[key] = data[key]
       .replace(/Bearer\s+[^\s]+/gi, 'Bearer [REDACTED]')
-      .replace(/(?:https?:\/\/[^\s"'<>]+)?\/storage\/v1\/object\/sign\/[^\s"'<>]+/g, '[REDACTED_SIGNED_URL]')
+      .replace(/(?:https?:\/\/[^/\s"'<>]+)?\/(?:storage\/v1\/)?object\/sign\/[^\s"'<>]+/g, '[REDACTED_SIGNED_URL]')
       .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, '[REDACTED_POSTGRES_URI]')
       .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED_JWT]')
       .replace(/(token|signature|apikey|password)=([^&\s]+)/gi, '$1=[REDACTED]')
