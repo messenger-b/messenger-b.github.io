@@ -426,7 +426,20 @@ jobs:
           logs_dir="$root/logs"
           private_dir="$root/private"
           pr_source="$GITHUB_WORKSPACE/pr-source"
-          mkdir -p "$logs_dir" "$private_dir"
+          local_project="$RUNNER_TEMP/alce-local-project"
+          mkdir -p "$logs_dir" "$private_dir" "$local_project/supabase/migrations"
+          cat > "$local_project/supabase/config.toml" <<'TOML'
+          project_id = "alcevalidation"
+
+          [db]
+          major_version = 17
+
+          [db.migrations]
+          enabled = false
+
+          [db.seed]
+          enabled = false
+          TOML
 
           actual_pr_sha="$(git -C "$pr_source" rev-parse HEAD)"
           [[ "$actual_pr_sha" == "$EXPECTED_PR_SHA" ]] || {
@@ -438,6 +451,7 @@ jobs:
           # Local disposable stack only. Do not use db start/reset: the public
           # schema snapshot is the baseline; only the two target migrations run.
           sql_network=""
+          stack_network=""
           db_container=""
           e2e_network=""
           kong_container=""
@@ -450,16 +464,23 @@ jobs:
               docker network disconnect "$sql_network" "$db_container" >/dev/null 2>&1 || true
               docker network rm "$sql_network" >/dev/null 2>&1 || true
             fi
-            supabase stop --no-backup >/dev/null 2>&1 || true
+            (cd "$local_project" && supabase stop --no-backup >/dev/null 2>&1) || true
+            for network in "$e2e_network" "$sql_network" "$stack_network"; do
+              if [[ -n "$network" ]]; then docker network rm "$network" >/dev/null 2>&1 || true; fi
+            done
           }
           trap cleanup_alce_validation EXIT
 
-          if ! supabase start >"$private_dir/local-stack-start.stdout" 2>"$private_dir/local-stack-start.stderr"; then
+          if ! (cd "$local_project" && supabase start -x realtime,studio,imgproxy,mailpit,postgres-meta,edge-runtime,logflare,vector,supavisor) >"$private_dir/local-stack-start.stdout" 2>"$private_dir/local-stack-start.stderr"; then
             echo "::error::Local Supabase stack failed to start; raw startup output is not published."
             exit 1
           fi
+          if grep -Eiq 'Applying migration|Seeding data' "$private_dir/local-stack-start.stdout" "$private_dir/local-stack-start.stderr"; then
+            echo "::error::Local stack unexpectedly attempted project migrations or seed data; aborting."
+            exit 1
+          fi
 
-          if ! supabase status -o env >"$private_dir/local-supabase.env" 2>"$private_dir/local-status.stderr"; then
+          if ! (cd "$local_project" && supabase status -o env) >"$private_dir/local-supabase.env" 2>"$private_dir/local-status.stderr"; then
             echo "::error::Could not read local Supabase connection settings; raw output is not published."
             exit 1
           fi
@@ -506,6 +527,10 @@ jobs:
 
           psql_local -f "$private_dir/public-schema-local.sql" \
             > "$logs_dir/00-restore-public-schema.log" 2>&1
+          psql_local -c "insert into storage.buckets (id, name, public, file_size_limit) values ('alce-private', 'alce-private', false, 10485760) on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit" \
+            > "$logs_dir/00a-create-private-alce-bucket.log" 2>&1
+          psql_local -c "create extension if not exists pgtap with schema extensions" \
+            > "$logs_dir/00b-enable-pgtap.log" 2>&1
 
           # Apply target migrations in timestamp order, only to the local DB.
           # All SQL files from the PR are untrusted code. Never pass them to
@@ -538,8 +563,44 @@ jobs:
             echo "::error::Expected exactly one original Supabase Docker network for DB."
             exit 1
           fi
+          supabase_network="${db_networks[0]}"
+          mapfile -t stack_containers < <(docker network inspect "$supabase_network" | jq -r '.[0].Containers[]?.Name')
+          if [[ "${#stack_containers[@]}" -lt 4 ]]; then
+            echo "::error::Expected DB, Kong, Auth, Storage and PostgREST containers on the Supabase network."
+            exit 1
+          fi
+          for prefix in db kong auth storage rest; do
+            if ! printf '%s\\n' "${stack_containers[@]}" | grep -Eq "^supabase_${prefix}_"; then
+              echo "::error::Required local Supabase service container $prefix is missing."
+              exit 1
+            fi
+          done
+
+          # Move the complete local stack onto an internal-only network. This
+          # prevents SQL executed by the disposable DB superuser from reaching
+          # the public Internet through the original Docker bridge.
+          stack_network="alce-stack-internal-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker network create --driver bridge --internal "$stack_network" > "$logs_dir/stack-network-create.txt"
+          for container in "${stack_containers[@]}"; do
+            mapfile -t aliases < <(docker inspect "$container" | jq -r --arg net "$supabase_network" '.[0].NetworkSettings.Networks[$net].Aliases[]?')
+            connect_args=()
+            for alias in "${aliases[@]}"; do
+              if [[ -n "$alias" ]]; then connect_args+=(--alias "$alias"); fi
+            done
+            docker network connect "${connect_args[@]}" "$stack_network" "$container"
+          done
+          for container in "${stack_containers[@]}"; do
+            docker network disconnect "$supabase_network" "$container"
+          done
+          docker network inspect "$stack_network" | jq -e \
+            --argjson count "${#stack_containers[@]}" \
+            '.[0].Internal == true and (.Containers | length) == $count' \
+            > "$logs_dir/stack-network-inspection.json"
+
+          # Run untrusted PR SQL with the database as the only network peer.
           sql_network="alce-sql-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           docker network create --driver bridge --internal "$sql_network" > "$logs_dir/sql-network-create.txt"
+          docker network disconnect "$stack_network" "$db_container"
           docker network connect --alias db "$sql_network" "$db_container"
           docker network inspect "$sql_network" | jq -e \
             --arg db "$db_container" \
@@ -622,17 +683,6 @@ jobs:
           run_pr_sql 02-pr15-reviewer-scope-migration "supabase/migrations/20261201190000_alce_reviewer_single_service_scope.sql"
           run_pr_sql 03-local-auth-and-storage-support "supabase/tests/support/alce_storage_insert_policy.sql"
 
-          curl --fail-with-body --silent --show-error \
-            -X POST "$API_URL/storage/v1/bucket" \
-            -H "apikey: $SERVICE_ROLE_KEY" \
-            -H "Authorization: Bearer $SERVICE_ROLE_KEY" \
-            -H "Content-Type: application/json" \
-            --data '{"id":"alce-private","name":"alce-private","public":false,"file_size_limit":10485760}' \
-            > "$logs_dir/04-create-private-alce-bucket.json"
-
-          psql_local -c "create extension if not exists pgtap with schema extensions;" \
-            > "$logs_dir/05-enable-pgtap.log" 2>&1
-
           run_pgtap() {
             local name="$1"
             local expected="$2"
@@ -662,7 +712,7 @@ jobs:
               return 1
             fi
 
-            printf '%s: %s/%s passed, 0 failed\\n' "$name" "$ok_count" "$expected" \
+            printf '%s: %s/%s passed, 0 failed\n' "$name" "$ok_count" "$expected" \
               | tee -a "$logs_dir/test-summary.txt"
           }
 
@@ -670,6 +720,17 @@ jobs:
           run_pgtap alce-event-log 15 alce_event_log_behavior.sql
           run_pgtap alce-reviewer-scope 8 alce_reviewer_single_service_scope.sql
           echo "pgTAP total: 64/64 passed" | tee -a "$logs_dir/test-summary.txt"
+
+          # Restore all local Supabase services to their private internal network.
+          docker network disconnect "$sql_network" "$db_container"
+          docker network connect --alias db "$stack_network" "$db_container"
+          docker network rm "$sql_network"
+          sql_network=""
+          docker network inspect "$stack_network" | jq -e \
+            --arg db "$db_container" \
+            '.[0].Internal == true
+             and ([.Containers[] | select(.Name == $db)] | length) == 1' \
+            > "$logs_dir/stack-network-db-reconnected.json"
 
           # Run untrusted PR JavaScript in a locked-down container. Only the
           # read-only PR checkout is mounted; schema dump, runner temp, Docker socket,
