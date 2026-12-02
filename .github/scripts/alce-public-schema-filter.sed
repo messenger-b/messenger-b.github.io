@@ -1,4 +1,4 @@
-s/^\(un\)?restrict .*$/-- &/
+s/^\\(un)?restrict .*$/-- &/
 s/^CREATE PUBLICATION "supabase_realtime/-- &/
 s/^ALTER PUBLICATION "supabase_realtime_/-- &/
 s/^CREATE EVENT TRIGGER /-- &/
