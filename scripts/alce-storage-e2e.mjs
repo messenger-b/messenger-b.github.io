@@ -263,7 +263,7 @@ await new Promise(resolve => setTimeout(resolve, 3000));
 const expiredFetch = await signedFetch(expiring);
 checkHttp('Signed URL expires after its TTL', expiredFetch, (r) => !r.ok && [400, 403, 404].includes(r.status) && typeof r.text === 'string' && r.text.length > 0, 'HTTP 400/403/404 with a non-empty error body after expiry');
 
-const renewed = await signedUrl(reviewerB, path1, 60);
+const renewed = await signedUrl(reviewerB, path1, 300);
 checkHttp('Authorized reviewer obtains a renewed signed URL', renewed, (r) => r.status === 200 && Boolean(r.data?.signedURL || r.data?.signedUrl), 'HTTP 200; response URL is redacted');
 const renewedFetch = await signedFetch(renewed);
 assertDocumentRead('Renewed signed URL downloads the expected synthetic PDF', renewedFetch);
