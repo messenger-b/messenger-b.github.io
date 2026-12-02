@@ -226,7 +226,7 @@ jobs:
           from pathlib import Path
           value = Path(os.environ["ERROR_FILE"]).read_text(errors="replace")
           value = value.replace(os.environ.get("ALCE_SCHEMA_DUMP_DB_URL", ""), "[REDACTED_DB_URI]")
-          value = re.sub(r"postgres(?:ql)?://[^\s\"'<>]+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
+          value = re.sub(r"postgres(?:ql)?://\S+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
           print(value[-3000:])
           PY
             echo "::error::Could not read the production migration ledger; connection data was redacted."
@@ -255,7 +255,7 @@ jobs:
           from pathlib import Path
           value = Path(os.environ["ERROR_FILE"]).read_text(errors="replace")
           value = value.replace(os.environ.get("ALCE_SCHEMA_DUMP_DB_URL", ""), "[REDACTED_DB_URI]")
-          value = re.sub(r"postgres(?:ql)?://[^\\s\\"'<>]+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
+          value = re.sub(r"postgres(?:ql)?://\S+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
           print(value[-3000:])
           PY
             echo "::error::Could not capture production extension metadata; connection data was redacted."
@@ -275,7 +275,7 @@ jobs:
           from pathlib import Path
           value = Path(os.environ["ERROR_FILE"]).read_text(errors="replace")
           value = value.replace(os.environ.get("ALCE_SCHEMA_DUMP_DB_URL", ""), "[REDACTED_DB_URI]")
-          value = re.sub(r"postgres(?:ql)?://[^\s\"'<>]+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
+          value = re.sub(r"postgres(?:ql)?://\S+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
           print(value[-3000:])
           PY
             echo "::error::Schema-only dump failed; connection data was redacted."
