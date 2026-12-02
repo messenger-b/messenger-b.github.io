@@ -38,6 +38,7 @@ jobs:
           node --check icons.js
           node --check message-grouping.js
           node --check oauth/consent.js
+          node --check supabase-bridge.js
           node --check scripts/alce-storage-e2e.mjs
           node --check sw.js
 
