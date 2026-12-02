@@ -419,5 +419,9 @@ checkHttp(
   'HTTP 403 with SQLSTATE 42501',
 );
 
+const expectedAssertionCount = 44;
+if (assertionCount !== expectedAssertionCount) {
+  throw new Error(`HTTP assertion count mismatch: expected ${expectedAssertionCount}, got ${assertionCount}`);
+}
 console.log(`ALCE_HTTP_ASSERTIONS=${assertionCount}`);
 console.log('ALCE_STORAGE_E2E_RESULT=PASS');
