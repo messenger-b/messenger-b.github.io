@@ -493,9 +493,9 @@ jobs:
             exit 1
           fi
           kong_container="${kong_containers[0]}"
-          supabase_network="$(docker inspect -f '{{range $name, $network := .NetworkSettings.Networks}}{{$name}}{{end}}' "$kong_container")"
-          if [[ "$supabase_network" != supabase_network_* ]]; then
-            echo "::error::Unexpected local Supabase Docker network; container E2E aborted."
+          mapfile -t supabase_networks < <(docker inspect -f '{{json .NetworkSettings.Networks}}' "$kong_container" | jq -r 'keys[]')
+          if [[ "${#supabase_networks[@]}" -ne 1 || "${supabase_networks[0]}" != supabase_network_* ]]; then
+            echo "::error::Expected exactly one original Supabase Docker network for Kong; container E2E aborted."
             exit 1
           fi
 
@@ -505,6 +505,12 @@ jobs:
           e2e_network="alce-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           docker network create --driver bridge --internal "$e2e_network" > "$logs_dir/e2e-network-create.txt"
           docker network connect --alias kong "$e2e_network" "$kong_container"
+          docker network inspect "$e2e_network" | jq -e \
+            --arg kong "$kong_container" \
+            '.[0].Internal == true
+             and (.Containers | length) == 1
+             and ([.Containers[] | select(.Name == $kong)] | length) == 1' \
+            > "$logs_dir/e2e-network-inspection.json"
           e2e_api_url="http://kong:8000"
 
           e2e_env="$private/e2e-local.env"
