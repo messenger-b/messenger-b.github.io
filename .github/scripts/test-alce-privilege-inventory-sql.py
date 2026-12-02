@@ -66,18 +66,29 @@ def main() -> None:
             IMAGE,
         ])
         started = True
-        ready = False
-        for _ in range(60):
+        ready_streak = 0
+        for _ in range(90):
+            # The official image briefly starts a bootstrap postmaster during
+            # initialization. pg_isready can report that temporary server as
+            # ready immediately before it is shut down. Require three stable
+            # successful SQL probes against the final server instead.
             result = subprocess.run(
-                ["docker", "exec", "-u", "postgres", name, "pg_isready", "-U", "postgres"],
+                [
+                    "docker", "exec", "-u", "postgres", name,
+                    "psql", "-X", "-qAt", "-U", "postgres", "-d", "postgres",
+                    "-c", "SELECT 1",
+                ],
                 text=True, capture_output=True,
             )
-            if result.returncode == 0:
-                ready = True
-                break
+            if result.returncode == 0 and result.stdout.strip() == "1":
+                ready_streak += 1
+                if ready_streak >= 3:
+                    break
+            else:
+                ready_streak = 0
             time.sleep(1)
-        if not ready:
-            raise RuntimeError("isolated PostgreSQL fixture did not become ready")
+        if ready_streak < 3:
+            raise RuntimeError("isolated PostgreSQL fixture did not reach stable SQL readiness")
 
         setup = """
         CREATE ROLE synthetic_readonly NOLOGIN;
