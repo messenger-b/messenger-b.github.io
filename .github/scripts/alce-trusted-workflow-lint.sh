@@ -263,6 +263,9 @@ for filename, expected in plans.items():
     if not path.exists():
         continue
     content = path.read_text()
+    # main still has the legacy DO-block check; only validate its pgTAP replacement.
+    if "create extension if not exists pgtap" not in content.lower():
+        continue
     match = re.search(r"extensions\.plan\((\d+)\)", content)
     actual = len(pattern.findall(content))
     if not match or int(match.group(1)) != expected or actual != expected:
