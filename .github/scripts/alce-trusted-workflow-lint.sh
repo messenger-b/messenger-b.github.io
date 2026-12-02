@@ -166,7 +166,12 @@ fi
 grep -qF 'unset ALCE_SCHEMA_DUMP_DB_URL' "$file"
 grep -qF -- '--env-file "$private_dir/production-connection.env"' "$file"
 grep -qF "psql --version" "$file"
-grep -qF 'cat "$private_dir/public-schema-local.sql" | docker run --rm --interactive' "$file"
+grep -qF 'docker run --rm --interactive' "$file"
+grep -qF '< "$private_dir/public-schema-local.sql" > "$logs_dir/00-restore-public-schema.log" 2>&1' "$file"
+if grep -qF 'cat "$private_dir/public-schema-local.sql" | docker run' "$file"; then
+  echo "::error::Avoid SC2002; feed the restore client using shell input redirection."
+  exit 1
+fi
 grep -qF 'psql --no-password "$@"' "$file"
 grep -qF 'psql -X -v ON_ERROR_STOP=1 --no-password "$DB_URL" -f -' "$file"
 grep -qF 'rm -f "$private_dir/production.pgpass" "$private_dir/production-connection.env"' "$file"

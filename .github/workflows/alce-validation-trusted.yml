@@ -1077,7 +1077,7 @@ jobs:
             echo "::error::Schema restore requires the pinned PostgreSQL 17.12 psql client."
             exit 1
           }
-          if ! cat "$private_dir/public-schema-local.sql" | docker run --rm --interactive \
+          if ! docker run --rm --interactive \
             --network host \
             --read-only \
             --cap-drop=ALL \
@@ -1091,7 +1091,7 @@ jobs:
             sh -ec '
               test "$(psql --version)" = "psql (PostgreSQL) 17.12"
               psql -X -v ON_ERROR_STOP=1 --no-password "$DB_URL" -f -
-            ' > "$logs_dir/00-restore-public-schema.log" 2>&1; then
+            ' < "$private_dir/public-schema-local.sql" > "$logs_dir/00-restore-public-schema.log" 2>&1; then
             echo "::error::Schema restore from runner stdin into disposable local database failed."
             exit 1
           fi
