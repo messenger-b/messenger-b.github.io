@@ -910,7 +910,7 @@ jobs:
             exit 1
           fi
           # Fail closed if any raw credential-like value survived sanitization.
-          if grep -Eiq 'eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|postgres(ql)?://[^[:space:]"<>]+|Bearer[[:space:]]+[A-Za-z0-9._~-]{20,}|(/storage/v1/)?object/sign/[^[:space:]"<>]+' "$logs_dir"/*; then
+          if grep -Eiq 'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|postgres(ql)?://[^[:space:]"<>]+|Bearer[[:space:]]+[A-Za-z0-9._~-]{20,}|(/storage/v1/)?object/sign/[^[:space:]"<>]+|[A-Za-z0-9+/_-]{120,}={0,2}' "$logs_dir"/*; then
             echo "::error::Sanitized test logs still contain a credential or signed-object URL pattern."
             exit 1
           fi
