@@ -261,7 +261,7 @@ jobs:
             echo "::error::Could not verify least-privilege profile; production dump aborted."
             exit 1
           fi
-          if [[ "$credential_profile" != "f" ]]; then
+          if [[ "$credential_profile" != "false" ]]; then
             echo "::error::Production snapshot credential is privileged or inherits a prohibited role. Dump aborted."
             exit 1
           fi
