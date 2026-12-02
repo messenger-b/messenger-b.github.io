@@ -95,6 +95,15 @@ jobs:
           # Both trusted and PR-source checkouts must disable credential persistence.
           test "$(grep -cF 'persist-credentials: false' "$file")" -eq 2
 
+          # The production dump uses a checked-in, auditable sed filter file;
+          # syntax-check the filter before any privileged run is possible.
+          filter=".github/scripts/alce-public-schema-filter.sed"
+          test -s "$filter"
+          sed -E -f "$filter" /dev/null >/dev/null
+          grep -qF 'sed -E -f /filter/schema-filter.sed' "$file"
+          grep -qF -- '--volume "$schema_dir:/dump:rw"' "$file"
+          grep -qF -- '--volume "$GITHUB_WORKSPACE/.github/scripts/alce-public-schema-filter.sed:/filter/schema-filter.sed:ro"' "$file"
+
           # Production dump must use pinned pg_dump directly; the Supabase CLI
           # db dump pipeline contains --role postgres / SET ROLE escalation.
           test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -eq 1
