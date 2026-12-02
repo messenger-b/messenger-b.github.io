@@ -866,7 +866,7 @@ jobs:
             > "$logs_dir/e2e-network-inspection.json"
           e2e_api_url="http://kong:8000"
 
-          e2e_env="$private/e2e-local.env"
+          e2e_env="$private_dir/e2e-local.env"
           {
             printf 'API_URL=%s\n' "$e2e_api_url"
             printf 'ANON_KEY=%s\n' "$ANON_KEY"
@@ -890,13 +890,13 @@ jobs:
             --env-file "$e2e_env" \
             node:22.16.0-bookworm-slim@sha256:048ed02c5fd52e86fda6fbd2f6a76cf0d4492fd6c6fee9e2c463ed5108da0e34 \
             node scripts/alce-storage-e2e.mjs \
-            > "$private/storage-http-e2e.raw.log" 2>&1
+            > "$private_dir/storage-http-e2e.raw.log" 2>&1
           http_status=$?
           set -e
           rm -f "$e2e_env"
 
-          sanitize_log "$private/storage-http-e2e.raw.log" "$logs_dir/storage-http-e2e.log"
-          rm -f "$private/storage-http-e2e.raw.log"
+          sanitize_log "$private_dir/storage-http-e2e.raw.log" "$logs_dir/storage-http-e2e.log"
+          rm -f "$private_dir/storage-http-e2e.raw.log"
 
           if [[ "$http_status" -ne 0 ]]; then
             echo "::error::Storage HTTP E2E failed. Only sanitized output is retained."
