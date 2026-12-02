@@ -65,6 +65,8 @@ jobs:
           grep -qF 'pg_dump --schema-only --schema=public --quote-all-identifiers --no-password' "$file"
           grep -qF "pg_dump (PostgreSQL) 17.12" "$file"
           grep -qF "credential_profile" "$file"
+          grep -qF 'REDACTED_LONG_TOKEN' "$file"
+          grep -qF 'REDACTED_SIGNED_URL' "$file"
           grep -qF "rolbypassrls" "$file"
           grep -qF "pg_has_role(current_user,'postgres','MEMBER')" "$file"
           grep -qF "pg_has_role(current_user,'service_role','MEMBER')" "$file"
