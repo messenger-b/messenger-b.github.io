@@ -43,6 +43,11 @@ run_blocks.each_with_index do |script, index|
     undefined.each { |diagnostic| warn "SC2154 #{diagnostic["file"]}:#{diagnostic["line"]}: #{diagnostic["message"]}" }
     abort "Undefined shell variables detected in trusted workflow run block #{index + 1}"
   end
+  useless_cat = diagnostics.select { |diagnostic| diagnostic["code"] == 2002 }
+  unless useless_cat.empty?
+    useless_cat.each { |diagnostic| warn "SC2002 #{diagnostic["file"]}:#{diagnostic["line"]}: #{diagnostic["message"]}" }
+    abort "Useless cat detected in trusted workflow run block #{index + 1}"
+  end
 
   script.scan(/<<'PY'\n(.*?)^PY[ \t]*$/m).flatten.each_with_index do |python, py_index|
     _stdout, stderr, status = Open3.capture3("python3", "-c", "import ast,sys; ast.parse(sys.stdin.read())", stdin_data: python)
@@ -172,6 +177,8 @@ if grep -qF 'least_privilege_no_user_table_select_pass' "$file"; then
   echo "::error::Classifier PASS marker must never be overwritten by workflow."
   exit 1
 fi
+# SC2002 is explicitly fatal; never suppress or ignore the useless-cat diagnostic.
+grep -qF 'diagnostic["code"] == 2002' "$file"
 # Production credentials are not argv, host shell exports or Docker bind mounts.
 grep -qF 'unset ALCE_SCHEMA_DUMP_DB_URL' "$file"
 grep -qF -- '--env-file "$private_dir/production-connection.env"' "$file"
