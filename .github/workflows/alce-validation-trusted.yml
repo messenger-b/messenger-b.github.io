@@ -255,7 +255,20 @@ jobs:
                           or pg_has_role(current_user,'pg_write_all_data','MEMBER')
                           or pg_has_role(current_user,'pg_read_server_files','MEMBER')
                           or pg_has_role(current_user,'pg_write_server_files','MEMBER')
-                          or pg_has_role(current_user,'pg_execute_server_program','MEMBER'))::text
+                          or pg_has_role(current_user,'pg_execute_server_program','MEMBER')
+                          or pg_has_role(current_user,'pg_monitor','MEMBER')
+                          or pg_has_role(current_user,'pg_read_all_settings','MEMBER')
+                          or pg_has_role(current_user,'pg_read_all_stats','MEMBER')
+                          or exists (
+                            select 1
+                            from pg_catalog.pg_class c
+                            join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+                            where c.relkind in ('r','p','v','m','f')
+                              and n.nspname not in ('pg_catalog','information_schema')
+                              and not (n.nspname = 'supabase_migrations' and c.relname = 'schema_migrations')
+                              and n.nspname not like 'pg_toast%'
+                              and pg_catalog.has_table_privilege(current_user, c.oid, 'SELECT')
+                          ))::text
                   from pg_roles r where r.rolname = current_user" \
               "$ALCE_SCHEMA_DUMP_DB_URL" 2>"$private_dir/credential-profile.stderr")"; then
             echo "::error::Could not verify least-privilege profile; production dump aborted."
@@ -265,7 +278,20 @@ jobs:
             echo "::error::Production snapshot credential is privileged or inherits a prohibited role. Dump aborted."
             exit 1
           fi
-          echo "production_snapshot_credential_profile=least_privilege_pass" > "$logs_dir/credential-profile.txt"
+          echo "production_snapshot_credential_profile=least_privilege_no_user_table_select_pass" > "$logs_dir/credential-profile.txt"
+
+          server_major=""
+          if ! server_major="$(psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
+              -c "select current_setting('server_version_num')::integer / 10000" \
+              "$ALCE_SCHEMA_DUMP_DB_URL" 2>"$private_dir/server-version.stderr")"; then
+            echo "::error::Could not verify production PostgreSQL major version; dump aborted."
+            exit 1
+          fi
+          if [[ "$server_major" != "17" ]]; then
+            echo "::error::Production PostgreSQL major version differs from the pinned pg_dump client major 17."
+            exit 1
+          fi
+          echo "production_postgres_major=$server_major" > "$logs_dir/production-server-version.txt"
 
           extension_manifest="$logs_dir/production-extensions.txt"
           extension_error="$private_dir/production-extensions.stderr"
