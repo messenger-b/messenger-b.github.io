@@ -64,6 +64,11 @@ jobs:
           test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -eq 1
           grep -qF 'pg_dump --schema-only --schema=public --quote-all-identifiers --no-password' "$file"
           grep -qF "pg_dump (PostgreSQL) 17.12" "$file"
+          grep -qF "credential_profile" "$file"
+          grep -qF "rolbypassrls" "$file"
+          grep -qF "pg_has_role(current_user,'postgres','MEMBER')" "$file"
+          grep -qF "pg_has_role(current_user,'service_role','MEMBER')" "$file"
+          grep -qF 'if [[ "$credential_profile" != "false" ]]; then' "$file"
           if grep -Eq '^[[:space:]]+supabase db dump|^[[:space:]]+--role "postgres"' "$file"; then
             echo "::error::Schema dump must not invoke CLI SET ROLE postgres."
             exit 1
