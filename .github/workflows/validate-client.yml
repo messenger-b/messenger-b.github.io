@@ -61,7 +61,7 @@ jobs:
           test "$(grep -cF 'secrets.ALCE_SCHEMA_DUMP_DB_URL' "$file")" -eq 1
           # Never use the Supabase CLI db dump pipeline here: v3.5.0 adds
           # pg_dump --role postgres, which issues SET ROLE postgres.
-          test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -eq 1
+          test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -eq 2
           grep -qF 'pg_dump --schema-only --schema=public --quote-all-identifiers --no-password' "$file"
           grep -qF "pg_dump (PostgreSQL) 17.12" "$file"
           grep -qF "credential_profile" "$file"
@@ -69,6 +69,17 @@ jobs:
           grep -qF "pg_has_role(current_user,'postgres','MEMBER')" "$file"
           grep -qF "pg_has_role(current_user,'service_role','MEMBER')" "$file"
           grep -qF 'if [[ "$credential_profile" != "false" ]]; then' "$file"
+          grep -qF "has_table_privilege(current_user, c.oid, 'SELECT')" "$file"
+          grep -qF "least_privilege_no_user_table_select_pass" "$file"
+          grep -qF "current_setting('server_version_num')" "$file"
+          grep -qF 'project_id = "alcevalidation"' "$file"
+          grep -qF 'supabase start -x realtime,studio,imgproxy,mailpit,postgres-meta,edge-runtime,logflare,vector,supavisor' "$file"
+          grep -qF 'docker network create --driver bridge --internal "$stack_network"' "$file"
+          grep -qF 'docker network disconnect "$supabase_network" "$container"' "$file"
+          grep -qF 'docker network disconnect "$stack_network" "$db_container"' "$file"
+          grep -qF 'docker network connect --alias db "$sql_network" "$db_container"' "$file"
+          grep -qF 'docker network connect "${db_stack_connect_args[@]}" "$stack_network" "$db_container"' "$file"
+          grep -qF 'docker network inspect "$stack_network"' "$file"
           if grep -Eq '^[[:space:]]+supabase db dump|^[[:space:]]+--role "postgres"' "$file"; then
             echo "::error::Schema dump must not invoke CLI SET ROLE postgres."
             exit 1
@@ -91,6 +102,16 @@ jobs:
             }
             END { if (bad || count != 4) exit 1 }
           ' "$file"
+
+          # All actions in the non-privileged validator are pinned too.
+          client_file=".github/workflows/validate-client.yml"
+          awk '
+            /^[[:space:]]*uses:/ {
+              count++
+              if ($2 !~ /^[^@]+@[0-9a-f]{40}$/) bad=1
+            }
+            END { if (bad || count != 2) exit 1 }
+          ' "$client_file"
 
           # Both trusted and PR-source checkouts must disable credential persistence.
           test "$(grep -cF 'persist-credentials: false' "$file")" -eq 2
@@ -120,7 +141,7 @@ jobs:
 
           # Production dump must use pinned pg_dump directly; the Supabase CLI
           # db dump pipeline contains --role postgres / SET ROLE escalation.
-          test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -eq 1
+          test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -eq 2
           grep -qF 'pg_dump --schema-only --schema=public --quote-all-identifiers --no-password' "$file"
           grep -qF "pg_dump (PostgreSQL) 17.12" "$file"
           if grep -Eq '^[[:space:]]+supabase db dump|^[[:space:]]+--role "postgres"' "$file"; then
@@ -159,7 +180,7 @@ jobs:
           grep -qF 'docker network rm "$e2e_network"' "$file"
           test "$(grep -cF 'docker network connect --alias kong "$e2e_network" "$kong_container"' "$file")" -eq 1
           cleanup_line="$(grep -nF 'trap cleanup_alce_validation EXIT' "$file" | cut -d: -f1)"
-          start_line="$(grep -nF 'if ! supabase start' "$file" | cut -d: -f1)"
+          start_line="$(grep -nF 'if ! (cd "$local_project" && supabase start' "$file" | cut -d: -f1)"
           test -n "$cleanup_line" && test -n "$start_line"
           test "$cleanup_line" -lt "$start_line"
           if grep -qF -- '--network host' "$file" || grep -qF -- '--network "$supabase_network"' "$file"; then
