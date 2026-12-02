@@ -94,6 +94,7 @@ def main() -> None:
         CREATE SCHEMA supabase_migrations;
         CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);
         CREATE TABLE public.inventory_probe(id integer, value text);
+        INSERT INTO public.inventory_probe VALUES (1, repeat('x', 10000));
         GRANT USAGE ON SCHEMA public, supabase_migrations TO synthetic_readonly, synthetic_effective;
         GRANT SELECT ON TABLE supabase_migrations.schema_migrations TO synthetic_readonly, synthetic_effective;
         """
