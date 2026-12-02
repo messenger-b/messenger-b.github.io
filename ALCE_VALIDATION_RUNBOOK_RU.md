@@ -72,9 +72,10 @@ Workflow фиксирует migration baseline перед получением s
 В disposable local stack выполняется:
 
 1. Read-only проверка точного 20-элементного migration ledger (не только MAX(version)) и получение production extension manifest. Любое расхождение останавливает workflow до dump.
-2. Получение schema-only snapshot production `public`. Supabase CLI v3 использует явный `--remote`; dump не включает строки таблиц, custom roles или управляемые платформой схемы `auth`/ `storage`/ extensions.
-3. Проверка, что fresh local Supabase stack содержит те же extension names, schemas и versions, что production. При отсутствии или несовпадении хотя бы одного extension workflow останавливается; автоматическая подмена не выполняется.
-4. Восстановление snapshot в свежую локальную БД.
+2. Проверка credential profile: `rolsuper`, `rolbypassrls`, `rolcreatedb`, `rolcreaterole`, `rolreplication` должны быть false; учётная запись не должна быть участником `postgres`, `supabase_admin`, `service_role`, `pg_read_all_data`, `pg_write_all_data`, `pg_read_server_files`, `pg_write_server_files` или `pg_execute_server_program`. При неудаче snapshot не создаётся.
+3. Получение schema-only snapshot production `public` прямым `pg_dump` 17.12 в закреплённом Docker image digest. Используются `--schema-only --schema=public --quote-all-identifiers --no-password`, без `--role postgres` и без `SET ROLE`. Ownership и ACL metadata сохраняются; snapshot хранится только во временной директории runner.
+4. Проверка, что fresh local Supabase stack содержит те же extension names, schemas и versions, что production. При отсутствии или несовпадении хотя бы одного extension workflow останавливается; автоматическая подмена не выполняется.
+5. Восстановление snapshot в свежую локальную БД.
 5. Применение миграции PR #16 `20261201131228_alce_event_log_and_assignment_guard.sql`.
 6. Применение миграции PR #15 `20261201190000_alce_reviewer_single_service_scope.sql`.
 7. Восстановление custom Auth trigger и Alce Storage INSERT policy в локальной базе; создание local private bucket `alce-private`.
@@ -165,3 +166,23 @@ Trusted workflow использует Supabase CLI v3.5.0, команда `supab
 5. cleanup trap установлен **до** `supabase start`, затем отсоединяет Kong, удаляет временную сеть и останавливает local stack даже при ошибке старта/тестирования.
 
 Статический lint проверяет создание internal network, единственное подключение Kong, использование только этой сети E2E контейнером, непривилегированного пользователя, отсутствие host networking и наличие cleanup до старта Supabase.
+
+
+## Дополнение: ограничения read-only snapshot credential
+
+Supabase CLI v3.5.0 для remote `db dump` передаёт `pg_dump --role postgres`. В PostgreSQL эта опция выполняет `SET ROLE`; она требует членства в целевой роли и даёт права этой роли. Это не подходит для read-only credential. Поэтому trusted workflow заменяет CLI dump на прямой pinned `pg_dump` 17.12 с `--schema-only --schema=public`, без `--role` и без повышения роли. Сохраняются штатные owner/ACL statements для локального restore.
+
+**Важный остаточный security trade-off:** `pg_dump` обычно получает `ACCESS SHARE` lock на таблицы, а PostgreSQL разрешает этот lock пользователю с привилегией `SELECT`. Поэтому даже при `--schema-only` snapshot principal может нуждаться в `SELECT` на всех public tables, которые входят в dump. Сам dump не содержит table rows, но такая учётная запись потенциально способна выполнять SELECT-запросы к данным согласно своим grants/RLS. Это не эквивалент "доступ только к метаданным".
+
+Production роли проверены read-only:
+- `supabase_read_only_user`: login=true, но `BYPASSRLS=true`, член `pg_read_all_data`, SELECT на все 20 public data objects — **не использовать**;
+- `supabase_etl_admin`: `BYPASSRLS=true`, член `pg_read_all_data`, SELECT на все 20 public data objects — **не использовать**;
+- `postgres` и `supabase_admin`: привилегированные — **не использовать**;
+- `authenticator`: член `service_role`, не подходит;
+- остальные inspected login roles не имеют SELECT на public objects и/или имеют системные полномочия.
+
+В текущем production catalog не подтверждён пригодный login principal: одновременно без `BYPASSRLS`/privileged membership и с требуемыми SELECT-grants для schema dump. Роль не создавалась, grants не менялись. Environment/secret не создавались и значение `ALCE_SCHEMA_DUMP_DB_URL` не запрашивалось.
+
+**Решение требуется от HEAD_CHAT до следующего этапа:** допустимо ли создавать/выдавать отдельный principal с минимально ограниченными SELECT grants для schema-only `pg_dump`, понимая, что credential теоретически имеет возможность читать разрешённые строки; либо требуется другой способ получения schema snapshot без SELECT privileges. До такого решения workflow не запускать. Никакие SELECT grants или роли автоматически не добавлять.
+
+Документация: [PostgreSQL pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html) описывает требования к read access и `--role`; [PostgreSQL LOCK](https://www.postgresql.org/docs/17/sql-lock.html) описывает, что `ACCESS SHARE` lock требует SELECT; [Supabase CLI v3.5.0 dump script](https://github.com/supabase/cli/blob/v3.5.0/apps/cli/src/commands/db/dump/dump.scripts.ts).
