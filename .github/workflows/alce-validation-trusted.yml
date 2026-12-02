@@ -538,17 +538,17 @@ jobs:
               if secret:
                   text = text.replace(secret, "[REDACTED_LOCAL_SECRET]")
           patterns = [
-              (r"Bearer\\s+[^\\s]+", "Bearer [REDACTED]"),
-              (r"eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
-              (r"postgres(?:ql)?://[^\\s\\"'<>]+", "[REDACTED_POSTGRES_URI]"),
-              (r"(?:https?://[^\\s\\"'<>]+)?/storage/v1/object/sign/[^\\s\\"'<>]+", "[REDACTED_SIGNED_URL]"),
-              (r"(?i)(token|signature|apikey|password)=([^&\\s]+)", r"\\1=[REDACTED]"),
-              (r"https?://[^\\s\\"'<>]+", "[REDACTED_URL]"),
-              (r"\\x1b\\[[0-9;]*[A-Za-z]", ""),
+              (r"Bearer\s+[^\\s]+", "Bearer [REDACTED]"),
+              (r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
+              (r"postgres(?:ql)?://[^\\s\"'<>]+", "[REDACTED_POSTGRES_URI]"),
+              (r"(?:https?://[^\\s\"'<>]+)?/storage/v1/object/sign/[^\\s\"'<>]+", "[REDACTED_SIGNED_URL]"),
+              (r"(?i)(token|signature|apikey|password)=([^&\\s]+)", r"\1=[REDACTED]"),
+              (r"https?://[^\\s\"'<>]+", "[REDACTED_URL]"),
+              (r"\x1b\[[0-9;]*[A-Za-z]", ""),
           ]
           for pattern, replacement in patterns:
               text = re.sub(pattern, replacement, text)
-          text = "".join(ch for ch in text if ch in "\\n\\r\\t" or ord(ch) >= 32)
+          text = "".join(ch for ch in text if ch in "\n\r\t" or ord(ch) >= 32)
           Path(clean_path).write_text(text)
           PY
           }
@@ -706,28 +706,8 @@ jobs:
           set -e
           rm -f "$e2e_env"
 
-          python3 - "$private/storage-http-e2e.raw.log" "$logs_dir/storage-http-e2e.log" <<'PY'
-          import os, re, sys
-          from pathlib import Path
-
-          raw_path, clean_path = sys.argv[1], sys.argv[2]
-          text = Path(raw_path).read_text(errors="replace")
-          for key in ("API_URL", "DB_URL", "ANON_KEY", "SERVICE_ROLE_KEY"):
-              secret = os.environ.get(key, "")
-              if secret:
-                  text = text.replace(secret, "[REDACTED_LOCAL_SECRET]")
-          patterns = [
-              (r"Bearer\s+[A-Za-z0-9._~+/\-=]+", "Bearer [REDACTED]"),
-              (r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
-              (r"postgres(?:ql)?://[^\s\"'<>]+", "[REDACTED_POSTGRES_URI]"),
-              (r"(?:https?://[^\s\"'<>]+)?/storage/v1/object/sign/[^\s\"'<>]+", "[REDACTED_SIGNED_URL]"),
-              (r"(?i)(token|signature|apikey|password)=([^&\s]+)", r"\1=[REDACTED]"),
-              (r"https?://[^\s\"'<>]+", "[REDACTED_URL]"),
-          ]
-          for pattern, replacement in patterns:
-              text = re.sub(pattern, replacement, text)
-          Path(clean_path).write_text(text)
-          PY
+          sanitize_log "$private/storage-http-e2e.raw.log" "$logs_dir/storage-http-e2e.log"
+          rm -f "$private/storage-http-e2e.raw.log"
 
           if [[ "$http_status" -ne 0 ]]; then
             echo "::error::Storage HTTP E2E failed. Only sanitized output is retained."
