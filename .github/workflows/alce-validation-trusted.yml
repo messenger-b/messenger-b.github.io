@@ -564,13 +564,18 @@ jobs:
             exit 1
           fi
           supabase_network="${db_networks[0]}"
+          mapfile -t db_stack_aliases < <(docker inspect "$db_container" | jq -r --arg net "$supabase_network" '.[0].NetworkSettings.Networks[$net].Aliases[]?')
+          db_stack_connect_args=()
+          for alias in "${db_stack_aliases[@]}"; do
+            if [[ -n "$alias" ]]; then db_stack_connect_args+=(--alias "$alias"); fi
+          done
           mapfile -t stack_containers < <(docker network inspect "$supabase_network" | jq -r '.[0].Containers[]?.Name')
           if [[ "${#stack_containers[@]}" -lt 4 ]]; then
             echo "::error::Expected DB, Kong, Auth, Storage and PostgREST containers on the Supabase network."
             exit 1
           fi
           for prefix in db kong auth storage rest; do
-            if ! printf '%s\\n' "${stack_containers[@]}" | grep -Eq "^supabase_${prefix}_"; then
+            if ! printf '%s\n' "${stack_containers[@]}" | grep -Eq "^supabase_${prefix}_"; then
               echo "::error::Required local Supabase service container $prefix is missing."
               exit 1
             fi
@@ -723,7 +728,7 @@ jobs:
 
           # Restore all local Supabase services to their private internal network.
           docker network disconnect "$sql_network" "$db_container"
-          docker network connect --alias db "$stack_network" "$db_container"
+          docker network connect "${db_stack_connect_args[@]}" "$stack_network" "$db_container"
           docker network rm "$sql_network"
           sql_network=""
           docker network inspect "$stack_network" | jq -e \
