@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 helper = Path(__file__).with_name("alce-prepare-pgpass.py")
-raw_uri = "postgresql://test%3Auser:p%3Ass%5C%2A%25word@db.example.invalid:5432/postgres?sslmode=require"
+raw_uri = "postgresql://test%3Auser:p%3Ass%5C%2A%25word@db.snpdhynodoetuknfvpob.supabase.co:5432/postgres?sslmode=require"
 
 with tempfile.TemporaryDirectory(prefix="alce-pgpass-test-") as directory:
     env = os.environ.copy()
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="alce-pgpass-test-") as directory:
     for line in envfile.read_text().splitlines():
         key, value = line.split("=", 1)
         assignments[key] = shlex.split(value)[0]
-    assert assignments["PGHOST"] == "db.example.invalid"
+    assert assignments["PGHOST"] == "db.snpdhynodoetuknfvpob.supabase.co"
     assert assignments["PGPORT"] == "5432"
     assert assignments["PGDATABASE"] == "postgres"
     assert assignments["PGUSER"] == "test:user"
@@ -61,3 +61,21 @@ for bad_query in ("sslmode=disable", "options=-c%20search_path%3Dpublic"):
         assert not (Path(directory) / "production.pgpass").exists()
 
 print("Production URI parser unit checks: PASS")
+
+for bad_uri in (
+    "postgresql://test:password@db.otherproject.supabase.co:5432/postgres?sslmode=require",
+    "postgresql://test:password@db.snpdhynodoetuknfvpob.supabase.co:5432/otherdb?sslmode=require",
+):
+    with tempfile.TemporaryDirectory(prefix="alce-pgpass-project-reject-") as directory:
+        env = os.environ.copy()
+        env["ALCE_SCHEMA_DUMP_DB_URL"] = bad_uri
+        env["PRIVATE_DIR"] = directory
+        result = subprocess.run(
+            [sys.executable, str(helper)],
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode != 0
+        assert bad_uri not in result.stdout + result.stderr
+        assert not (Path(directory) / "production.pgpass").exists()
