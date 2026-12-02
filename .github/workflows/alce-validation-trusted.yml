@@ -163,9 +163,9 @@ jobs:
           fi
 
           repository_secrets_json="$RUNNER_TEMP/alce-repository-secrets.json"
-          repository_secret_status="$(curl --silent --show-error --output "$repository_secrets_json" --write-out '%{http_code}' \\
-            -H "Authorization: Bearer $GH_TOKEN" \\
-            -H "Accept: application/vnd.github+json" \\
+          repository_secret_status="$(curl --silent --show-error --output "$repository_secrets_json" --write-out '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/secrets?per_page=100")"
           if [[ "$repository_secret_status" != "200" ]] || jq -e '
             any(.secrets[]; .name == "ALCE_SCHEMA_DUMP_DB_URL")
@@ -417,9 +417,9 @@ jobs:
               --cpus 1 \
               --tmpfs /tmp:rw,noexec,nosuid,size=32m \
               --user "$(id -u):$(id -g)" \
-              --env PGHOST --env PGPORT --env PGDATABASE --env PGUSER --env PGSSLMODE \\
-              --env PGPASSFILE=/run/secrets/production.pgpass \\
-              --volume "$private_dir/production.pgpass:/run/secrets/production.pgpass:ro" \\
+              --env PGHOST --env PGPORT --env PGDATABASE --env PGUSER --env PGSSLMODE \
+              --env PGPASSFILE=/run/secrets/production.pgpass \
+              --volume "$private_dir/production.pgpass:/run/secrets/production.pgpass:ro" \
               --volume "$schema_dir:/dump:rw" \
               --volume "$GITHUB_WORKSPACE/.github/scripts/alce-public-schema-filter.sed:/filter/schema-filter.sed:ro" \
               postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73 \
