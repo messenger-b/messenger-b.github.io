@@ -16,6 +16,77 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+      - name: Validate trusted workflow YAML and credential isolation
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          file=".github/workflows/alce-validation-trusted.yml"
+
+          # Ruby's standard Psych parser validates YAML syntax without requiring
+          # a third-party action or executing any content from the workflow.
+          ruby -e 'require "yaml"; YAML.load_file(ARGV.fetch(0))' "$file"
+
+          test "$(grep -c '^  workflow_dispatch:' "$file")" -eq 1
+          if grep -Eq '^  (pull_request|pull_request_target|workflow_run|push):' "$file"; then
+            echo "::error::Trusted workflow must remain manual-only."
+            exit 1
+          fi
+
+          # Exactly one Environment-secret reference, and it must be scoped to
+          # the isolated production schema dump step.
+          test "$(grep -cF 'secrets.ALCE_SCHEMA_DUMP_DB_URL' "$file")" -eq 1
+          test "$(grep -Ec '^[[:space:]]+ALCE_SCHEMA_DUMP_DB_URL: \$\{\{ secrets\.ALCE_SCHEMA_DUMP_DB_URL \}\}        with:
+          node-version: 20
+      - name: Parse all client JavaScript
+        run: |
+          node --check app.js
+          node --check config.js
+          node --check fcm-bridge.js
+          node --check homework-date.js
+          node --check icons.js
+          node --check message-grouping.js
+          node --check oauth/consent.js
+          node --check supabase-bridge.js
+          node --check sw.js
+      - name: Check password recovery flow and cache version
+        run: node --test scripts/recovery-flow.test.mjs
+ "$file")" -eq 1
+
+          # All external actions must be immutable full commit-SHA references.
+          awk '
+            /^[[:space:]]*uses:/ {
+              count++
+              if ($2 !~ /^[^@]+@[0-9a-f]{40}$/) bad=1
+            }
+            END { if (bad || count != 4) exit 1 }
+          ' "$file"
+
+          # Trusted and untrusted checkouts must both avoid persisted credentials.
+          test "$(grep -Ec '^[[:space:]]+persist-credentials: false        with:
+          node-version: 20
+      - name: Parse all client JavaScript
+        run: |
+          node --check app.js
+          node --check config.js
+          node --check fcm-bridge.js
+          node --check homework-date.js
+          node --check icons.js
+          node --check message-grouping.js
+          node --check oauth/consent.js
+          node --check supabase-bridge.js
+          node --check sw.js
+      - name: Check password recovery flow and cache version
+        run: node --test scripts/recovery-flow.test.mjs
+ "$file")" -eq 2
+
+          # The PR checkout must appear after the sole production credential step.
+          dump_line="$(grep -n 'ALCE_SCHEMA_DUMP_DB_URL: \$\{\{ secrets\.ALCE_SCHEMA_DUMP_DB_URL \}\}' "$file" | cut -d: -f1)"
+          pr_checkout_line="$(grep -n 'name: Check out exact PR source' "$file" | cut -d: -f1)"
+          test -n "$dump_line" && test -n "$pr_checkout_line"
+          test "$dump_line" -lt "$pr_checkout_line"
+
+          echo "Trusted workflow syntax and credential-boundary checks passed."
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
