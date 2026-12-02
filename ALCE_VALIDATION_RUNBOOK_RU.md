@@ -7,10 +7,10 @@
 ## Текущее состояние GitHub
 
 - PR #16 — код Alce hardening и тестовый набор: https://github.com/messenger-b/messenger-b.github.io/pull/16
-- PR #16 текущий HEAD на момент этой записи: `4836f79da02db58da2bef4af28ffb39aab69c349`. PR открыт, не слит.
+- PR #16 текущий HEAD на момент этой редакции: `7427eccbf10c978e20e61f28ec09fd8c145c67ba`. PR открыт, не слит.
 - PR #17 — отдельный Draft для trusted workflow: https://github.com/messenger-b/messenger-b.github.io/pull/17
 - PR #17 branch: `ci/alce-validation-trusted-workflow-20261202`; base main: `7dccf76441d2ccb31365af04a9cfea4ad6de8653`.
-- PR #17 содержит только `.github/workflows/alce-validation-trusted.yml`. Он ещё не слит и не запускался.
+- PR #17 содержит `.github/workflows/alce-validation-trusted.yml` и безопасный статический lint в `.github/workflows/validate-client.yml`. Он ещё не слит; privileged workflow не запускался.
 - Environment, secrets, repository labels не создавались. Production URI не запрашивался.
 
 ## Граница доверия workflow
@@ -48,27 +48,34 @@ Workflow с production secret не должен браться из YAML PR, к�
 
 Workflow фиксирует migration baseline перед получением snapshot. На момент последней read-only проверки production:
 
-- latest migration: `20261130210534`;
+- Последний applied version: `20261130210534`; точный проверенный ledger содержит 20 версий:
+  `20261130115748`, `20261130115827`, `20261130121359`, `20261130121459`, `20261130131730`, `20261130162632`, `20261130163132`, `20261130163344`, `20261130163409`, `20261130164339`, `20261130164626`, `20261130165046`, `20261130165333`, `20261130165845`, `20261130170520`, `20261130170753`, `20261130181002`, `20261130204602`, `20261130205017`, `20261130210534`;
 - PR #16 migration `20261201131228`: отсутствует;
 - PR #15 migration `20261201190000`: отсутствует;
+- версия `20261130181002` присутствует в production ledger, но её migration-файл отсутствует и в `main`, и в PR #16. Поэтому полная историческая миграционная цепочка из GitHub не воспроизводится clean-room;
+- `20261201000001_messenger_files_private_policies.sql` присутствует в `main`, но отсутствует в production migration ledger. Он относится к `messenger-files` и не входит в целевой Alce snapshot suite.
 - `alce_reviewers=0`, `alce_applications=0`, `alce_application_events=0`;
-- bucket `alce-private` — private.
+- bucket `alce-private` — private;
+- production extensions (исключая `plpgsql`): `pg_stat_statements` 1.11 в `extensions`, `pgcrypto` 1.3 в `extensions`, `supabase_vault` 0.3.2 в `vault`, `uuid-ossp` 1.1 в `extensions`;
+- public-объекты не принадлежат и не выдают ACL трём дополнительным production-ролям `pgbouncer`, `supabase_etl_admin`, `supabase_privileged_role`; public default privileges принадлежат только стандартным `postgres` и `supabase_admin`.
 
 В disposable local stack выполняется:
 
-1. Получение schema-only snapshot production `public`. Supabase CLI v3 использует явный `--remote`; dump не включает строки таблиц, custom roles или управляемые платформой схемы `auth`/ `storage`/ extensions.
-2. Восстановление snapshot в свежую локальную БД.
-3. Применение миграции PR #16 `20261201131228_alce_event_log_and_assignment_guard.sql`.
-4. Применение миграции PR #15 `20261201190000_alce_reviewer_single_service_scope.sql`.
-5. Восстановление custom Auth trigger и Alce Storage INSERT policy в локальной базе; создание local private bucket `alce-private`.
-6. Выполнение трёх pgTAP файлов:
+1. Read-only проверка точного 20-элементного migration ledger (не только MAX(version)) и получение production extension manifest. Любое расхождение останавливает workflow до dump.
+2. Получение schema-only snapshot production `public`. Supabase CLI v3 использует явный `--remote`; dump не включает строки таблиц, custom roles или управляемые платформой схемы `auth`/ `storage`/ extensions.
+3. Проверка, что fresh local Supabase stack содержит те же extension names, schemas и versions, что production. При отсутствии или несовпадении хотя бы одного extension workflow останавливается; автоматическая подмена не выполняется.
+4. Восстановление snapshot в свежую локальную БД.
+5. Применение миграции PR #16 `20261201131228_alce_event_log_and_assignment_guard.sql`.
+6. Применение миграции PR #15 `20261201190000_alce_reviewer_single_service_scope.sql`.
+7. Восстановление custom Auth trigger и Alce Storage INSERT policy в локальной базе; создание local private bucket `alce-private`.
+8. Выполнение трёх pgTAP файлов:
    - `alce_access_behavior.sql` — 41 assertion;
    - `alce_event_log_behavior.sql` — 15 assertions;
    - `alce_reviewer_single_service_scope.sql` — 8 assertions.
    
    Итого **64 pgTAP assertions**. Workflow проверяет полный TAP plan, последовательность номеров, точное число `ok`, отсутствие `not ok` и SQL errors.
-7. Выполнение `scripts/alce-storage-e2e.mjs` через локальные HTTP API Auth, PostgREST и Storage. Ожидается **44 HTTP assertions**; дополнительно проверяется итоговая строка `ALCE_HTTP_ASSERTIONS=44` и `ALCE_STORAGE_E2E_RESULT=PASS`.
-8. Остановка disposable stack. В artifact загружаются только логи.
+9. Выполнение `scripts/alce-storage-e2e.mjs` через локальные HTTP API Auth, PostgREST и Storage. Ожидается **44 HTTP assertions**; дополнительно проверяется итоговая строка `ALCE_HTTP_ASSERTIONS=44` и `ALCE_STORAGE_E2E_RESULT=PASS`.
+10. Остановка disposable stack. В artifact загружаются только логи.
 
 ### Покрытие HTTP E2E
 
@@ -106,3 +113,15 @@ Workflow фиксирует migration baseline перед получением s
 - Не сливать PR #16 и PR #17 без отдельных решений.
 
 AL-001 остаётся **OPEN**, пока HEAD_CHAT независимо не одобрит архитектуру trusted workflow, фактические SQL/HTTP logs и artifacts, все 64 pgTAP и 44 HTTP assertions не пройдут и результат не будет сопоставлен с решением владельца AL-002.
+
+
+## Дополнение SECURITY REVISION — статическая проверка trusted workflow
+
+- PR #17 Draft: https://github.com/messenger-b/messenger-b.github.io/pull/17
+- Текущий HEAD PR #17 после lint-усиления: `be49e1eecfd7a253e656450f493c03e6e99ee79d`.
+- Client validation run [46831270132](https://github.com/messenger-b/messenger-b.github.io/actions/runs/46831270132) — success. В job прошли YAML parsing trusted workflow, `bash -n` всех run-блоков, Python AST check heredoc-скриптов, проверка manual-only trigger, одного secret reference, четырёх full-SHA action refs, двух `persist-credentials: false` и порядка secret step до PR checkout.
+- Это статическая проверка структуры. Она не исполняет privileged workflow и не выполняет ни SQL, ни HTTP E2E.
+- В trusted workflow production migration baseline теперь сравнивается по полному списку из 20 версий, полученному read-only из текущей production БД. Дополнительно считывается manifest production extensions, а до restore проверяется совпадение имён, схем и версий расширений в локальном Supabase stack.
+- Текущий полный ledger фиксирует missing source migration `20261130181002`; это самостоятельный blocker clean-room replay всей исторической цепочки. Snapshot-based проверка явно не называется полным replay.
+
+**Security gate не пройден:** PR #17 остаётся Draft; Environment и secret не созданы; privileged workflow не запускался. Нельзя запрашивать `ALCE_SCHEMA_DUMP_DB_URL` или просить владельца создавать Environment до независимого approval HEAD_CHAT.
