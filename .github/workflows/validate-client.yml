@@ -9,17 +9,26 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: client-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   client-validation:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
+      - name: Check out source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 20
+
       - name: Parse all client JavaScript
         run: |
           node --check app.js
@@ -31,5 +40,6 @@ jobs:
           node --check oauth/consent.js
           node --check supabase-bridge.js
           node --check sw.js
+
       - name: Check password recovery flow and cache version
         run: node --test scripts/recovery-flow.test.mjs
