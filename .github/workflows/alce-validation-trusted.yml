@@ -155,7 +155,8 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             "$base/secrets?per_page=100")"
           if [[ "$secret_status" != "200" ]] || ! jq -e '
-            any(.secrets[]; .name == "ALCE_SCHEMA_DUMP_DB_URL")
+            .total_count <= 100
+            and any(.secrets[]; .name == "ALCE_SCHEMA_DUMP_DB_URL")
           ' "$secrets_json" >/dev/null; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "Required environment secret metadata is absent; privileged job skipped. Secret value was not read."
@@ -167,8 +168,9 @@ jobs:
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/secrets?per_page=100")"
-          if [[ "$repository_secret_status" != "200" ]] || jq -e '
-            any(.secrets[]; .name == "ALCE_SCHEMA_DUMP_DB_URL")
+          if [[ "$repository_secret_status" != "200" ]] || ! jq -e '
+            .total_count <= 100
+            and all(.secrets[]; .name != "ALCE_SCHEMA_DUMP_DB_URL")
           ' "$repository_secrets_json" >/dev/null; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "A repository-level secret with the production URI name exists or cannot be ruled out; privileged job skipped."
@@ -655,6 +657,10 @@ jobs:
           for alias in "${db_stack_aliases[@]}"; do
             if [[ -n "$alias" ]]; then db_stack_connect_args+=(--alias "$alias"); fi
           done
+          if ! printf '%s\\n' "${db_stack_aliases[@]}" | grep -Fxq db; then
+            echo "::error::Original Supabase DB network alias 'db' is missing; stack isolation aborted."
+            exit 1
+          fi
           mapfile -t stack_containers < <(docker network inspect "$supabase_network" | jq -r '.[0].Containers[]?.Name')
           if [[ "${#stack_containers[@]}" -lt 4 ]]; then
             echo "::error::Expected DB, Kong, Auth, Storage and PostgREST containers on the Supabase network."
