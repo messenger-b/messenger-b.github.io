@@ -23,7 +23,32 @@ jobs:
           file=".github/workflows/alce-validation-trusted.yml"
 
           # Parse YAML only; do not execute the trusted validation workflow.
-          ruby -e 'require "yaml"; YAML.load_file(ARGV.fetch(0))' "$file"
+          ruby - "$file" <<'RUBY'
+          require "yaml"
+          require "open3"
+          path = ARGV.fetch(0)
+          workflow = YAML.load_file(path)
+          jobs = workflow.fetch("jobs")
+          run_blocks = jobs.values.flat_map { |job| job.fetch("steps") }.filter_map { |step| step["run"] }
+          abort "No run blocks found in trusted workflow" if run_blocks.empty?
+
+          run_blocks.each_with_index do |script, index|
+            shell_path = File.join(Dir.tmpdir, "alce-trusted-step-#{index}.sh")
+            File.write(shell_path, script)
+            unless system("bash", "-n", shell_path)
+              abort "Bash syntax check failed for trusted workflow run block #{index + 1}"
+            end
+
+            script.scan(/<<'PY'\n(.*?)^PY[ \t]*$/m).flatten.each_with_index do |python, py_index|
+              _stdout, stderr, status = Open3.capture3("python3", "-c", "import ast,sys; ast.parse(sys.stdin.read())", stdin_data: python)
+              unless status.success?
+                warn stderr
+                abort "Python heredoc syntax check failed in trusted workflow run block #{index + 1}, block #{py_index + 1}"
+              end
+            end
+          end
+          puts "Trusted workflow YAML, Bash run blocks, and Python heredocs parsed successfully."
+          RUBY
 
           test "$(grep -c '^  workflow_dispatch:' "$file")" -eq 1
           if grep -Eq '^  (pull_request|pull_request_target|workflow_run|push):' "$file"; then
