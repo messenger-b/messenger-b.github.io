@@ -551,8 +551,12 @@ jobs:
                 'sequence_read', EXISTS (
                   SELECT 1 FROM pg_catalog.pg_class c
                   JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-                  WHERE c.relkind='S' AND n.nspname NOT IN ('pg_catalog','information_schema')
-                    AND pg_catalog.has_sequence_privilege(r.oid, c.oid, 'SELECT')
+                  WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+                    AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+                    AND CASE WHEN c.relkind='S'
+                      THEN pg_catalog.has_sequence_privilege(r.oid, c.oid, 'SELECT')
+                      ELSE false
+                    END
                 ),
                 'sequence_write', EXISTS (
                   SELECT 1 FROM pg_catalog.pg_class c
@@ -560,10 +564,10 @@ jobs:
                   WHERE c.relkind='S'
                     AND n.nspname NOT IN ('pg_catalog','information_schema')
                     AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
-                    AND (
+                    AND CASE WHEN c.relkind='S' THEN (
                       pg_catalog.has_sequence_privilege(r.oid, c.oid, 'USAGE')
                       OR pg_catalog.has_sequence_privilege(r.oid, c.oid, 'UPDATE')
-                    )
+                    ) ELSE false END
                 ),
                 'sequence_owner', EXISTS (
                   SELECT 1 FROM pg_catalog.pg_class c
