@@ -288,11 +288,11 @@ jobs:
 
           raw = os.environ["ALCE_SCHEMA_DUMP_DB_URL"]
           uri = urlsplit(raw)
-          if uri.scheme not in ("postgres", "postgresql"):
+          if uri.scheme not in ("postgres", "postgresql") or uri.fragment:
               raise SystemExit("Unsupported PostgreSQL URI scheme.")
           if not uri.hostname or not uri.username or uri.password is None:
               raise SystemExit("Connection URI must contain host, username and password.")
-          if any(ch in raw for ch in "\\r\\n\\x00"):
+          if any(ch in raw for ch in "\r\n\x00"):
               raise SystemExit("Connection URI contains a forbidden control character.")
           database = unquote(uri.path.lstrip("/"))
           if not database or "/" in database:
@@ -308,13 +308,13 @@ jobs:
           username = unquote(uri.username)
           password = unquote(uri.password)
           fields = (host, port, database, username, password)
-          if any(any(ch in field for ch in "\\r\\n\\x00") for field in fields):
+          if any(any(ch in field for ch in "\r\n\x00") for field in fields):
               raise SystemExit("Connection fields contain a forbidden control character.")
           def pgpass_escape(value):
-              return value.replace("\\\\", "\\\\\\\\").replace(":", "\\:").replace("*", "\\*")
+              return value.replace("\\", "\\\\").replace(":", "\\:").replace("*", "\\*")
           private = Path(os.environ["PRIVATE_DIR"])
           passfile = private / "production.pgpass"
-          passfile.write_text(":".join(pgpass_escape(v) for v in fields) + "\\n")
+          passfile.write_text(":".join(pgpass_escape(v) for v in fields) + "\n")
           passfile.chmod(0o600)
           envfile = private / "production-connection.env"
           env = {
@@ -325,7 +325,7 @@ jobs:
               "PGSSLMODE": sslmode,
               "PGPASSFILE": str(passfile),
           }
-          envfile.write_text("".join(f"{key}={shlex.quote(value)}\\n" for key, value in env.items()))
+          envfile.write_text("".join(f"{key}={shlex.quote(value)}\n" for key, value in env.items()))
           envfile.chmod(0o600)
           print("Production connection parsed; password stored only in a temporary mode-0600 libpq passfile.")
           PY
@@ -342,13 +342,11 @@ jobs:
               -c "select coalesce(string_agg(version, ',' order by version), '') || '|' ||
                          count(*) filter (where version in ('20261201131228','20261201190000'))::text
                   from supabase_migrations.schema_migrations" \
-              "$ALCE_SCHEMA_DUMP_DB_URL" \
               2>"$history_error")"; then
-            ALCE_SCHEMA_DUMP_DB_URL="$ALCE_SCHEMA_DUMP_DB_URL" ERROR_FILE="$history_error" python3 - <<'PY'
+            ERROR_FILE="$history_error" python3 - <<'PY'
           import os, re
           from pathlib import Path
           value = Path(os.environ["ERROR_FILE"]).read_text(errors="replace")
-          value = value.replace(os.environ.get("ALCE_SCHEMA_DUMP_DB_URL", ""), "[REDACTED_DB_URI]")
           value = re.sub(r"postgres(?:ql)?://\S+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
           print(value[-3000:])
           PY
@@ -393,7 +391,7 @@ jobs:
                               and pg_catalog.has_table_privilege(current_user, c.oid, 'SELECT')
                           ))::text
                   from pg_roles r where r.rolname = current_user" \
-              "$ALCE_SCHEMA_DUMP_DB_URL" 2>"$private_dir/credential-profile.stderr")"; then
+              2>"$private_dir/credential-profile.stderr")"; then
             echo "::error::Could not verify least-privilege profile; production dump aborted."
             exit 1
           fi
@@ -406,7 +404,7 @@ jobs:
           server_major=""
           if ! server_major="$(psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
               -c "select current_setting('server_version_num')::integer / 10000" \
-              "$ALCE_SCHEMA_DUMP_DB_URL" 2>"$private_dir/server-version.stderr")"; then
+              2>"$private_dir/server-version.stderr")"; then
             echo "::error::Could not verify production PostgreSQL major version; dump aborted."
             exit 1
           fi
@@ -424,13 +422,11 @@ jobs:
                   join pg_namespace n on n.oid = e.extnamespace
                   where e.extname <> 'plpgsql'
                   order by e.extname" \
-              "$ALCE_SCHEMA_DUMP_DB_URL" \
               >"$extension_manifest" 2>"$extension_error"; then
-            ALCE_SCHEMA_DUMP_DB_URL="$ALCE_SCHEMA_DUMP_DB_URL" ERROR_FILE="$extension_error" python3 - <<'PY'
+            ERROR_FILE="$extension_error" python3 - <<'PY'
           import os, re
           from pathlib import Path
           value = Path(os.environ["ERROR_FILE"]).read_text(errors="replace")
-          value = value.replace(os.environ.get("ALCE_SCHEMA_DUMP_DB_URL", ""), "[REDACTED_DB_URI]")
           value = re.sub(r"postgres(?:ql)?://\S+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
           print(value[-3000:])
           PY
@@ -455,24 +451,25 @@ jobs:
               --cpus 1 \
               --tmpfs /tmp:rw,noexec,nosuid,size=32m \
               --user "$(id -u):$(id -g)" \
-              --env ALCE_SCHEMA_DUMP_DB_URL \
+              --env PGHOST --env PGPORT --env PGDATABASE --env PGUSER --env PGSSLMODE \\
+              --env PGPASSFILE=/run/secrets/production.pgpass \\
+              --volume "$private_dir/production.pgpass:/run/secrets/production.pgpass:ro" \\
               --volume "$schema_dir:/dump:rw" \
               --volume "$GITHUB_WORKSPACE/.github/scripts/alce-public-schema-filter.sed:/filter/schema-filter.sed:ro" \
               postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73 \
               sh -ec '
                 pg_dump --version
                 pg_dump --schema-only --schema=public --quote-all-identifiers --no-password \
-                  --file=/dump/production-public-schema.raw.sql "$ALCE_SCHEMA_DUMP_DB_URL"
+                  --file=/dump/production-public-schema.raw.sql
                 sed -E -f /filter/schema-filter.sed \
                   /dump/production-public-schema.raw.sql \
                   > /dump/production-public-schema.sql
                 rm -f /dump/production-public-schema.raw.sql
               ' >"$dump_stdout" 2>"$dump_stderr"; then
-            ALCE_SCHEMA_DUMP_DB_URL="$ALCE_SCHEMA_DUMP_DB_URL" ERROR_FILE="$dump_stderr" python3 - <<'PY'
+            ERROR_FILE="$dump_stderr" python3 - <<'PY'
           import os, re
           from pathlib import Path
           value = Path(os.environ["ERROR_FILE"]).read_text(errors="replace")
-          value = value.replace(os.environ.get("ALCE_SCHEMA_DUMP_DB_URL", ""), "[REDACTED_DB_URI]")
           value = re.sub(r"postgres(?:ql)?://\S+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
           print(value[-3000:])
           PY
