@@ -22,8 +22,7 @@ jobs:
           set -Eeuo pipefail
           file=".github/workflows/alce-validation-trusted.yml"
 
-          # Ruby's standard Psych parser validates YAML syntax without requiring
-          # a third-party action or executing any content from the workflow.
+          # Parse YAML only; do not execute the trusted validation workflow.
           ruby -e 'require "yaml"; YAML.load_file(ARGV.fetch(0))' "$file"
 
           test "$(grep -c '^  workflow_dispatch:' "$file")" -eq 1
@@ -32,27 +31,14 @@ jobs:
             exit 1
           fi
 
-          # Exactly one Environment-secret reference, and it must be scoped to
-          # the isolated production schema dump step.
+          # Exactly one Environment-secret reference; never copy it to a job output.
           test "$(grep -cF 'secrets.ALCE_SCHEMA_DUMP_DB_URL' "$file")" -eq 1
-          test "$(grep -Ec '^[[:space:]]+ALCE_SCHEMA_DUMP_DB_URL: \$\{\{ secrets\.ALCE_SCHEMA_DUMP_DB_URL \}\}        with:
-          node-version: 20
-      - name: Parse all client JavaScript
-        run: |
-          node --check app.js
-          node --check config.js
-          node --check fcm-bridge.js
-          node --check homework-date.js
-          node --check icons.js
-          node --check message-grouping.js
-          node --check oauth/consent.js
-          node --check supabase-bridge.js
-          node --check sw.js
-      - name: Check password recovery flow and cache version
-        run: node --test scripts/recovery-flow.test.mjs
- "$file")" -eq 1
+          if grep -Eq 'ALCE_SCHEMA_DUMP_DB_URL.*(GITHUB_ENV|GITHUB_OUTPUT)' "$file"; then
+            echo "::error::Production URI must not be written to GitHub environment or outputs."
+            exit 1
+          fi
 
-          # All external actions must be immutable full commit-SHA references.
+          # All external Actions must be pinned to immutable full commit SHAs.
           awk '
             /^[[:space:]]*uses:/ {
               count++
@@ -61,31 +47,16 @@ jobs:
             END { if (bad || count != 4) exit 1 }
           ' "$file"
 
-          # Trusted and untrusted checkouts must both avoid persisted credentials.
-          test "$(grep -Ec '^[[:space:]]+persist-credentials: false        with:
-          node-version: 20
-      - name: Parse all client JavaScript
-        run: |
-          node --check app.js
-          node --check config.js
-          node --check fcm-bridge.js
-          node --check homework-date.js
-          node --check icons.js
-          node --check message-grouping.js
-          node --check oauth/consent.js
-          node --check supabase-bridge.js
-          node --check sw.js
-      - name: Check password recovery flow and cache version
-        run: node --test scripts/recovery-flow.test.mjs
- "$file")" -eq 2
+          # Both trusted and PR-source checkouts must disable credential persistence.
+          test "$(grep -cF 'persist-credentials: false' "$file")" -eq 2
 
-          # The PR checkout must appear after the sole production credential step.
-          dump_line="$(grep -n 'ALCE_SCHEMA_DUMP_DB_URL: \$\{\{ secrets\.ALCE_SCHEMA_DUMP_DB_URL \}\}' "$file" | cut -d: -f1)"
-          pr_checkout_line="$(grep -n 'name: Check out exact PR source' "$file" | cut -d: -f1)"
+          # The production credential step must precede checkout of untrusted PR source.
+          dump_line="$(grep -nF 'secrets.ALCE_SCHEMA_DUMP_DB_URL' "$file" | cut -d: -f1)"
+          pr_checkout_line="$(grep -nF 'name: Check out exact PR source' "$file" | cut -d: -f1)"
           test -n "$dump_line" && test -n "$pr_checkout_line"
           test "$dump_line" -lt "$pr_checkout_line"
 
-          echo "Trusted workflow syntax and credential-boundary checks passed."
+          echo "Trusted workflow YAML and static credential-boundary checks passed."
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
