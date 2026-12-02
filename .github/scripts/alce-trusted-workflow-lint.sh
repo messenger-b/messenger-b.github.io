@@ -9,6 +9,7 @@ file=".github/workflows/alce-validation-trusted.yml"
 ruby - "$file" <<'RUBY'
 require "yaml"
 require "open3"
+require "json"
 require "tmpdir"
 path = ARGV.fetch(0)
 workflow = YAML.load_file(path)
