@@ -1,4 +1,4 @@
-name: Validate client and recovery flow
+name: Validate client and AL-001 tests
 
 on:
   pull_request:
@@ -9,18 +9,27 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: alce-client-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   client-validation:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
+      - name: Check out source without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 20
-      - name: Parse all client JavaScript
+
+      - name: Parse client JavaScript and AL-001 HTTP E2E harness
         run: |
           node --check app.js
           node --check config.js
@@ -30,6 +39,15 @@ jobs:
           node --check message-grouping.js
           node --check oauth/consent.js
           node --check supabase-bridge.js
+          node --check scripts/alce-storage-e2e.mjs
           node --check sw.js
+
+      - name: Validate pgTAP plans and HTTP assertion inventory
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/alce-test-inventory.py").read_text())'
+          python3 .github/scripts/alce-test-inventory.py
+
       - name: Check password recovery flow and cache version
         run: node --test scripts/recovery-flow.test.mjs
