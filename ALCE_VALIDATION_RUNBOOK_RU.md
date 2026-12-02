@@ -155,13 +155,13 @@ GitHub Actions run [46832511769](https://github.com/messenger-b/messenger-b.gith
 
 ### Дополнение: internal Kong-only сеть и cleanup
 
-Trusted workflow использует Supabase CLI v3.5.0, команда \`supabase start\` (обычный local stack runtime, не experimental stack backend). В исходном коде этой версии CLI подтверждены имена контейнеров \`supabase_kong_<project-id>\` и сети \`supabase_network_<project-id>\`, а также стабильный Kong network alias \`kong\`.
+Trusted workflow использует Supabase CLI v3.5.0, команда `supabase start` (обычный local stack runtime, не experimental stack backend). В исходном коде этой версии CLI подтверждены имена контейнеров `supabase_kong_<project-id>` и сети `supabase_network_<project-id>`, а также стабильный Kong network alias `kong`.
 
 Перед запуском PR harness:
-1. workflow находит ровно один работающий \`supabase_kong_*\` container и подтверждает его исходную Supabase network;
-2. создаёт временную сеть \`alce-e2e-<run-id>-<attempt>\` с Docker флагом \`--internal\`;
-3. подключает к ней только Kong с alias \`kong\`;
+1. workflow находит ровно один работающий `supabase_kong_*` container и подтверждает его исходную Supabase network;
+2. создаёт временную сеть `alce-e2e-<run-id>-<attempt>` с Docker флагом `--internal`;
+3. подключает к ней только Kong с alias `kong`;
 4. запускает PR harness на этой сети. В сети нет прямого подключения к Postgres/Storage контейнерам и нет внешнего egress route через Docker bridge;
-5. cleanup trap установлен **до** \`supabase start\`, затем отсоединяет Kong, удаляет временную сеть и останавливает local stack даже при ошибке старта/тестирования.
+5. cleanup trap установлен **до** `supabase start`, затем отсоединяет Kong, удаляет временную сеть и останавливает local stack даже при ошибке старта/тестирования.
 
 Статический lint проверяет создание internal network, единственное подключение Kong, использование только этой сети E2E контейнером, непривилегированного пользователя, отсутствие host networking и наличие cleanup до старта Supabase.
