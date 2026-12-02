@@ -295,8 +295,8 @@ jobs:
                   -e "s/^   EXECUTE FUNCTION /-- &/" \
                   -e "s/^ALTER EVENT TRIGGER /-- &/" \
                   -e "s/^ALTER FOREIGN DATA WRAPPER (.+) OWNER TO /-- &/" \
-                  -e "s/^ALTER DEFAULT PRIVILEGES FOR ROLE \\"supabase_admin\\"/-- &/" \
-                  -e "s/^GRANT ALL ON FOREIGN DATA WRAPPER (.+) TO \\"postgres\\" WITH GRANT OPTION/-- &/" \
+                  -e "s/^ALTER DEFAULT PRIVILEGES FOR ROLE \\\"supabase_admin\\\"/-- &/" \
+                  -e "s/^GRANT ALL ON FOREIGN DATA WRAPPER (.+) TO \\\"postgres\\\" WITH GRANT OPTION/-- &/" \
                   -e "s/^CREATE POLICY \\"cron_job_/-- &/" \
                   -e "s/^ALTER TABLE \\"cron\\"/-- &/" \
                   -e "s/^SET transaction_timeout = 0;/-- &/" \
@@ -317,7 +317,7 @@ jobs:
           fi
 
           test -s "$dump"
-          grep -Eiq '^CREATE TABLE ("public"|public)\\.("alce_applications"|alce_applications)' "$dump" || {
+          grep -Eiq '^CREATE TABLE ("public"|public)\.("alce_applications"|alce_applications)' "$dump" || {
             echo "::error::Schema-only dump does not contain public.alce_applications."
             exit 1
           }
