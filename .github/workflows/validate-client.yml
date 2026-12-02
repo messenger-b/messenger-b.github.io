@@ -59,6 +59,20 @@ jobs:
 
           # Exactly one Environment-secret reference; never copy it to a job output.
           test "$(grep -cF 'secrets.ALCE_SCHEMA_DUMP_DB_URL' "$file")" -eq 1
+          # Never use the Supabase CLI db dump pipeline here: v3.5.0 adds
+          # pg_dump --role postgres, which issues SET ROLE postgres.
+          test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -eq 1
+          grep -qF 'pg_dump --schema-only --schema=public --quote-all-identifiers --no-password' "$file"
+          grep -qF "pg_dump (PostgreSQL) 17.12" "$file"
+          if grep -Eq '^[[:space:]]+supabase db dump|^[[:space:]]+--role "postgres"' "$file"; then
+            echo "::error::Schema dump must not invoke CLI SET ROLE postgres."
+            exit 1
+          fi
+          if grep -Eq '^[[:space:]]+pg_dump .*--role' "$file"; then
+            echo "::error::pg_dump must not elevate to another database role."
+            exit 1
+          fi
+
           if grep -Eq 'ALCE_SCHEMA_DUMP_DB_URL.*(GITHUB_ENV|GITHUB_OUTPUT)' "$file"; then
             echo "::error::Production URI must not be written to GitHub environment or outputs."
             exit 1
