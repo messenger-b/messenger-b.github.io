@@ -22,7 +22,7 @@ function safeBody(result) {
     if (typeof data[key] === 'string') allowed[key] = data[key]
       .replace(/Bearer\s+[^\s]+/gi, 'Bearer [REDACTED]')
       .replace(/(?:https?:\/\/[^\s"'<>]+)?\/storage\/v1\/object\/sign\/[^\s"'<>]+/g, '[REDACTED_SIGNED_URL]')
-      .replace(/(?:https?:\/\/[^\s"'<>]+)?\/storage\/v1\/object\/sign\/[^\s"'<>]+/g, '[REDACTED_SIGNED_URL]')
+      .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, '[REDACTED_POSTGRES_URI]')
       .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED_JWT]')
       .replace(/(token|signature|apikey|password)=([^&\s]+)/gi, '$1=[REDACTED]')
       .replace(/https?:\/\/[^\s"'<>]+/g, '[REDACTED_URL]');
@@ -132,7 +132,10 @@ function assertStorageDenied(label, result) {
   checkHttp(
     label,
     result,
-    (r) => !r.ok && [400, 403, 404].includes(r.status) && !r.data?.signedURL && !r.data?.signedUrl,
+    (r) => !r.ok && [400, 403, 404].includes(r.status)
+      && r.data && typeof r.data === 'object'
+      && ['code', 'statusCode', 'error', 'message'].some(key => typeof r.data[key] === 'string' && r.data[key].length > 0)
+      && !r.data.signedURL && !r.data.signedUrl,
     'HTTP 400/403/404 and no object data or signed URL',
   );
 }
@@ -165,7 +168,32 @@ async function signedFetch(result) {
   const url = new URL(signed.startsWith('http') ? signed : normalized, baseUrl);
   assert.equal(url.origin, baseUrl.origin, 'Signed URL must remain on the disposable local Supabase origin');
   assert.ok(url.pathname.startsWith('/storage/v1/object/sign/'), 'Unexpected signed URL path');
-  return fetch(url);
+
+  let response;
+  try {
+    response = await fetch(url);
+  } catch {
+    throw new Error('Signed URL download request failed; request URL redacted');
+  }
+  let text = '';
+  try {
+    text = await response.text();
+  } catch {
+    throw new Error('Signed URL response body could not be read; request URL redacted');
+  }
+  return { status: response.status, ok: response.ok, text };
+}
+
+function assertDocumentRead(label, result) {
+  checkHttp(
+    label,
+    result,
+    (r) => r.status === 200
+      && typeof r.text === 'string'
+      && r.text.startsWith('%PDF-1.4\\n')
+      && r.text.includes('Synthetic Alce E2E document'),
+    'HTTP 200 and expected synthetic PDF payload',
+  );
 }
 
 const applicant1 = await createUser('alce_applicant_one');
@@ -205,29 +233,42 @@ checkHttp('Applicant attaches own uploaded file through direct PostgREST', attac
 const attach2 = await userPatch(applicant2, 'alce_applications', 'id=eq.' + app2, { attachment_paths: [path2] });
 checkHttp('Second applicant attaches own uploaded file through direct PostgREST', attach2, (r) => r.status === 200 && Array.isArray(r.data) && r.data.length === 1, 'HTTP 200 with one updated row');
 
-checkHttp('Applicant reads own object', await objectRead(applicant1, path1), (r) => r.status === 200, 'HTTP 200');
+assertDocumentRead('Applicant reads own object and receives the expected PDF', await objectRead(applicant1, path1));
 assertStorageDenied('Applicant cannot read another applicant object', await objectRead(applicant1, path2));
-checkHttp('Same-direction reviewer A reads unassigned queue document', await objectRead(reviewerA, path1), (r) => r.status === 200, 'HTTP 200');
-checkHttp('Same-direction reviewer B reads unassigned queue document', await objectRead(reviewerB, path1), (r) => r.status === 200, 'HTTP 200');
+assertDocumentRead('Same-direction reviewer A reads unassigned queue document', await objectRead(reviewerA, path1));
+assertDocumentRead('Same-direction reviewer B reads unassigned queue document', await objectRead(reviewerB, path1));
 assertStorageDenied('Cross-direction reviewer cannot read passport document', await objectRead(reviewerCross, path1));
 assertStorageDenied('Unrelated user cannot read Alce document', await objectRead(unrelated, path1));
 
 const expiring = await signedUrl(reviewerB, path1, 2);
 const firstSignedFetch = await signedFetch(expiring);
-checkHttp('Authorized same-direction reviewer receives and uses a signed URL', firstSignedFetch, (r) => r.status === 200, 'HTTP 200; signed URL is never logged');
+assertDocumentRead('Authorized same-direction reviewer receives and downloads through signed URL', firstSignedFetch);
 await new Promise(resolve => setTimeout(resolve, 3000));
 const expiredFetch = await signedFetch(expiring);
-checkHttp('Signed URL expires after its TTL', expiredFetch, (r) => !r.ok && [400, 403, 404].includes(r.status), 'HTTP 400/403/404 after expiry');
+checkHttp('Signed URL expires after its TTL', expiredFetch, (r) => !r.ok && [400, 403, 404].includes(r.status) && typeof r.text === 'string' && r.text.length > 0, 'HTTP 400/403/404 with a non-empty error body after expiry');
 
 const renewed = await signedUrl(reviewerB, path1, 60);
 checkHttp('Authorized reviewer obtains a renewed signed URL', renewed, (r) => r.status === 200 && Boolean(r.data?.signedURL || r.data?.signedUrl), 'HTTP 200; response URL is redacted');
 const renewedFetch = await signedFetch(renewed);
-checkHttp('Renewed signed URL downloads the document', renewedFetch, (r) => r.status === 200, 'HTTP 200; signed URL is never logged');
+assertDocumentRead('Renewed signed URL downloads the expected synthetic PDF', renewedFetch);
 
 assertStorageDenied('Unauthorized applicant is denied signed URL issuance', await signedUrl(applicant2, path1, 60));
 assertStorageDenied('Cross-direction reviewer is denied signed URL issuance', await signedUrl(reviewerCross, path1, 60));
 
 // Direct workflow-field writes must fail for applicants, reviewers and Alce admins.
+const beforeDeniedPatches = await request(
+  '/rest/v1/alce_applications?select=id,status,assigned_reviewer_id,public_message&id=eq.' + app1,
+  { token: applicant1.token, key: anonKey },
+);
+checkHttp(
+  'Applicant can read the original workflow state before direct PATCH probes',
+  beforeDeniedPatches,
+  (r) => r.status === 200 && Array.isArray(r.data) && r.data.length === 1
+    && r.data[0].status === 'submitted' && r.data[0].assigned_reviewer_id === null,
+  'HTTP 200 with submitted, unassigned synthetic application',
+);
+const originalWorkflow = beforeDeniedPatches.data[0];
+
 for (const [field, value] of [
   ['status', 'approved'],
   ['assigned_reviewer_id', reviewerB.id],
@@ -251,6 +292,20 @@ for (const [field, value] of [
 ]) {
   assertColumnPrivilegeDenied('Alce admin direct PATCH of ' + field + ' is denied', await patchWorkflowField(alceAdmin, app1, field, value));
 }
+
+const afterDeniedPatches = await request(
+  '/rest/v1/alce_applications?select=id,status,assigned_reviewer_id,public_message&id=eq.' + app1,
+  { token: applicant1.token, key: anonKey },
+);
+checkHttp(
+  'All denied applicant, reviewer and admin PATCH probes leave workflow fields unchanged',
+  afterDeniedPatches,
+  (r) => r.status === 200 && Array.isArray(r.data) && r.data.length === 1
+    && r.data[0].status === originalWorkflow.status
+    && r.data[0].assigned_reviewer_id === originalWorkflow.assigned_reviewer_id
+    && r.data[0].public_message === originalWorkflow.public_message,
+  'HTTP 200; status, reviewer assignment and public message match the pre-probe state',
+);
 
 // A valid workflow mutation succeeds only through the caller-scoped RPC.
 const authorizedRpc = await request('/rest/v1/rpc/alce_process_application', {
@@ -292,13 +347,13 @@ checkHttp(
   (r) => r.status === 200,
   'HTTP 200 while original TTL is still valid; URL is never logged',
 );
-checkHttp('Assigned reviewer retains object read access', await objectRead(reviewerA, path1), (r) => r.status === 200, 'HTTP 200');
+assertDocumentRead('Assigned reviewer retains object read access and receives the expected PDF', await objectRead(reviewerA, path1));
 assertStorageDenied('Other same-direction reviewer loses object read after assignment', await objectRead(reviewerB, path1));
 assertStorageDenied('Other same-direction reviewer cannot obtain a new signed URL after assignment', await signedUrl(reviewerB, path1, 60));
 const assignedSigned = await signedUrl(reviewerA, path1, 60);
 checkHttp('Assigned reviewer can obtain a new signed URL', assignedSigned, (r) => r.status === 200, 'HTTP 200; response URL is redacted');
 const assignedFetch = await signedFetch(assignedSigned);
-checkHttp('Assigned reviewer can download with the new signed URL', assignedFetch, (r) => r.status === 200, 'HTTP 200; signed URL is never logged');
+assertDocumentRead('Assigned reviewer downloads the expected PDF with the new signed URL', assignedFetch);
 
 // Direct PostgREST SELECT access is checked independently of Messenger B UI.
 const applicantRows = await request('/rest/v1/alce_applications?select=id', {
