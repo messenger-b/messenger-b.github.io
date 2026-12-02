@@ -83,6 +83,14 @@ jobs:
           grep -qF 'if [[ "$credential_profile" != "false" ]]; then' "$file"
           grep -qF "has_table_privilege(current_user, c.oid, 'SELECT')" "$file"
           grep -qF "least_privilege_no_user_table_select_pass" "$file"
+          # The production URI must not appear in psql/pg_dump argv or Docker env.
+          grep -qF 'unset ALCE_SCHEMA_DUMP_DB_URL' "$file"
+          grep -qF 'PGPASSFILE' "$file"
+          grep -qF 'production.pgpass:/run/secrets/production.pgpass:ro' "$file"
+          if grep -Eq '^[[:space:]]+psql .*\$ALCE_SCHEMA_DUMP_DB_URL|^[[:space:]]+pg_dump .*\$ALCE_SCHEMA_DUMP_DB_URL|^[[:space:]]+--env ALCE_SCHEMA_DUMP_DB_URL' "$file"; then
+            echo "::error::Production URI must not be passed through argv or Docker environment."
+            exit 1
+          fi
           grep -qF "current_setting('server_version_num')" "$file"
           grep -qF 'project_id = "alcevalidation"' "$file"
           grep -qF 'supabase start -x realtime,studio,imgproxy,mailpit,postgres-meta,edge-runtime,logflare,vector,supavisor' "$file"
