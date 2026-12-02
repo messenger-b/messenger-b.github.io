@@ -67,6 +67,16 @@ jobs:
           grep -qF "credential_profile" "$file"
           grep -qF 'REDACTED_LONG_TOKEN' "$file"
           grep -qF 'REDACTED_SIGNED_URL' "$file"
+          grep -qF 'Verify protected environment exists (read-only; never create)' "$file"
+          grep -qF 'deployment-branch-policies?per_page=100' "$file"
+          grep -qF 'secrets?per_page=100' "$file"
+          grep -qF 'needs.validate-target.outputs.environment_ready == '\''true'\''' "$file"
+          grep -qF 'and .prevent_self_review == true' "$file"
+          grep -qF 'actions: read' "$file"
+          if grep -Eq 'curl[^[:cntrl:]]*(--request|-X)[[:space:]]+(POST|PUT|PATCH|DELETE)' "$file"; then
+            echo "Trusted workflow must not perform GitHub API writes." >&2
+            exit 1
+          fi
           grep -qF "rolbypassrls" "$file"
           grep -qF "pg_has_role(current_user,'postgres','MEMBER')" "$file"
           grep -qF "pg_has_role(current_user,'service_role','MEMBER')" "$file"
