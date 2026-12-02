@@ -657,7 +657,7 @@ jobs:
           for alias in "${db_stack_aliases[@]}"; do
             if [[ -n "$alias" ]]; then db_stack_connect_args+=(--alias "$alias"); fi
           done
-          if ! printf '%s\\n' "${db_stack_aliases[@]}" | grep -Fxq db; then
+          if ! printf '%s\n' "${db_stack_aliases[@]}" | grep -Fxq db; then
             echo "::error::Original Supabase DB network alias 'db' is missing; stack isolation aborted."
             exit 1
           fi
