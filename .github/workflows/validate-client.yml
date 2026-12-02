@@ -94,6 +94,11 @@ jobs:
           grep -qF -- '--network "$e2e_network"' "$file"
           grep -qF -- '--user 1000:1000' "$file"
           grep -qF 'docker network rm "$e2e_network"' "$file"
+          test "$(grep -cF 'docker network connect --alias kong "$e2e_network" "$kong_container"' "$file")" -eq 1
+          cleanup_line="$(grep -nF 'trap cleanup_alce_validation EXIT' "$file" | cut -d: -f1)"
+          start_line="$(grep -nF 'if ! supabase start' "$file" | cut -d: -f1)"
+          test -n "$cleanup_line" && test -n "$start_line"
+          test "$cleanup_line" -lt "$start_line"
           if grep -qF -- '--network host' "$file" || grep -qF -- '--network "$supabase_network"' "$file"; then
             echo "::error::Untrusted PR test container must use an internal Kong-only network."
             exit 1
