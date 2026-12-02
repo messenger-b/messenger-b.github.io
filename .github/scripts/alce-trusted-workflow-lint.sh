@@ -351,10 +351,12 @@ awk '
   END { if (!found || bad) exit 1 }
 ' "$file"
 grep -qF 'e2e_api_url="http://kong:8000"' "$file"
-if grep -F 'docker run' -A20 "$file" | grep -Eq 'RUNNER_TEMP|/alce-validation/(schema|private|logs)'; then
-  echo "::error::E2E container must not mount or read host snapshot/temp directories."
-  exit 1
-fi
+awk '
+  /# Run untrusted PR JavaScript/ { inside=1 }
+  inside && /RUNNER_TEMP|\/alce-validation\/(schema|private|logs)/ { bad=1 }
+  inside && /node scripts\/alce-storage-e2e.mjs/ { inside=0; found=1 }
+  END { if (!found || bad) exit 1 }
+' "$file"
 
 echo "Trusted workflow YAML and static credential-boundary checks passed."
 
