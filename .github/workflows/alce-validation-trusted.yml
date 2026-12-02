@@ -352,7 +352,7 @@ jobs:
               --cpus 1 \
               --tmpfs /tmp:rw,noexec,nosuid,size=32m \
               --env-file "$private_dir/production-connection.env" \
-              "$pg_client_image" psql "$@"
+              "$pg_client_image" psql --no-password "$@"
           }
 
           # Only the migration ledger, privilege catalogs and a schema-only dump are read remotely.
@@ -1090,7 +1090,7 @@ jobs:
             "$restore_client_image" \
             sh -ec '
               test "$(psql --version)" = "psql (PostgreSQL) 17.12"
-              psql -X -v ON_ERROR_STOP=1 "$DB_URL" -f -
+              psql -X -v ON_ERROR_STOP=1 --no-password "$DB_URL" -f -
             ' > "$logs_dir/00-restore-public-schema.log" 2>&1; then
             echo "::error::Schema restore from runner stdin into disposable local database failed."
             exit 1
