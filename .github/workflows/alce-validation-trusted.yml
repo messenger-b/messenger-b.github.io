@@ -483,18 +483,13 @@ jobs:
             exit 1
           fi
           kong_container="${kong_containers[0]}"
-          mapfile -t network_info < <(docker inspect -f '{{range $name, $network := .NetworkSettings.Networks}}{{printf "%s|%s\n" $name $network.IPAddress}}{{end}}' "$kong_container")
-          if [[ "${#network_info[@]}" -lt 1 ]]; then
-            echo "::error::Could not identify the local Supabase Docker network."
+          supabase_network="$(docker inspect -f '{{range $name, $network := .NetworkSettings.Networks}}{{$name}}{{end}}' "$kong_container")"
+          if [[ "$supabase_network" != supabase_network_* ]]; then
+            echo "::error::Unexpected local Supabase Docker network; container E2E aborted."
             exit 1
           fi
-          supabase_network="${network_info[0]%%|*}"
-          kong_ip="${network_info[0]#*|}"
-          if [[ "$supabase_network" != supabase_network_* || -z "$kong_ip" ]]; then
-            echo "::error::Unexpected Supabase network or Kong address; container E2E aborted."
-            exit 1
-          fi
-          e2e_api_url="http://${kong_ip}:8000"
+          # The CLI's Kong service publishes the stable network alias "kong".
+          e2e_api_url="http://kong:8000"
 
           e2e_env="$private/e2e-local.env"
           {
