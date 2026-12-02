@@ -478,12 +478,25 @@ jobs:
                   'rolcreatedb', r.rolcreatedb, 'rolcreaterole', r.rolcreaterole,
                   'rolreplication', r.rolreplication
                 ),
-                'dangerous_role_membership', r.rolname IN (
-                  'postgres','supabase_admin','service_role','pg_read_all_data',
-                  'pg_write_all_data','pg_read_server_files','pg_write_server_files',
-                  'pg_execute_server_program','pg_monitor','pg_read_all_settings','pg_read_all_stats',
-                  'pg_maintain','pg_checkpoint','pg_signal_backend','pg_create_subscription',
-                  'pg_use_reserved_connections','pg_stat_scan_tables','pg_database_owner'
+                'dangerous_role_membership', (
+                  r.rolname IN (
+                    'postgres','supabase_admin','service_role','pg_read_all_data',
+                    'pg_write_all_data','pg_read_server_files','pg_write_server_files',
+                    'pg_execute_server_program','pg_monitor','pg_read_all_settings','pg_read_all_stats',
+                    'pg_maintain','pg_checkpoint','pg_signal_backend','pg_create_subscription',
+                    'pg_use_reserved_connections','pg_stat_scan_tables','pg_database_owner'
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_roles dangerous
+                    WHERE dangerous.rolname IN (
+                      'postgres','supabase_admin','service_role','pg_read_all_data',
+                      'pg_write_all_data','pg_read_server_files','pg_write_server_files',
+                      'pg_execute_server_program','pg_monitor','pg_read_all_settings','pg_read_all_stats',
+                      'pg_maintain','pg_checkpoint','pg_signal_backend','pg_create_subscription',
+                      'pg_use_reserved_connections','pg_stat_scan_tables','pg_database_owner'
+                    )
+                    AND pg_catalog.pg_has_role(r.oid, dangerous.oid, 'MEMBER')
+                  )
                 ),
                 'database_create', pg_catalog.has_database_privilege(r.oid, current_database(), 'CREATE'),
                 'database_owner', EXISTS (
