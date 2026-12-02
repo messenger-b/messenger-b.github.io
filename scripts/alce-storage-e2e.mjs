@@ -221,29 +221,38 @@ await insertRows('alce_reviewers', [
 
 const app1 = randomUUID();
 const app2 = randomUUID();
+const app3 = randomUUID();
 await insertRows('alce_applications', [
   { id: app1, applicant_id: applicant1.id, service_type: 'passport', form_data: { synthetic: true }, status: 'submitted', attachment_paths: [] },
   { id: app2, applicant_id: applicant2.id, service_type: 'passport', form_data: { synthetic: true }, status: 'submitted', attachment_paths: [] },
+  { id: app3, applicant_id: applicant2.id, service_type: 'employment', form_data: { synthetic: true }, status: 'submitted', attachment_paths: [] },
 ]);
 
 const path1 = 'applications/' + app1 + '/' + applicant1.id + '/synthetic-document.pdf';
 const path2 = 'applications/' + app2 + '/' + applicant2.id + '/synthetic-document.pdf';
+const path3 = 'applications/' + app3 + '/' + applicant2.id + '/synthetic-employment-document.pdf';
 const upload1 = await upload(applicant1, path1);
 checkHttp('Applicant uploads own synthetic document', upload1, (r) => r.status === 200, 'HTTP 200');
 const upload2 = await upload(applicant2, path2);
-checkHttp('Second applicant uploads own synthetic document', upload2, (r) => r.status === 200, 'HTTP 200');
+checkHttp('Second applicant uploads own synthetic passport document', upload2, (r) => r.status === 200, 'HTTP 200');
+const upload3 = await upload(applicant2, path3);
+checkHttp('Second applicant uploads own synthetic employment document', upload3, (r) => r.status === 200, 'HTTP 200');
 
 // The attachment-path update uses each applicant JWT, not the local service role.
 const attach1 = await userPatch(applicant1, 'alce_applications', 'id=eq.' + app1, { attachment_paths: [path1] });
 checkHttp('Applicant attaches own uploaded file through direct PostgREST', attach1, (r) => r.status === 200 && Array.isArray(r.data) && r.data.length === 1, 'HTTP 200 with one updated row');
 const attach2 = await userPatch(applicant2, 'alce_applications', 'id=eq.' + app2, { attachment_paths: [path2] });
-checkHttp('Second applicant attaches own uploaded file through direct PostgREST', attach2, (r) => r.status === 200 && Array.isArray(r.data) && r.data.length === 1, 'HTTP 200 with one updated row');
+checkHttp('Second applicant attaches own passport file through direct PostgREST', attach2, (r) => r.status === 200 && Array.isArray(r.data) && r.data.length === 1, 'HTTP 200 with one updated row');
+const attach3 = await userPatch(applicant2, 'alce_applications', 'id=eq.' + app3, { attachment_paths: [path3] });
+checkHttp('Second applicant attaches own employment file through direct PostgREST', attach3, (r) => r.status === 200 && Array.isArray(r.data) && r.data.length === 1, 'HTTP 200 with one updated row');
 
 assertDocumentRead('Applicant reads own object and receives the expected PDF', await objectRead(applicant1, path1));
 assertStorageDenied('Applicant cannot read another applicant object', await objectRead(applicant1, path2));
 assertDocumentRead('Same-direction reviewer A reads unassigned queue document', await objectRead(reviewerA, path1));
 assertDocumentRead('Same-direction reviewer B reads unassigned queue document', await objectRead(reviewerB, path1));
 assertStorageDenied('Cross-direction reviewer cannot read passport document', await objectRead(reviewerCross, path1));
+assertDocumentRead('Employment reviewer reads their own-direction queue document', await objectRead(reviewerCross, path3));
+assertStorageDenied('Passport reviewer cannot read an employment document', await objectRead(reviewerA, path3));
 assertStorageDenied('Unrelated user cannot read Alce document', await objectRead(unrelated, path1));
 
 const expiring = await signedUrl(reviewerB, path1, 2);
@@ -375,10 +384,10 @@ const crossRows = await request('/rest/v1/alce_applications?select=id', {
   token: reviewerCross.token, key: anonKey,
 });
 checkHttp(
-  'Direct REST reviewer query is scoped to own service queue',
+  'Direct REST employment reviewer sees only their own-direction shared queue',
   crossRows,
-  (r) => r.status === 200 && Array.isArray(r.data) && r.data.every(row => row.id !== app1),
-  'HTTP 200 without passport applications',
+  (r) => r.status === 200 && Array.isArray(r.data) && r.data.length === 1 && r.data[0].id === app3,
+  'HTTP 200 with exactly the synthetic employment application',
 );
 const unrelatedRows = await request('/rest/v1/alce_applications?select=id', {
   token: unrelated.token, key: anonKey,
