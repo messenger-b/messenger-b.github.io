@@ -26,6 +26,7 @@ jobs:
           ruby - "$file" <<'RUBY'
           require "yaml"
           require "open3"
+          require "tmpdir"
           path = ARGV.fetch(0)
           workflow = YAML.load_file(path)
           jobs = workflow.fetch("jobs")
