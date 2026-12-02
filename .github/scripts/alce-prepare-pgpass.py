@@ -56,6 +56,7 @@ env = {
     "PGDATABASE": database,
     "PGUSER": username,
     "PGSSLMODE": sslmode,
+    "PGCONNECT_TIMEOUT": "10",
     "PGPASSFILE": str(passfile),
 }
 envfile = private / "production-connection.env"
