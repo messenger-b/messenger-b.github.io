@@ -212,6 +212,7 @@ test -s "$credential_checker"
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("'"$credential_checker"'").read_text())'
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/test-alce-readonly-credential-check.py").read_text())'
 test -s .github/scripts/test-alce-privilege-inventory-sql.py
+grep -qF "INSERT INTO public.inventory_probe VALUES (1, repeat('x', 10000))" .github/scripts/test-alce-privilege-inventory-sql.py
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/test-alce-privilege-inventory-sql.py").read_text())'
 python3 .github/scripts/test-alce-readonly-credential-check.py
 grep -qF 'PASS_MARKER = "production_snapshot_credential_profile=READ_ONLY_PASS"' "$credential_checker"
