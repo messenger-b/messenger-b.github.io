@@ -28,6 +28,7 @@ function safeBody(result) {
       .replace(/(?:https?:\/\/[^/\s"'<>]+)?\/(?:storage\/v1\/)?object\/sign\/[^\s"'<>]+/g, '[REDACTED_SIGNED_URL]')
       .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, '[REDACTED_POSTGRES_URI]')
       .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED_JWT]')
+      .replace(/[A-Za-z0-9+/_-]{120,}={0,2}/g, '[REDACTED_LONG_TOKEN]')
       .replace(/(token|signature|apikey|password)=([^&\s]+)/gi, '$1=[REDACTED]')
       .replace(/https?:\/\/[^\s"'<>]+/g, '[REDACTED_URL]');
   }
