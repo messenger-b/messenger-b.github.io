@@ -10,7 +10,7 @@ helper = Path(__file__).with_name("alce-prepare-pgpass.py")
 project = "snpdhynodoetuknfvpob"
 
 
-def run(uri: str):
+def run(uri: str, expected_password: str = "synthetic-password"):
     with tempfile.TemporaryDirectory(prefix="alce-pgpass-test-") as directory:
         env = os.environ.copy()
         env["ALCE_SCHEMA_DUMP_DB_URL"] = uri
@@ -33,7 +33,7 @@ def run(uri: str):
             assert values["PGSSLMODE"] == "verify-full"
             assert values["PGSSLROOTCERT"] == "system"
             assert values["PGPORT"] == "5432"
-            assert values["PGPASSWORD"] == "synthetic-password"
+            assert values["PGPASSWORD"] == expected_password
             assert "PGPASSFILE" not in values
             return result, passfile.read_text(), values
         assert not (Path(directory) / "production.pgpass").exists(), "rejected URI created passfile"
@@ -53,7 +53,7 @@ assert values["PGHOST"] == "aws-0-eu-west-1.pooler.supabase.com"
 assert values["PGUSER"] == f"readonly.{project}"
 
 escaped = f"postgresql://read%3Aonly:synthetic%3Apass%5Cword@db.{project}.supabase.co:5432/postgres?sslmode=verify-full"
-result, passfile, values = run(escaped)
+result, passfile, values = run(escaped, expected_password="synthetic:pass\\word")
 assert result.returncode == 0, result.stderr
 assert passfile == f"db.{project}.supabase.co:5432:postgres:read\\:only:synthetic\\:pass\\\\word\n"
 assert values["PGUSER"] == "read:only"
