@@ -50,7 +50,7 @@ Workflow с production secret не должен браться из YAML PR, к�
    Это устраняет прежнюю возможность PR-кода, исполняемого непосредственно на host runner, читать schema dump из `$RUNNER_TEMP` или обращаться напрямую к локальному Postgres. Тестовый контейнер может выполнять только HTTP-запросы через локальный Kong API и только в рамках disposable Supabase.
 8. **Artifacts.** Сохраняются только SQL и санитизированные HTTP-логи. Schema dump, локальные env-файлы, JWT, service-role key, signed URL и DB URI в artifacts не включаются.
 
-Внешние Actions в trusted workflow закреплены полными commit SHA: checkout, setup-cli и upload-artifact. Supabase CLI закреплён на версии 3.5.0. Разрешения workflow ограничены `contents: read` и `pull-requests: read`.
+Внешние Actions в trusted workflow закреплены полными commit SHA: checkout, setup-cli и upload-artifact. Supabase CLI закреплён на версии 3.5.0 только для локального stack (supabase start/status/stop). Для production snapshot Supabase CLI db dump намеренно не используется: исходный скрипт CLI 3.5.0 добавляет pg_dump --role postgres, то есть SET ROLE postgres, что несовместимо с read-only principal. Вместо него запускается прямой pg_dump 17.12 в pinned image postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73, без role escalation. Разрешения workflow ограничены contents: read и pull-requests: read.
 
 **Важно:** GitHub автоматически создаёт отсутствующий Environment, если job ссылается на него. Поэтому нельзя запускать privileged job до того, как владелец вручную создаст и защитит Environment после независимого approval HEAD_CHAT. В рамках текущей задачи Environment/secret не создавались и запуск не инициировался.
 
@@ -186,3 +186,23 @@ Production роли проверены read-only:
 **Решение требуется от HEAD_CHAT до следующего этапа:** допустимо ли создавать/выдавать отдельный principal с минимально ограниченными SELECT grants для schema-only `pg_dump`, понимая, что credential теоретически имеет возможность читать разрешённые строки; либо требуется другой способ получения schema snapshot без SELECT privileges. До такого решения workflow не запускать. Никакие SELECT grants или роли автоматически не добавлять.
 
 Документация: [PostgreSQL pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html) описывает требования к read access и `--role`; [PostgreSQL LOCK](https://www.postgresql.org/docs/17/sql-lock.html) описывает, что `ACCESS SHARE` lock требует SELECT; [Supabase CLI v3.5.0 dump script](https://github.com/supabase/cli/blob/v3.5.0/apps/cli/src/commands/db/dump/dump.scripts.ts).
+
+
+## Дополнение: ограничения read-only snapshot credential
+
+Supabase CLI v3.5.0 для remote db dump передаёт pg_dump --role postgres. В PostgreSQL эта опция выполняет SET ROLE; она требует членства в целевой роли и даёт права этой роли. Это не подходит для read-only credential. Поэтому trusted workflow заменяет CLI dump на прямой pinned pg_dump 17.12 с --schema-only --schema=public, без --role и без повышения роли. Сохраняются штатные owner/ACL statements для локального restore.
+
+**Важный остаточный security trade-off:** pg_dump обычно получает ACCESS SHARE lock на таблицы, а PostgreSQL разрешает этот lock пользователю с привилегией SELECT. Поэтому даже при --schema-only snapshot principal может нуждаться в SELECT на всех public tables, которые входят в dump. Сам dump не содержит table rows, но такая учётная запись потенциально способна выполнять SELECT-запросы к данным согласно своим grants/RLS. Это не эквивалент «доступ только к метаданным».
+
+Production роли проверены read-only:
+- supabase_read_only_user: login=true, но BYPASSRLS=true, член pg_read_all_data, SELECT на все 20 public data objects — **не использовать**;
+- supabase_etl_admin: BYPASSRLS=true, член pg_read_all_data, SELECT на все 20 public data objects — **не использовать**;
+- postgres и supabase_admin: привилегированные — **не использовать**;
+- authenticator: член service_role, не подходит;
+- остальные inspected login roles не имеют SELECT на public objects и/или имеют системные полномочия.
+
+В текущем production catalog не подтверждён пригодный login principal: одновременно без BYPASSRLS/privileged membership и с требуемыми SELECT-grants для schema dump. Роль не создавалась, grants не менялись. Environment/secret не создавались и значение ALCE_SCHEMA_DUMP_DB_URL не запрашивалось.
+
+**Решение требуется от HEAD_CHAT до следующего этапа:** допустимо ли создавать/выдавать отдельный principal с минимально ограниченными SELECT grants для schema-only pg_dump, понимая, что credential теоретически имеет возможность читать разрешённые строки; либо требуется другой способ получения schema snapshot без SELECT privileges. До такого решения workflow не запускать. Никакие SELECT grants или роли автоматически не добавлять.
+
+Документация: https://www.postgresql.org/docs/17/app-pgdump.html (read access и --role); https://www.postgresql.org/docs/17/sql-lock.html (ACCESS SHARE lock и SELECT); https://github.com/supabase/cli/blob/v3.5.0/apps/cli/src/commands/db/dump/dump.scripts.ts.
