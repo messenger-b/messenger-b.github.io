@@ -538,12 +538,12 @@ jobs:
               if secret:
                   text = text.replace(secret, "[REDACTED_LOCAL_SECRET]")
           patterns = [
-              (r"Bearer\s+[^\\s]+", "Bearer [REDACTED]"),
+              (r"Bearer\s+[^\s]+", "Bearer [REDACTED]"),
               (r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[REDACTED_JWT]"),
-              (r"postgres(?:ql)?://[^\\s\"'<>]+", "[REDACTED_POSTGRES_URI]"),
-              (r"(?:https?://[^\\s\"'<>]+)?/storage/v1/object/sign/[^\\s\"'<>]+", "[REDACTED_SIGNED_URL]"),
-              (r"(?i)(token|signature|apikey|password)=([^&\\s]+)", r"\1=[REDACTED]"),
-              (r"https?://[^\\s\"'<>]+", "[REDACTED_URL]"),
+              (r"postgres(?:ql)?://[^\s\"'<>]+", "[REDACTED_POSTGRES_URI]"),
+              (r"(?:https?://[^\s\"'<>]+)?/storage/v1/object/sign/[^\s\"'<>]+", "[REDACTED_SIGNED_URL]"),
+              (r"(?i)(token|signature|apikey|password)=([^&\s]+)", r"\1=[REDACTED]"),
+              (r"https?://[^\s\"'<>]+", "[REDACTED_URL]"),
               (r"\x1b\[[0-9;]*[A-Za-z]", ""),
           ]
           for pattern, replacement in patterns:
