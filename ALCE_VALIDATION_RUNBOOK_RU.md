@@ -218,7 +218,7 @@ Production роли проверены read-only:
 
 ### Актуальные refs и PR
 
-- PR #16: OPEN / NOT MERGED; branch `fix/alce-al001-event-log-access-tests-20261201`; HEAD `78a082718ceeb98d8e4d4068d5e7ef31965c6ced`; base main `7dccf76441d2ccb31365af04a9cfea4ad6de8653`.
+- PR #16: OPEN / NOT MERGED; branch `fix/alce-al001-event-log-access-tests-20261201`; latest code-bearing HEAD before this documentation-only SECURITY REVISION addendum `78a082718ceeb98d8e4d4068d5e7ef31965c6ced`; base main `7dccf76441d2ccb31365af04a9cfea4ad6de8653`. For the live branch ref, use the PR #16 header; documentation-only follow-up commits may advance it.
 - PR #17: отдельный Draft, OPEN / NOT MERGED; branch `ci/alce-validation-trusted-workflow-20261202`; HEAD `67e314676c3dc710e08dc9d16e9020111b6c07ff`; base main тот же. PR #17 — trusted workflow; его ещё нет в main.
 - Main остаётся `7dccf76441d2ccb31365af04a9cfea4ad6de8653`.
 
