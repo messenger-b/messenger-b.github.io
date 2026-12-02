@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix="alce-pgpass-test-") as directory:
     assert passfile.is_file() and envfile.is_file()
     assert passfile.stat().st_mode & 0o777 == 0o600
     assert envfile.stat().st_mode & 0o777 == 0o600
-    assert passfile.read_text() == r"db.example.invalid:5432:postgres:test\\:user:p\\:ss\\\\\\*%word" + "\n"
+    assert passfile.read_text() == r"db.example.invalid:5432:postgres:test\:user:p\:ss\\\*%word" + "\n"
 
     assignments = {}
     for line in envfile.read_text().splitlines():
