@@ -212,3 +212,42 @@ Production роли проверены read-only:
 ### Дополнение: pinned pg_dump filter
 
 Фильтры SQL для platform-managed объектов выделены в доверенный файл `.github/scripts/alce-public-schema-filter.sed`. Workflow монтирует его в production dump container только read-only и выполняет `sed -E -f`; сложные sed-выражения не внедряются через вложенную YAML/bash/docker quoting. Статический lint проверяет наличие фильтра, его синтаксис через `sed -E -f ... /dev/null`, и read-only mount. PostgreSQL dump image используется по проверенному multi-platform index digest `sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73`; Node image digest проверен как `sha256:048ed02c5fd52e86fda6fbd2f6a76cf0d4492fd6c6fee9e2c463ed5108da0e34`.
+
+
+## Addendum SECURITY REVISION — 2026-12-02 (актуальное состояние)
+
+### Актуальные refs и PR
+
+- PR #16: OPEN / NOT MERGED; branch `fix/alce-al001-event-log-access-tests-20261201`; HEAD `78a082718ceeb98d8e4d4068d5e7ef31965c6ced`; base main `7dccf76441d2ccb31365af04a9cfea4ad6de8653`.
+- PR #17: отдельный Draft, OPEN / NOT MERGED; branch `ci/alce-validation-trusted-workflow-20261202`; HEAD `67e314676c3dc710e08dc9d16e9020111b6c07ff`; base main тот же. PR #17 — trusted workflow; его ещё нет в main.
+- Main остаётся `7dccf76441d2ccb31365af04a9cfea4ad6de8653`.
+
+### Security corrections
+
+- Старый привилегированный workflow из PR #16 удалён. PR #16 не содержит workflow, который может выдать production secret коду того же PR.
+- Trusted workflow в PR #17 использует только `workflow_dispatch`; запуск допустим только с `refs/heads/main`. `pull_request_target` не используется.
+- До privileged job workflow проверяет точный PR number + 40-символьный HEAD SHA, принадлежность PR этому репозиторию, base repo/ref `main`, состояние open/not merged. После schema dump проверка повторяется до checkout PR source.
+- Environment gate выполняет только read-only GET: требует существующий `alce-schema-readonly`, reviewer approval, prevent self-review, отключённый admin bypass, branch allowlist ровно `main`, Environment secret metadata и отсутствие одноимённого repository-level secret. Если что-либо отсутствует/нечитаемо — privileged job пропускается. Workflow не создаёт Environment, secret или label.
+- Production URI передаётся только в один credential-bearing step. URI разбирается доверенным helper `.github/scripts/alce-prepare-pgpass.py`; пароль помещается в временный libpq passfile с mode 0600. URI/пароль не передаются в argv `psql`/`pg_dump`, Docker environment, `GITHUB_ENV`, outputs или artifacts. Passfile и временный env-файл удаляются EXIT trap. Для подключения установлен timeout 10 секунд.
+- Production dump выполняется pinned `pg_dump 17.12`, только `public` schema и schema-only. Проверяется read-only роль без superuser/bypass/опасных memberships и без SELECT на пользовательские таблицы. Dump остаётся в runner temp и не монтируется в PR test container.
+- PR source checkout происходит только после credential step, с `persist-credentials: false`. SQL и HTTP code запускаются в ограниченных контейнерах; source mount read-only, no-new-privileges, capabilities dropped, no Docker socket, SQL network — только DB, HTTP network — только локальный Kong во внутренней сети. Production URI в эти контейнеры не передаётся.
+- Логи sanitise-ятся до artifact; отдельный scanner блокирует JWT, bearer tokens, PostgreSQL URI, signed object URLs и длинные token-подобные значения. HTTP harness использует allowlisted error-body fields и не выводит signed URL.
+
+### Реальные статические проверки (не путать с E2E)
+
+- PR #16 run [46857675339](https://github.com/messenger-b/messenger-b.github.io/actions/runs/46857675339) — SUCCESS на HEAD `78a0827...`: JavaScript syntax, HTTP harness syntax, static inventory `41 + 15 + 8 = 64` pgTAP declarations, HTTP harness inventory `44`, recovery flow/cache check.
+- PR #17 run [46857607314](https://github.com/messenger-b/messenger-b.github.io/actions/runs/46857607314) — SUCCESS на HEAD `67e3146...`: actionlint для trusted workflow, linter workflow и client workflow; static trust-boundary checks; synthetic URI parser unit suite.
+- PR #17 client run [46857607277](https://github.com/messenger-b/messenger-b.github.io/actions/runs/46857607277) — SUCCESS.
+- Эти результаты — static/unit validation. **0/64 pgTAP исполнено; 0/44 HTTP E2E исполнено.** SQL logs и Storage HTTP logs пока не существуют.
+
+### Production и owner gate
+
+- Read-only production check: latest migration `20261130210534`; PR #15 migration `20261201190000` и PR #16 migration `20261201131228` не применены; Alce reviewers/applications/events = 0/0/0; `alce-private` private, objects = 0.
+- PROGRAMMER не выполнял production writes/migrations/RLS/RPC/Storage/Auth/roles/secrets; не создавал Supabase branch, GitHub Environment, secrets или labels; не запрашивал у владельца `ALCE_SCHEMA_DUMP_DB_URL`.
+- **До независимого одобрения архитектуры HEAD_CHAT owner setup не запрашивать.** После approval PR #17 должен быть рассмотрен/слит в main отдельно; затем владелец настраивает Environment/secret вручную, если одобрит. Ни PR #16, ни PR #17 не слиты.
+
+### Ограничения и риски
+
+- Snapshot test будет применять текущую production schema-only baseline, затем только PR #16 и PR #15 migrations. Это **не clean-room replay всей исторической migration chain**. Известная malformed historical migration `20261130204602_alce_reviewer_processing_rpc_20261201.sql` остаётся вне этого snapshot test; полная воспроизводимость исторической цепочки отдельно не доказана.
+- Ранее выданная signed URL — bearer link: она может работать до собственного TTL после изменения назначения. Harness проверяет истечение короткой ссылки, повторную выдачу, запрет новой выдачи после потери назначения и прежнюю ссылку в пределах её TTL (для стабильности CI — 300 секунд).
+- AL-001 остаётся OPEN / P0 до фактического запуска всех 64 pgTAP assertions и 44 HTTP E2E checks, анализа логов и независимой приёмки HEAD_CHAT.
