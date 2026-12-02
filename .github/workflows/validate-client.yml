@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Validate trusted workflow YAML and credential isolation
         shell: bash
         run: |
@@ -196,7 +196,7 @@ jobs:
           echo "Trusted workflow YAML and static credential-boundary checks passed."
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 20
       - name: Parse all client JavaScript
