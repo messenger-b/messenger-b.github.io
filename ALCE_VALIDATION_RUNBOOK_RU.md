@@ -7,10 +7,11 @@
 ## Текущее состояние GitHub
 
 - PR #16 — код Alce hardening и тестовый набор: https://github.com/messenger-b/messenger-b.github.io/pull/16
-- PR #16 текущий HEAD на момент этой редакции: `d237d80d606a6fa0ef0710632c6eed40980a4160`. PR открыт, не слит.
+- PR #16 текущий HEAD на момент этой редакции: `48567dbb89e1966ac42718759af75b5eb50357cb`. PR открыт, не слит.
 - PR #17 — отдельный Draft для trusted workflow: https://github.com/messenger-b/messenger-b.github.io/pull/17
 - PR #17 branch: `ci/alce-validation-trusted-workflow-20261202`; base main: `7dccf76441d2ccb31365af04a9cfea4ad6de8653`.
-- PR #17 содержит `.github/workflows/alce-validation-trusted.yml` и статический lint в `.github/workflows/validate-client.yml`. Текущий HEAD: `4cf076159e49c44ed4be3da7fddfe75e65b26a4e`. Он ещё не слит; privileged workflow не запускался.
+- PR #17 содержит `.github/workflows/alce-validation-trusted.yml`, `.github/workflows/validate-client.yml` и `.github/scripts/alce-public-schema-filter.sed`. Текущий HEAD: `581c3529d2dec38526b1ac3d7316946ec065b6ca`.
+- Последняя статическая проверка client/workflow lint на этом HEAD запущена как GitHub Actions run `46835517457` (состояние на момент обновления: QUEUED; не выдавать за success до завершения). Он ещё не слит; privileged workflow не запускался.
 - Environment, secrets, repository labels не создавались. Production URI не запрашивался.
 
 ## Граница доверия workflow
@@ -206,3 +207,8 @@ Production роли проверены read-only:
 **Решение требуется от HEAD_CHAT до следующего этапа:** допустимо ли создавать/выдавать отдельный principal с минимально ограниченными SELECT grants для schema-only pg_dump, понимая, что credential теоретически имеет возможность читать разрешённые строки; либо требуется другой способ получения schema snapshot без SELECT privileges. До такого решения workflow не запускать. Никакие SELECT grants или роли автоматически не добавлять.
 
 Документация: https://www.postgresql.org/docs/17/app-pgdump.html (read access и --role); https://www.postgresql.org/docs/17/sql-lock.html (ACCESS SHARE lock и SELECT); https://github.com/supabase/cli/blob/v3.5.0/apps/cli/src/commands/db/dump/dump.scripts.ts.
+
+
+### Дополнение: pinned pg_dump filter
+
+Фильтры SQL для platform-managed объектов выделены в доверенный файл `.github/scripts/alce-public-schema-filter.sed`. Workflow монтирует его в production dump container только read-only и выполняет `sed -E -f`; сложные sed-выражения не внедряются через вложенную YAML/bash/docker quoting. Статический lint проверяет наличие фильтра, его синтаксис через `sed -E -f ... /dev/null`, и read-only mount. PostgreSQL dump image используется по проверенному multi-platform index digest `sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73`; Node image digest проверен как `sha256:048ed02c5fd52e86fda6fbd2f6a76cf0d4492fd6c6fee9e2c463ed5108da0e34`.
