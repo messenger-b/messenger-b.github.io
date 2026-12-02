@@ -51,6 +51,12 @@ assert result.returncode == 0, result.stderr
 assert values["PGHOST"] == "aws-0-eu-west-1.pooler.supabase.com"
 assert values["PGUSER"] == f"readonly.{project}"
 
+escaped = f"postgresql://read%3Aonly:synthetic%3Apass%5Cword@db.{project}.supabase.co:5432/postgres?sslmode=verify-full"
+result, passfile, values = run(escaped)
+assert result.returncode == 0, result.stderr
+assert passfile == f"db.{project}.supabase.co:5432:postgres:read\\:only:synthetic\\:pass\\\\word\n"
+assert values["PGUSER"] == "read:only"
+
 bad_uris = [
     f"postgresql://readonly:synthetic-password@db.otherproject.supabase.co:5432/postgres?sslmode=verify-full",
     f"postgresql://readonly.{project}:synthetic-password@aws-1-eu-west-1.pooler.supabase.com:5432/postgres?sslmode=verify-full",
@@ -63,9 +69,16 @@ bad_uris = [
     f"postgresql://readonly:synthetic-password@db.{project}.supabase.co:5432/postgres?sslmode=disable",
     f"postgresql://readonly:synthetic-password@db.{project}.supabase.co:5432/postgres?sslmode=verify-full&sslmode=require",
     f"postgresql://readonly:synthetic-password@db.{project}.supabase.co:5432/postgres?sslmode=verify-full&options=-c%20search_path%3Dpublic",
+    f"postgresql://readonly:synthetic-password@db.{project}.supabase.co:5432/postgres",
+    f"postgresql://readonly:synthetic-password@db.{project}.supabase.co:5432/postgres?sslmode=verify-full#fragment",
+    f"postgresql://readonly:synthetic-password%0Ainjected@db.{project}.supabase.co:5432/postgres?sslmode=verify-full",
+    f"postgresql://readonly:synthetic-password%0Dinjected@db.{project}.supabase.co:5432/postgres?sslmode=verify-full",
+    f"postgresql://readonly%ZZ:synthetic-password@db.{project}.supabase.co:5432/postgres?sslmode=verify-full",
+    f"postgresql://readonly%:synthetic-password@db.{project}.supabase.co:5432/postgres?sslmode=verify-full",
+    f"postgresql://readonly%2:synthetic-password@db.{project}.supabase.co:5432/postgres?sslmode=verify-full",
 ]
 for uri in bad_uris:
     result, _, _ = run(uri)
     assert result.returncode != 0, uri
 
-print("Production URI parser tests: exact direct/pooler endpoints PASS; wrong host/region/project, port, database, TLS, duplicate and unsupported options REJECTED.")
+print("Production URI parser tests: exact direct/pooler and percent-escaped credentials PASS; wrong host/region/project, port, database, TLS, duplicate/unsupported options, missing sslmode, fragment, malformed escapes and encoded CR/LF REJECTED.")

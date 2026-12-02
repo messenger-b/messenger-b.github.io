@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Convert a protected Supabase PostgreSQL URI into a short-lived libpq passfile.
-
-Only exact project-bound direct/session-pooler endpoints are accepted. PostgreSQL
-17 system trust roots plus verify-full validate both CA chain and hostname.
-"""
+"""Convert a protected Supabase PostgreSQL URI into a short-lived libpq passfile."""
 import os
+import re
 import shlex
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -21,6 +18,8 @@ if not raw or not private_dir:
     raise SystemExit("Required protected connection input is missing.")
 if any(ch in raw for ch in "\r\n\x00"):
     raise SystemExit("Connection URI contains a forbidden control character.")
+if re.search(r"%(?![0-9A-Fa-f]{2})", raw):
+    raise SystemExit("Connection URI contains a malformed percent escape.")
 
 try:
     uri = urlsplit(raw)
@@ -69,7 +68,7 @@ envfile = private / "production-connection.env"
 
 
 def pgpass_escape(value: str) -> str:
-    return value.replace("\\", "\\\\").replace(":", "\\:").replace("*", "\\*")
+    return value.replace("\\", "\\\\").replace(":", "\\:")
 
 
 passfile.write_text(":".join(pgpass_escape(value) for value in fields) + "\n")

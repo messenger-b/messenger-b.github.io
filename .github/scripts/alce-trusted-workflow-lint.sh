@@ -104,8 +104,35 @@ grep -qF "pg_catalog.has_sequence_privilege(r.oid, c.oid, 'UPDATE')" "$file"
 grep -qF "p.prosecdef" "$file"
 grep -qF "pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')" "$file"
 grep -qF "schema_migrations" "$file"
+
+grep -qF "pg_catalog.has_any_column_privilege(r.oid, c.oid, 'SELECT')" "$file"
+grep -qF "pg_catalog.has_any_column_privilege(r.oid, c.oid, 'INSERT')" "$file"
+grep -qF "pg_catalog.has_any_column_privilege(r.oid, c.oid, 'UPDATE')" "$file"
+grep -qF "pg_catalog.has_any_column_privilege(r.oid, c.oid, 'REFERENCES')" "$file"
+grep -qF "pg_catalog.has_table_privilege(r.oid, c.oid, 'MAINTAIN')" "$file"
+grep -qF "pg_catalog.pg_has_role(current_user, r.oid, 'SET')" "$file"
+grep -qF "p.prokind IN ('f','p','a','w')" "$file"
+grep -qF "pg_catalog.pg_parameter_acl" "$file"
+grep -qF "pg_catalog.pg_largeobject_metadata" "$file"
+grep -qF "pg_catalog.pg_default_acl" "$file"
+grep -qF "pg_catalog.pg_subscription" "$file"
+grep -qF "pg_catalog.pg_user_mappings" "$file"
+grep -qF "pg_catalog.pg_opclass" "$file"
+grep -qF "pg_catalog.pg_opfamily" "$file"
+grep -qF "'future_objects_only'" "$file"
+grep -qF "'acl_inventory_included'" "$file"
+grep -qF "'database_temp'" "$file"
+grep -qF "'pg_maintain_membership'" "$file"
+grep -qF "'routine_owner'" "$file"
+grep -qF "'type_owner'" "$file"
+grep -qF "'other_object_owner'" "$file"
+
 grep -qF "alce-readonly-credential-check.py" "$file"
-grep -qF "production_snapshot_credential_profile=READ_ONLY_PASS" "$file"
+grep -qF -- '--assert-marker "$credential_profile"' "$file"
+if grep -qF 'least_privilege_no_user_table_select_pass' "$file"; then
+  echo "::error::Classifier PASS marker must never be overwritten by workflow."
+  exit 1
+fi
 # The production URI must not appear in psql/pg_dump argv or Docker env.
 grep -qF 'unset ALCE_SCHEMA_DUMP_DB_URL' "$file"
 grep -qF 'PGPASSFILE' "$file"
@@ -140,6 +167,9 @@ test -s "$credential_checker"
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("'"$credential_checker"'").read_text())'
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/test-alce-readonly-credential-check.py").read_text())'
 python3 .github/scripts/test-alce-readonly-credential-check.py
+grep -qF 'PASS_MARKER = "production_snapshot_credential_profile=READ_ONLY_PASS"' "$credential_checker"
+grep -qF 'def validate_marker' "$credential_checker"
+grep -qF 'def reject_duplicate_keys' "$credential_checker"
 test -s ".github/scripts/test-alce-prepare-pgpass.py"
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/test-alce-prepare-pgpass.py").read_text())'
 grep -qF 'sanitized_log_scan=PASS' "$file"
