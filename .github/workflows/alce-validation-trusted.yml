@@ -309,19 +309,22 @@ jobs:
           from pathlib import Path
           value = Path(os.environ["ERROR_FILE"]).read_text(errors="replace")
           value = value.replace(os.environ.get("ALCE_SCHEMA_DUMP_DB_URL", ""), "[REDACTED_DB_URI]")
-          value = re.sub(r"postgres(?:ql)?://\\S+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
+          value = re.sub(r"postgres(?:ql)?://\S+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
           print(value[-3000:])
           PY
             echo "::error::Direct schema-only pg_dump failed without role escalation; connection data was redacted."
             exit 1
           fi
 
+          grep -Fxq 'pg_dump (PostgreSQL) 17.12' "$dump_stdout" || {
+            echo "::error::Schema dump client version differs from the production server version."
+            exit 1
+          }
           test -s "$dump"
           grep -Eiq '^CREATE TABLE ("public"|public)\.("alce_applications"|alce_applications)' "$dump" || {
             echo "::error::Schema-only dump does not contain public.alce_applications."
             exit 1
           }
-          if grep -Eiq '^(COPY|INSERT INTO) ' "$dump"; then
             echo "::error::Schema dump unexpectedly contains data statements; aborting."
             exit 1
           fi
@@ -446,9 +449,9 @@ jobs:
           echo "Production extension manifest matches the disposable local stack." > "$logs_dir/extension-compatibility.txt"
 
           sed -E \
-            -e '/^CREATE SCHEMA public;$/d' \
-            -e '/^ALTER SCHEMA public OWNER TO /d' \
-            -e '/^COMMENT ON SCHEMA public IS /d' \
+            -e '/^CREATE SCHEMA "public";$/d' \
+            -e '/^ALTER SCHEMA "public" OWNER TO /d' \
+            -e '/^COMMENT ON SCHEMA "public" IS /d' \
             "$schema_dir/production-public-schema.sql" \
             > "$private_dir/public-schema-local.sql"
 
