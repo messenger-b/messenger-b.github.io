@@ -218,6 +218,8 @@ PY
 grep -qF 'passfile.chmod(0o600)' "$helper"
 grep -qF 'envfile.chmod(0o600)' "$helper"
 grep -qF 'PGCONNECT_TIMEOUT' "$helper"
+test -s ".github/scripts/test-alce-prepare-pgpass.py"
+python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/test-alce-prepare-pgpass.py").read_text())'
 grep -qF 'sanitized_log_scan=PASS' "$file"
 if grep -Eq 'print\((raw|password|uri)' "$helper"; then
   echo "Passfile helper must not print connection credentials." >&2
@@ -239,6 +241,18 @@ awk '
   }
   END { if (bad || count != 1) exit 1 }
 ' "$lint_workflow"
+
+# The generic client validator must also use immutable action SHAs and no persisted checkout token.
+client_workflow=".github/workflows/validate-client.yml"
+test -s "$client_workflow"
+test "$(grep -cF 'persist-credentials: false' "$client_workflow")" -eq 1
+awk '
+  /^[[:space:]]*uses:/ {
+    count++
+    if ($2 !~ /^[^@]+@[0-9a-f]{40}$/) bad=1
+  }
+  END { if (bad || count != 2) exit 1 }
+' "$client_workflow"
 
 # Validate ALCE test inventory when those PR files are present.
 if [[ -f scripts/alce-storage-e2e.mjs ]]; then
