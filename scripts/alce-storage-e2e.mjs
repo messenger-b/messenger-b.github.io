@@ -13,7 +13,11 @@ const password = 'Local-Alce-E2E-' + randomUUID() + '!';
 let assertionCount = 0;
 
 function safeBody(result) {
-  const data = result?.data;
+  let data = result?.data;
+  if (data === undefined && typeof result?.text === 'string') {
+    try { data = result.text ? JSON.parse(result.text) : null; }
+    catch { return '[non-JSON body omitted]'; }
+  }
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     return data == null ? null : '[non-JSON body omitted]';
   }
@@ -181,7 +185,9 @@ async function signedFetch(result) {
   } catch {
     throw new Error('Signed URL response body could not be read; request URL redacted');
   }
-  return { status: response.status, ok: response.ok, text };
+  let data;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  return { status: response.status, ok: response.ok, data, text };
 }
 
 function assertDocumentRead(label, result) {
@@ -190,7 +196,7 @@ function assertDocumentRead(label, result) {
     result,
     (r) => r.status === 200
       && typeof r.text === 'string'
-      && r.text.startsWith('%PDF-1.4\\n')
+      && r.text.startsWith('%PDF-1.4\n')
       && r.text.includes('Synthetic Alce E2E document'),
     'HTTP 200 and expected synthetic PDF payload',
   );
