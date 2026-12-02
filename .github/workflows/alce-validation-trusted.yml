@@ -265,25 +265,59 @@ jobs:
           dump="$schema_dir/production-public-schema.sql"
           dump_stdout="$private_dir/schema-dump.stdout"
           dump_stderr="$private_dir/schema-dump.stderr"
-          if ! supabase db dump \
-              --remote="$ALCE_SCHEMA_DUMP_DB_URL" \
-              --schema public \
-              --file "$dump" \
-              >"$dump_stdout" 2>"$dump_stderr"; then
+          # Supabase CLI v3.5.0's db dump script adds --role postgres, which
+          # performs SET ROLE postgres. A read-only credential must never be
+          # escalated into postgres. Use the pinned matching PostgreSQL client
+          # image directly, with schema-only mode and no --role flag.
+          if ! docker run --rm \
+              --network bridge \
+              --read-only \
+              --cap-drop=ALL \
+              --security-opt no-new-privileges \
+              --pids-limit 32 \
+              --memory 512m \
+              --cpus 1 \
+              --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+              --user "$(id -u):$(id -g)" \
+              --env ALCE_SCHEMA_DUMP_DB_URL \
+              --volume "$schema_dir:/dump:rw" \
+              postgres:17.12-alpine@sha256:3506848ea39b7b821e70bad093fc1a7abe31a6c81b9f803fc49c6c4b7cfe4a51 \
+              sh -ec '
+                pg_dump --version
+                pg_dump --schema-only --schema=public --quote-all-identifiers --no-password \
+                  --file=/dump/production-public-schema.raw.sql "$ALCE_SCHEMA_DUMP_DB_URL"
+                sed -E \
+                  -e "s/^\\\\(un)?restrict .*$/-- &/" \
+                  -e "s/^CREATE PUBLICATION \\"supabase_realtime/-- &/" \
+                  -e "s/^ALTER PUBLICATION \\"supabase_realtime_/-- &/" \
+                  -e "s/^CREATE EVENT TRIGGER /-- &/" \
+                  -e "s/^         WHEN TAG IN /-- &/" \
+                  -e "s/^   EXECUTE FUNCTION /-- &/" \
+                  -e "s/^ALTER EVENT TRIGGER /-- &/" \
+                  -e "s/^ALTER FOREIGN DATA WRAPPER (.+) OWNER TO /-- &/" \
+                  -e "s/^ALTER DEFAULT PRIVILEGES FOR ROLE \\"supabase_admin\\"/-- &/" \
+                  -e "s/^GRANT ALL ON FOREIGN DATA WRAPPER (.+) TO \\"postgres\\" WITH GRANT OPTION/-- &/" \
+                  -e "s/^CREATE POLICY \\"cron_job_/-- &/" \
+                  -e "s/^ALTER TABLE \\"cron\\"/-- &/" \
+                  -e "s/^SET transaction_timeout = 0;/-- &/" \
+                  /dump/production-public-schema.raw.sql \
+                  > /dump/production-public-schema.sql
+                rm -f /dump/production-public-schema.raw.sql
+              ' >"$dump_stdout" 2>"$dump_stderr"; then
             ALCE_SCHEMA_DUMP_DB_URL="$ALCE_SCHEMA_DUMP_DB_URL" ERROR_FILE="$dump_stderr" python3 - <<'PY'
           import os, re
           from pathlib import Path
           value = Path(os.environ["ERROR_FILE"]).read_text(errors="replace")
           value = value.replace(os.environ.get("ALCE_SCHEMA_DUMP_DB_URL", ""), "[REDACTED_DB_URI]")
-          value = re.sub(r"postgres(?:ql)?://\S+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
+          value = re.sub(r"postgres(?:ql)?://\\S+", "[REDACTED_POSTGRES_URI]", value, flags=re.I)
           print(value[-3000:])
           PY
-            echo "::error::Schema-only dump failed; connection data was redacted."
+            echo "::error::Direct schema-only pg_dump failed without role escalation; connection data was redacted."
             exit 1
           fi
 
           test -s "$dump"
-          grep -Eq 'CREATE TABLE public\.alce_applications' "$dump" || {
+          grep -Eiq '^CREATE TABLE ("public"|public)\\.("alce_applications"|alce_applications)' "$dump" || {
             echo "::error::Schema-only dump does not contain public.alce_applications."
             exit 1
           }
