@@ -475,9 +475,30 @@ jobs:
           # read-only PR checkout is mounted; schema dump, runner temp, Docker socket,
           # GitHub workspace and host environment are not mounted into this container.
           # The only injected values are disposable local Supabase API credentials.
+          # Join only the disposable Supabase Docker network. Do not use host
+          # networking: an untrusted test process must not see runner-local services.
+          mapfile -t kong_containers < <(docker ps --format '{{.Names}}' | grep '^supabase_kong_' || true)
+          if [[ "${#kong_containers[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one local Supabase Kong container; cannot establish isolated API network."
+            exit 1
+          fi
+          kong_container="${kong_containers[0]}"
+          mapfile -t network_info < <(docker inspect -f '{{range $name, $network := .NetworkSettings.Networks}}{{printf "%s|%s\\n" $name $network.IPAddress}}{{end}}' "$kong_container")
+          if [[ "${#network_info[@]}" -lt 1 ]]; then
+            echo "::error::Could not identify the local Supabase Docker network."
+            exit 1
+          fi
+          supabase_network="${network_info[0]%%|*}"
+          kong_ip="${network_info[0]#*|}"
+          if [[ "$supabase_network" != supabase_network_* || -z "$kong_ip" ]]; then
+            echo "::error::Unexpected Supabase network or Kong address; container E2E aborted."
+            exit 1
+          fi
+          e2e_api_url="http://${kong_ip}:8000"
+
           e2e_env="$private/e2e-local.env"
           {
-            printf 'API_URL=%s\n' "$API_URL"
+            printf 'API_URL=%s\n' "$e2e_api_url"
             printf 'ANON_KEY=%s\n' "$ANON_KEY"
             printf 'SERVICE_ROLE_KEY=%s\n' "$SERVICE_ROLE_KEY"
           } > "$e2e_env"
@@ -485,7 +506,7 @@ jobs:
 
           set +e
           docker run --rm \
-            --network host \
+            --network "$supabase_network" \
             --read-only \
             --cap-drop=ALL \
             --security-opt no-new-privileges \
