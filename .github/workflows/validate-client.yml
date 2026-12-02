@@ -89,6 +89,12 @@ jobs:
           grep -qF -- '--security-opt no-new-privileges' "$file"
           grep -qF -- '--volume "$pr_source:/workspace:ro"' "$file"
           test "$(grep -Ec '^[[:space:]]+--volume ' "$file")" -eq 1
+          grep -qF -- '--network "$supabase_network"' "$file"
+          if grep -qF -- '--network host' "$file"; then
+            echo "::error::Untrusted PR test container must not use host networking."
+            exit 1
+          fi
+          grep -qF 'e2e_api_url="http://${kong_ip}:8000"' "$file"
           if grep -F 'docker run' -A20 "$file" | grep -Eq 'RUNNER_TEMP|/alce-validation/(schema|private|logs)'; then
             echo "::error::E2E container must not mount or read host snapshot/temp directories."
             exit 1
