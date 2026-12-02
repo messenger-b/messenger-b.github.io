@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+# Static-only security checks. This script never runs the privileged workflow.
+set -Eeuo pipefail
+
+set -Eeuo pipefail
+file=".github/workflows/alce-validation-trusted.yml"
+
+# Parse YAML only; do not execute the trusted validation workflow.
+ruby - "$file" <<'RUBY'
+require "yaml"
+require "open3"
+require "tmpdir"
+path = ARGV.fetch(0)
+workflow = YAML.load_file(path)
+jobs = workflow.fetch("jobs")
+run_blocks = jobs.values.flat_map { |job| job.fetch("steps") }.filter_map { |step| step["run"] }
+abort "No run blocks found in trusted workflow" if run_blocks.empty?
+
+run_blocks.each_with_index do |script, index|
+  shell_path = File.join(Dir.tmpdir, "alce-trusted-step-#{index}.sh")
+  File.write(shell_path, script)
+  unless system("bash", "-n", shell_path)
+    abort "Bash syntax check failed for trusted workflow run block #{index + 1}"
+  end
+
+  script.scan(/<<'PY'\n(.*?)^PY[ \t]*$/m).flatten.each_with_index do |python, py_index|
+    _stdout, stderr, status = Open3.capture3("python3", "-c", "import ast,sys; ast.parse(sys.stdin.read())", stdin_data: python)
+    unless status.success?
+      warn stderr
+      abort "Python heredoc syntax check failed in trusted workflow run block #{index + 1}, block #{py_index + 1}"
+    end
+  end
+end
+puts "Trusted workflow YAML, Bash run blocks, and Python heredocs parsed successfully."
+RUBY
+
+test "$(grep -c '^  workflow_dispatch:' "$file")" -eq 1
+if grep -Eq '^  (pull_request|pull_request_target|workflow_run|push):' "$file"; then
+  echo "::error::Trusted workflow must remain manual-only."
+  exit 1
+fi
+
+# Exactly one Environment-secret reference; never copy it to a job output.
+test "$(grep -cF 'secrets.ALCE_SCHEMA_DUMP_DB_URL' "$file")" -eq 1
+# Never use the Supabase CLI db dump pipeline here: v3.5.0 adds
+# pg_dump --role postgres, which issues SET ROLE postgres.
+test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -eq 2
+grep -qF 'pg_dump --schema-only --schema=public --quote-all-identifiers --no-password' "$file"
+grep -qF "pg_dump (PostgreSQL) 17.12" "$file"
+grep -qF "credential_profile" "$file"
+grep -qF 'REDACTED_LONG_TOKEN' "$file"
+grep -qF 'REDACTED_SIGNED_URL' "$file"
+grep -qF 'Verify protected environment exists (read-only; never create)' "$file"
+grep -qF 'deployment-branch-policies?per_page=100' "$file"
+grep -qF 'secrets?per_page=100' "$file"
+grep -qF 'needs.validate-target.outputs.environment_ready == '\''true'\''' "$file"
+grep -qF 'and .prevent_self_review == true' "$file"
+grep -qF 'and .can_admins_bypass == false' "$file"
+grep -qF 'repository-level secret with the production URI name exists' "$file"
+grep -qF '.total_count <= 100' "$file"
+grep -qF 'all(.secrets[]; .name != "ALCE_SCHEMA_DUMP_DB_URL")' "$file"
+grep -qF 'grep -Fxq db' "$file"
+test "$(grep -cF 'enabled = false' "$file")" -eq 2
+grep -qF 'actions/secrets?per_page=100' "$file"
+grep -qF 'actions: read' "$file"
+if grep -Eq 'curl[^[:cntrl:]]*(--request|-X)[[:space:]]+(POST|PUT|PATCH|DELETE)' "$file"; then
+  echo "Trusted workflow must not perform GitHub API writes." >&2
+  exit 1
+fi
+grep -qF "rolbypassrls" "$file"
+grep -qF "pg_has_role(current_user,'postgres','MEMBER')" "$file"
+grep -qF "pg_has_role(current_user,'service_role','MEMBER')" "$file"
+grep -qF 'if [[ "$credential_profile" != "false" ]]; then' "$file"
+grep -qF "has_table_privilege(current_user, c.oid, 'SELECT')" "$file"
+grep -qF "least_privilege_no_user_table_select_pass" "$file"
+# The production URI must not appear in psql/pg_dump argv or Docker env.
+grep -qF 'unset ALCE_SCHEMA_DUMP_DB_URL' "$file"
+grep -qF 'PGPASSFILE' "$file"
+grep -qF 'production.pgpass:/run/secrets/production.pgpass:ro' "$file"
+parser=".github/scripts/alce-prepare-pgpass.py"
+test -s "$parser"
+python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/alce-prepare-pgpass.py").read_text())'
+grep -qF 'passfile.chmod(0o600)' "$parser"
+grep -qF 'envfile.chmod(0o600)' "$parser"
+grep -qF 'PGPASSFILE' "$parser"
+if grep -Eq '^[[:space:]]+psql .*\$ALCE_SCHEMA_DUMP_DB_URL|^[[:space:]]+pg_dump .*\$ALCE_SCHEMA_DUMP_DB_URL|^[[:space:]]+--env ALCE_SCHEMA_DUMP_DB_URL' "$file"; then
+  echo "::error::Production URI must not be passed through argv or Docker environment."
+  exit 1
+fi
+grep -qF "current_setting('server_version_num')" "$file"
+grep -qF 'project_id = "alcevalidation"' "$file"
+grep -qF 'supabase start -x realtime,studio,imgproxy,mailpit,postgres-meta,edge-runtime,logflare,vector,supavisor' "$file"
+grep -qF 'docker network create --driver bridge --internal "$stack_network"' "$file"
+grep -qF 'docker network disconnect "$supabase_network" "$container"' "$file"
+grep -qF 'docker network disconnect "$stack_network" "$db_container"' "$file"
+grep -qF 'docker network connect --alias db "$sql_network" "$db_container"' "$file"
+grep -qF 'docker network connect "${db_stack_connect_args[@]}" "$stack_network" "$db_container"' "$file"
+grep -qF 'docker network inspect "$stack_network"' "$file"
+if grep -Eq '^[[:space:]]+supabase db dump|^[[:space:]]+--role "postgres"' "$file"; then
+  echo "::error::Schema dump must not invoke CLI SET ROLE postgres."
+  exit 1
+fi
+if grep -Eq '^[[:space:]]+pg_dump .*--role' "$file"; then
+  echo "::error::pg_dump must not elevate to another database role."
+  exit 1
+fi
+
+if grep -Eq 'ALCE_SCHEMA_DUMP_DB_URL.*(GITHUB_ENV|GITHUB_OUTPUT)' "$file"; then
+  echo "::error::Production URI must not be written to GitHub environment or outputs."
+  exit 1
+fi
+
+# All external Actions must be pinned to immutable full commit SHAs.
+awk '
+  /^[[:space:]]*uses:/ {
+    count++
+    if ($2 !~ /^[^@]+@[0-9a-f]{40}$/) bad=1
+  }
+  END { if (bad || count != 4) exit 1 }
+' "$file"
+
+# Both trusted and PR-source checkouts must disable credential persistence.
+test "$(grep -cF 'persist-credentials: false' "$file")" -eq 2
+
+# The production dump uses a checked-in, auditable sed filter file;
+# syntax-check the filter before any privileged run is possible.
+filter=".github/scripts/alce-public-schema-filter.sed"
+test -s "$filter"
+sed -E -f "$filter" /dev/null >/dev/null
+
+filter_input="$(mktemp)"
+filter_output="$(mktemp)"
+trap 'rm -f "$filter_input" "$filter_output"' EXIT
+printf '%s\n' '\restrict test-token' '\unrestrict test-token' 'CREATE PUBLICATION "supabase_realtime" WITH (publish = ''insert'');' 'CREATE EVENT TRIGGER "test" ON ddl_command_start' '         WHEN TAG IN (''CREATE ROLE'')' '   EXECUTE FUNCTION "public"."noop"();' 'CREATE TABLE "public"."alce_applications" (id uuid);' > "$filter_input"
+sed -E -f "$filter" "$filter_input" > "$filter_output"
+if grep -Eq '^\\(un)?restrict ' "$filter_output" \
+    || grep -Eq '^CREATE PUBLICATION "supabase_realtime' "$filter_output" \
+    || grep -Eq '^CREATE EVENT TRIGGER |^         WHEN TAG IN |^   EXECUTE FUNCTION ' "$filter_output"; then
+  echo "::error::Schema dump filter regression: a platform-managed statement remains active."
+  exit 1
+fi
+grep -Fq 'CREATE TABLE "public"."alce_applications"' "$filter_output"
+
+grep -qF 'sed -E -f /filter/schema-filter.sed' "$file"
+grep -qF -- '--volume "$schema_dir:/dump:rw"' "$file"
+grep -qF -- '--volume "$GITHUB_WORKSPACE/.github/scripts/alce-public-schema-filter.sed:/filter/schema-filter.sed:ro"' "$file"
+
+# Production dump must use pinned pg_dump directly; the Supabase CLI
+# db dump pipeline contains --role postgres / SET ROLE escalation.
+test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -eq 2
+grep -qF 'pg_dump --schema-only --schema=public --quote-all-identifiers --no-password' "$file"
+grep -qF "pg_dump (PostgreSQL) 17.12" "$file"
+if grep -Eq '^[[:space:]]+supabase db dump|^[[:space:]]+--role "postgres"' "$file"; then
+  echo "::error::Production schema dump must not invoke CLI SET ROLE postgres."
+  exit 1
+fi
+
+# The production credential step must precede checkout of untrusted PR source.
+dump_line="$(grep -nF 'secrets.ALCE_SCHEMA_DUMP_DB_URL' "$file" | cut -d: -f1)"
+pr_checkout_line="$(grep -nF 'name: Check out exact PR source' "$file" | cut -d: -f1)"
+test -n "$dump_line" && test -n "$pr_checkout_line"
+test "$dump_line" -lt "$pr_checkout_line"
+
+# Untrusted PR code must run in a filesystem-isolated container.
+test "$(grep -cF 'node:22.16.0-bookworm-slim@sha256:048ed02c5fd52e86fda6fbd2f6a76cf0d4492fd6c6fee9e2c463ed5108da0e34' "$file")" -eq 1
+grep -qF -- '--read-only' "$file"
+grep -qF -- '--cap-drop=ALL' "$file"
+grep -qF -- '--security-opt no-new-privileges' "$file"
+grep -qF -- '--volume "$pr_source:/workspace:ro"' "$file"
+awk '
+  /# Run untrusted PR JavaScript/ { inside=1 }
+  inside && /^[[:space:]]+--volume / {
+    volume_count++
+    if ($0 !~ /pr_source:\/workspace:ro/) bad=1
+  }
+  inside && /node scripts\/alce-storage-e2e.mjs/ { inside=0; found=1 }
+  END { if (!found || bad || volume_count != 1) exit 1 }
+' "$file"
+grep -qF "mapfile -t supabase_networks" "$file"
+grep -qF 'docker network create --driver bridge --internal "$e2e_network"' "$file"
+grep -qF 'docker network connect --alias kong "$e2e_network" "$kong_container"' "$file"
+grep -qF '.[0].Internal == true' "$file"
+grep -qF 'select(.Name == $kong)' "$file"
+grep -qF -- '--network "$e2e_network"' "$file"
+grep -qF -- '--user 1000:1000' "$file"
+grep -qF 'docker network rm "$e2e_network"' "$file"
+test "$(grep -cF 'docker network connect --alias kong "$e2e_network" "$kong_container"' "$file")" -eq 1
+cleanup_line="$(grep -nF 'trap cleanup_alce_validation EXIT' "$file" | cut -d: -f1)"
+start_line="$(grep -nF 'if ! (cd "$local_project" && supabase start' "$file" | cut -d: -f1)"
+test -n "$cleanup_line" && test -n "$start_line"
+test "$cleanup_line" -lt "$start_line"
+if grep -qF -- '--network host' "$file" || grep -qF -- '--network "$supabase_network"' "$file"; then
+  echo "::error::Untrusted PR test container must use an internal Kong-only network."
+  exit 1
+fi
+grep -qF 'e2e_api_url="http://kong:8000"' "$file"
+if grep -F 'docker run' -A20 "$file" | grep -Eq 'RUNNER_TEMP|/alce-validation/(schema|private|logs)'; then
+  echo "::error::E2E container must not mount or read host snapshot/temp directories."
+  exit 1
+fi
+
+echo "Trusted workflow YAML and static credential-boundary checks passed."
+
+# Validate the helper that creates the short-lived libpq passfile.
+helper=".github/scripts/alce-prepare-pgpass.py"
+test -s "$helper"
+python3 - "$helper" <<'PY'
+import ast
+import pathlib
+import sys
+ast.parse(pathlib.Path(sys.argv[1]).read_text())
+PY
+grep -qF 'passfile.chmod(0o600)' "$helper"
+grep -qF 'envfile.chmod(0o600)' "$helper"
+if grep -Eq 'print\((raw|password|uri)' "$helper"; then
+  echo "Passfile helper must not print connection credentials." >&2
+  exit 1
+fi
+
+# The separate linter workflow itself is unprivileged and pinned.
+lint_workflow=".github/workflows/alce-trusted-workflow-lint.yml"
+test -s "$lint_workflow"
+grep -qF 'pull_request:' "$lint_workflow"
+if grep -Eq 'pull_request_target|secrets\.' "$lint_workflow"; then
+  echo "Security lint workflow must not use privileged PR triggers or secrets." >&2
+  exit 1
+fi
+awk '
+  /^[[:space:]]*uses:/ {
+    count++
+    if ($2 !~ /^[^@]+@[0-9a-f]{40}$/) bad=1
+  }
+  END { if (bad || count != 1) exit 1 }
+' "$lint_workflow"
+
+# Validate ALCE test inventory when those PR files are present.
+if [[ -f scripts/alce-storage-e2e.mjs ]]; then
+  node --check scripts/alce-storage-e2e.mjs
+  grep -qF 'expectedAssertionCount = 44' scripts/alce-storage-e2e.mjs
+  grep -qF 'assertColumnPrivilegeDenied' scripts/alce-storage-e2e.mjs
+  grep -qF 'public_message' scripts/alce-storage-e2e.mjs
+  grep -qF 'assigned_reviewer_id' scripts/alce-storage-e2e.mjs
+  grep -qF 'alce_process_application' scripts/alce-storage-e2e.mjs
+  grep -qF 'REDACTED_SIGNED_URL' scripts/alce-storage-e2e.mjs
+  grep -qF 'REDACTED_LONG_TOKEN' scripts/alce-storage-e2e.mjs
+fi
+
+python3 - <<'PY'
+import pathlib, re
+plans = {
+    "supabase/tests/alce_access_behavior.sql": 41,
+    "supabase/tests/alce_event_log_behavior.sql": 15,
+    "supabase/tests/alce_reviewer_single_service_scope.sql": 8,
+}
+pattern = re.compile(r"(?:select|perform)\s+extensions\.(?:ok|is|isnt|like|unlike|throws_ok|lives_ok|cmp_ok|matches|has_table|has_function|has_column)\s*\(", re.I)
+for filename, expected in plans.items():
+    path = pathlib.Path(filename)
+    if not path.exists():
+        continue
+    content = path.read_text()
+    match = re.search(r"extensions\.plan\((\d+)\)", content)
+    actual = len(pattern.findall(content))
+    if not match or int(match.group(1)) != expected or actual != expected:
+        raise SystemExit(f"{filename}: plan/assertion mismatch (plan={match.group(1) if match else 'missing'}, assertions={actual}, expected={expected})")
+print("pgTAP static inventory: 41 + 15 + 8 = 64 assertions.")
+PY
+
+echo "Trusted workflow, passfile helper, and ALCE test inventory static checks passed."
+
