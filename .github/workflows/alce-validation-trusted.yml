@@ -216,10 +216,10 @@ jobs:
           history_error="$private_dir/migration-history.stderr"
           history=""
           if ! history="$(psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
-              "$ALCE_SCHEMA_DUMP_DB_URL" \
               -c "select coalesce(max(version), '') || '|' ||
                          count(*) filter (where version in ('20261201131228','20261201190000'))::text
                   from supabase_migrations.schema_migrations" \
+              "$ALCE_SCHEMA_DUMP_DB_URL" \
               2>"$history_error")"; then
             ALCE_SCHEMA_DUMP_DB_URL="$ALCE_SCHEMA_DUMP_DB_URL" ERROR_FILE="$history_error" python3 - <<'PY'
           import os, re
@@ -357,7 +357,7 @@ jobs:
           done
 
           psql_local() {
-            psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off "$DB_URL" "$@"
+            psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off "$@" "$DB_URL"
           }
 
           sed -E \
