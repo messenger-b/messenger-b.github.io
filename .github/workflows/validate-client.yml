@@ -82,6 +82,18 @@ jobs:
           test -n "$dump_line" && test -n "$pr_checkout_line"
           test "$dump_line" -lt "$pr_checkout_line"
 
+          # Untrusted PR code must run in a filesystem-isolated container.
+          test "$(grep -cF 'node:22.16.0-bookworm-slim@sha256:048ed02c5fd52e86fda6fbd2f6a76cf0d4492fd6c6fee9e2c463ed5108da0e34' "$file")" -eq 1
+          grep -qF -- '--read-only' "$file"
+          grep -qF -- '--cap-drop=ALL' "$file"
+          grep -qF -- '--security-opt no-new-privileges' "$file"
+          grep -qF -- '--volume "$pr_source:/workspace:ro"' "$file"
+          test "$(grep -Ec '^[[:space:]]+--volume ' "$file")" -eq 1
+          if grep -F 'docker run' -A20 "$file" | grep -Eq 'RUNNER_TEMP|/alce-validation/(schema|private|logs)'; then
+            echo "::error::E2E container must not mount or read host snapshot/temp directories."
+            exit 1
+          fi
+
           echo "Trusted workflow YAML and static credential-boundary checks passed."
 
       - name: Set up Node.js
