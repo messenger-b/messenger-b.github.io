@@ -12,13 +12,13 @@ plans = {
     "supabase/tests/alce_reviewer_single_service_scope.sql": 8,
 }
 assertion = re.compile(
-    r"(?:select|perform)\\s+extensions\\."
+    r"(?:select|perform)\s+extensions\."
     r"(?:ok|is|isnt|like|unlike|throws_ok|lives_ok|cmp_ok|matches|"
-    r"has_table|has_function|has_column)\\s*\\(",
+    r"has_table|has_function|has_column)\s*\(",
     re.I,
 )
 for filename, expected in plans.items():
-    content = pathlib.Path(filename).read_text()
+    match = re.search(r"extensions\.plan\((\d+)\)", content)
     match = re.search(r"extensions\\.plan\\((\\d+)\\)", content)
     actual = len(assertion.findall(content))
     if not match or int(match.group(1)) != expected or actual != expected:
