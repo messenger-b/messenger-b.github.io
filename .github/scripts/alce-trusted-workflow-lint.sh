@@ -217,6 +217,11 @@ ast.parse(pathlib.Path(sys.argv[1]).read_text())
 PY
 grep -qF 'passfile.chmod(0o600)' "$helper"
 grep -qF 'envfile.chmod(0o600)' "$helper"
+grep -qF 'PGCONNECT_TIMEOUT' "$helper"
+test -s ".github/scripts/test-alce-prepare-pgpass.py"
+python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/test-alce-prepare-pgpass.py").read_text())'
+python3 .github/scripts/test-alce-prepare-pgpass.py
+grep -qF 'sanitized_log_scan=PASS' "$file"
 if grep -Eq 'print\((raw|password|uri)' "$helper"; then
   echo "Passfile helper must not print connection credentials." >&2
   exit 1
