@@ -483,7 +483,7 @@ jobs:
             exit 1
           fi
           kong_container="${kong_containers[0]}"
-          mapfile -t network_info < <(docker inspect -f '{{range $name, $network := .NetworkSettings.Networks}}{{printf "%s|%s\\n" $name $network.IPAddress}}{{end}}' "$kong_container")
+          mapfile -t network_info < <(docker inspect -f '{{range $name, $network := .NetworkSettings.Networks}}{{printf "%s|%s\n" $name $network.IPAddress}}{{end}}' "$kong_container")
           if [[ "${#network_info[@]}" -lt 1 ]]; then
             echo "::error::Could not identify the local Supabase Docker network."
             exit 1
