@@ -89,9 +89,13 @@ jobs:
           grep -qF -- '--security-opt no-new-privileges' "$file"
           grep -qF -- '--volume "$pr_source:/workspace:ro"' "$file"
           test "$(grep -Ec '^[[:space:]]+--volume ' "$file")" -eq 1
-          grep -qF -- '--network "$supabase_network"' "$file"
-          if grep -qF -- '--network host' "$file"; then
-            echo "::error::Untrusted PR test container must not use host networking."
+          grep -qF 'docker network create --driver bridge --internal "$e2e_network"' "$file"
+          grep -qF 'docker network connect --alias kong "$e2e_network" "$kong_container"' "$file"
+          grep -qF -- '--network "$e2e_network"' "$file"
+          grep -qF -- '--user 1000:1000' "$file"
+          grep -qF 'docker network rm "$e2e_network"' "$file"
+          if grep -qF -- '--network host' "$file" || grep -qF -- '--network "$supabase_network"' "$file"; then
+            echo "::error::Untrusted PR test container must use an internal Kong-only network."
             exit 1
           fi
           grep -qF 'e2e_api_url="http://kong:8000"' "$file"
