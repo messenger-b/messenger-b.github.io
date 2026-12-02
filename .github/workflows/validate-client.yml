@@ -76,6 +76,16 @@ jobs:
           # Both trusted and PR-source checkouts must disable credential persistence.
           test "$(grep -cF 'persist-credentials: false' "$file")" -eq 2
 
+          # Production dump must use pinned pg_dump directly; the Supabase CLI
+          # db dump pipeline contains --role postgres / SET ROLE escalation.
+          test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -eq 1
+          grep -qF 'pg_dump --schema-only --schema=public --quote-all-identifiers --no-password' "$file"
+          grep -qF "pg_dump (PostgreSQL) 17.12" "$file"
+          if grep -Eq '^[[:space:]]+supabase db dump|^[[:space:]]+--role "postgres"' "$file"; then
+            echo "::error::Production schema dump must not invoke CLI SET ROLE postgres."
+            exit 1
+          fi
+
           # The production credential step must precede checkout of untrusted PR source.
           dump_line="$(grep -nF 'secrets.ALCE_SCHEMA_DUMP_DB_URL' "$file" | cut -d: -f1)"
           pr_checkout_line="$(grep -nF 'name: Check out exact PR source' "$file" | cut -d: -f1)"
@@ -88,7 +98,15 @@ jobs:
           grep -qF -- '--cap-drop=ALL' "$file"
           grep -qF -- '--security-opt no-new-privileges' "$file"
           grep -qF -- '--volume "$pr_source:/workspace:ro"' "$file"
-          test "$(grep -Ec '^[[:space:]]+--volume ' "$file")" -eq 1
+          awk '
+            /# Run untrusted PR JavaScript/ { inside=1 }
+            inside && /^[[:space:]]+--volume / {
+              volume_count++
+              if ($0 !~ /pr_source:\/workspace:ro/) bad=1
+            }
+            inside && /node scripts\/alce-storage-e2e.mjs/ { inside=0; found=1 }
+            END { if (!found || bad || volume_count != 1) exit 1 }
+          ' "$file"
           grep -qF "mapfile -t supabase_networks" "$file"
           grep -qF 'docker network create --driver bridge --internal "$e2e_network"' "$file"
           grep -qF 'docker network connect --alias kong "$e2e_network" "$kong_container"' "$file"
