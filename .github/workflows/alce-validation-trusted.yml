@@ -94,6 +94,30 @@ jobs:
               exit 1
             }
 
+          # Check required files against target PR SHA, never against this trusted workflow SHA.
+          required_target_paths=(
+            "supabase/migrations/20261201131228_alce_event_log_and_assignment_guard.sql"
+            "supabase/migrations/20261201190000_alce_reviewer_single_service_scope.sql"
+            "supabase/tests/support/alce_storage_insert_policy.sql"
+            "supabase/tests/alce_access_behavior.sql"
+            "supabase/tests/alce_event_log_behavior.sql"
+            "supabase/tests/alce_reviewer_single_service_scope.sql"
+            "scripts/alce-storage-e2e.mjs"
+          )
+          target_file_response="$RUNNER_TEMP/alce-target-file.json"
+          for target_path in "${required_target_paths[@]}"; do
+            target_file_status="$(curl --silent --show-error --output "$target_file_response" --write-out '%{http_code}' \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$target_path?ref=$TARGET_PR_HEAD_SHA")"
+            if [[ "$target_file_status" != "200" ]] || ! jq -e --arg path "$target_path" '.type == "file" and .path == $path' "$target_file_response" >/dev/null; then
+              echo "::error::Required target file is absent at the exact validated PR HEAD: $target_path"
+              exit 1
+            fi
+          done
+          echo "All required target files exist at PR SHA $TARGET_PR_HEAD_SHA."
+
           {
             echo "target_pr_number=$TARGET_PR_NUMBER"
             echo "target_pr_head_sha=$TARGET_PR_HEAD_SHA"
@@ -230,6 +254,16 @@ jobs:
           set -Eeuo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends postgresql-client >/dev/null
+      - name: Verify pinned PostgreSQL 17.12 psql and system trust store
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          pg_client_image="postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
+          docker run --rm --network bridge --read-only --cap-drop=ALL --security-opt no-new-privileges "$pg_client_image" sh -ec '
+            test "$(psql --version)" = "psql (PostgreSQL) 17.12"
+            test -s /etc/ssl/cert.pem
+          '
+          echo "Pinned PostgreSQL 17.12 psql and system CA bundle are present."
 
       - name: Revalidate exact PR target before production credential step
         shell: bash
@@ -305,12 +339,35 @@ jobs:
           source "$private_dir/production-connection.env"
           set +a
           unset ALCE_SCHEMA_DUMP_DB_URL
-          export PGHOST PGPORT PGDATABASE PGUSER PGSSLMODE PGPASSFILE
+          export PGHOST PGPORT PGDATABASE PGUSER PGSSLMODE PGSSLROOTCERT PGCONNECT_TIMEOUT PGPASSFILE
+
+          pg_client_image="postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
+          psql_production() {
+            docker run --rm \
+              --network bridge \
+              --read-only \
+              --cap-drop=ALL \
+              --security-opt no-new-privileges \
+              --pids-limit 32 \
+              --memory 512m \
+              --cpus 1 \
+              --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+              --user "$(id -u):$(id -g)" \
+              --env PGHOST --env PGPORT --env PGDATABASE --env PGUSER \
+              --env PGSSLMODE=verify-full \
+              --env PGSSLROOTCERT=system \
+              --env PGCONNECT_TIMEOUT=10 \
+              --env PGPASSFILE=/run/secrets/production.pgpass \
+              --volume "$private_dir/production.pgpass:/run/secrets/production.pgpass:ro" \
+              "$pg_client_image" psql "$@"
+          }
+
+          # Only the migration ledger and a schema-only dump are read remotely.
 
           # Only the migration ledger and a schema-only dump are read remotely.
           history_error="$private_dir/migration-history.stderr"
           history=""
-          if ! history="$(psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
+          if ! history="$(psql_production -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
               -c "select coalesce(string_agg(version, ',' order by version), '') || '|' ||
                          count(*) filter (where version in ('20261201131228','20261201190000'))::text
                   from supabase_migrations.schema_migrations" \
@@ -333,48 +390,173 @@ jobs:
             exit 1
           fi
 
-          # Reject privileged accounts and memberships before any schema dump.
+          # Fail closed on effective privileges of the login and every member/settable role.
+          credential_sql="$(cat <<'SQL'
+          WITH principals AS (
+            SELECT r.*
+            FROM pg_catalog.pg_roles r
+            WHERE r.oid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
+               OR pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')
+          )
+          SELECT jsonb_build_object(
+            'principals', COALESCE((
+              SELECT jsonb_agg(jsonb_build_object(
+                'is_current_user', r.rolname = current_user,
+                'role_flags', jsonb_build_object(
+                  'rolsuper', r.rolsuper, 'rolbypassrls', r.rolbypassrls,
+                  'rolcreatedb', r.rolcreatedb, 'rolcreaterole', r.rolcreaterole,
+                  'rolreplication', r.rolreplication
+                ),
+                'dangerous_role_membership', r.rolname IN (
+                  'postgres','supabase_admin','service_role','pg_read_all_data',
+                  'pg_write_all_data','pg_read_server_files','pg_write_server_files',
+                  'pg_execute_server_program','pg_monitor','pg_read_all_settings','pg_read_all_stats'
+                ),
+                'database_create', pg_catalog.has_database_privilege(r.oid, current_database(), 'CREATE'),
+                'database_owner', EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_database d
+                  WHERE d.datname=current_database() AND d.datdba=r.oid
+                ),
+                'schema_create', EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_namespace n
+                  WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+                    AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+                    AND pg_catalog.has_schema_privilege(r.oid,n.oid,'CREATE')
+                ),
+                'schema_owner', EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_namespace n
+                  WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+                    AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+                    AND n.nspowner=r.oid
+                ),
+                'table_write', EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_class c
+                  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                  WHERE c.relkind IN ('r','p','v','m','f')
+                    AND n.nspname NOT IN ('pg_catalog','information_schema')
+                    AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+                    AND (
+                      pg_catalog.has_table_privilege(r.oid,c.oid,'INSERT')
+                      OR pg_catalog.has_table_privilege(r.oid,c.oid,'UPDATE')
+                      OR pg_catalog.has_table_privilege(r.oid,c.oid,'DELETE')
+                      OR pg_catalog.has_table_privilege(r.oid,c.oid,'TRUNCATE')
+                      OR pg_catalog.has_table_privilege(r.oid,c.oid,'REFERENCES')
+                      OR pg_catalog.has_table_privilege(r.oid,c.oid,'TRIGGER')
+                    )
+                ),
+                'table_owner', EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_class c
+                  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                  WHERE c.relkind IN ('r','p','v','m','f')
+                    AND n.nspname NOT IN ('pg_catalog','information_schema')
+                    AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+                    AND c.relowner=r.oid
+                ),
+                'unexpected_table_select', EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_class c
+                  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                  WHERE c.relkind IN ('r','p','v','m','f')
+                    AND n.nspname NOT IN ('pg_catalog','information_schema')
+                    AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+                    AND NOT (n.nspname='supabase_migrations' AND c.relname='schema_migrations')
+                    AND pg_catalog.has_table_privilege(r.oid,c.oid,'SELECT')
+                ),
+                'sequence_write', EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_class c
+                  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                  WHERE c.relkind='S'
+                    AND n.nspname NOT IN ('pg_catalog','information_schema')
+                    AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+                    AND (
+                      pg_catalog.has_sequence_privilege(r.oid,c.oid,'USAGE')
+                      OR pg_catalog.has_sequence_privilege(r.oid,c.oid,'UPDATE')
+                    )
+                ),
+                'sequence_owner', EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_class c
+                  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                  WHERE c.relkind='S'
+                    AND n.nspname NOT IN ('pg_catalog','information_schema')
+                    AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+                    AND c.relowner=r.oid
+                ),
+                'security_definer_execute', EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_proc p
+                  JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+                  WHERE p.prosecdef AND p.prokind IN ('f','p')
+                    AND n.nspname NOT IN ('pg_catalog','information_schema')
+                    AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+                    AND pg_catalog.has_function_privilege(r.oid,p.oid,'EXECUTE')
+                ),
+                'security_definer_owner', EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_proc p
+                  JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+                  WHERE p.prosecdef AND p.prokind IN ('f','p')
+                    AND n.nspname NOT IN ('pg_catalog','information_schema')
+                    AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+                    AND p.proowner=r.oid
+                ),
+                'admin_option_membership', EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_auth_members m
+                  WHERE m.member=r.oid AND m.admin_option
+                )
+              ) ORDER BY r.rolname)
+              FROM principals r
+            ), '[]'::jsonb),
+            'migration_ledger', jsonb_build_object(
+              'present', EXISTS (
+                SELECT 1 FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='supabase_migrations' AND c.relname='schema_migrations' AND c.relkind IN ('r','p')
+              ),
+              'schema_usage', EXISTS (
+                SELECT 1 FROM pg_catalog.pg_namespace n
+                WHERE n.nspname='supabase_migrations' AND pg_catalog.has_schema_privilege(current_user,n.oid,'USAGE')
+              ),
+              'select', COALESCE((
+                SELECT pg_catalog.has_table_privilege(current_user,c.oid,'SELECT')
+                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='supabase_migrations' AND c.relname='schema_migrations' AND c.relkind IN ('r','p')
+              ), false),
+              'write', COALESCE((
+                SELECT
+                  pg_catalog.has_table_privilege(current_user,c.oid,'INSERT')
+                  OR pg_catalog.has_table_privilege(current_user,c.oid,'UPDATE')
+                  OR pg_catalog.has_table_privilege(current_user,c.oid,'DELETE')
+                  OR pg_catalog.has_table_privilege(current_user,c.oid,'TRUNCATE')
+                  OR pg_catalog.has_table_privilege(current_user,c.oid,'REFERENCES')
+                  OR pg_catalog.has_table_privilege(current_user,c.oid,'TRIGGER')
+                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='supabase_migrations' AND c.relname='schema_migrations' AND c.relkind IN ('r','p')
+              ), false)
+            ),
+            'public_schema_usage', EXISTS (
+              SELECT 1 FROM pg_catalog.pg_namespace n
+              WHERE n.nspname='public' AND pg_catalog.has_schema_privilege(current_user,n.oid,'USAGE')
+            )
+          );
+          SQL
+          )"
+
+          credential_inventory=""
+          if ! credential_inventory="$(psql_production -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
+              -c "$credential_sql" 2>"$private_dir/credential-inventory.stderr")"; then
+            echo "::error::Could not inspect the production credential's effective privilege inventory; dump aborted."
+            exit 1
+          fi
           credential_profile=""
-          if ! credential_profile="$(psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
-              -c "select (r.rolsuper
-                          or r.rolbypassrls
-                          or r.rolcreatedb
-                          or r.rolcreaterole
-                          or r.rolreplication
-                          or pg_has_role(current_user,'postgres','MEMBER')
-                          or pg_has_role(current_user,'supabase_admin','MEMBER')
-                          or pg_has_role(current_user,'service_role','MEMBER')
-                          or pg_has_role(current_user,'pg_read_all_data','MEMBER')
-                          or pg_has_role(current_user,'pg_write_all_data','MEMBER')
-                          or pg_has_role(current_user,'pg_read_server_files','MEMBER')
-                          or pg_has_role(current_user,'pg_write_server_files','MEMBER')
-                          or pg_has_role(current_user,'pg_execute_server_program','MEMBER')
-                          or pg_has_role(current_user,'pg_monitor','MEMBER')
-                          or pg_has_role(current_user,'pg_read_all_settings','MEMBER')
-                          or pg_has_role(current_user,'pg_read_all_stats','MEMBER')
-                          or exists (
-                            select 1
-                            from pg_catalog.pg_class c
-                            join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-                            where c.relkind in ('r','p','v','m','f')
-                              and n.nspname not in ('pg_catalog','information_schema')
-                              and not (n.nspname = 'supabase_migrations' and c.relname = 'schema_migrations')
-                              and n.nspname not like 'pg_toast%'
-                              and pg_catalog.has_table_privilege(current_user, c.oid, 'SELECT')
-                          ))::text
-                  from pg_roles r where r.rolname = current_user" \
-              2>"$private_dir/credential-profile.stderr")"; then
-            echo "::error::Could not verify least-privilege profile; production dump aborted."
+          if ! credential_profile="$(printf '%s\n' "$credential_inventory" | \
+              python3 "$GITHUB_WORKSPACE/.github/scripts/alce-readonly-credential-check.py" \
+              2>"$private_dir/credential-profile-check.stderr")"; then
+            printf '%s\n' "$credential_profile" > "$logs_dir/credential-profile.txt"
+            echo "::error::Production snapshot credential is not demonstrably read-only; dump aborted."
             exit 1
           fi
-          if [[ "$credential_profile" != "false" ]]; then
-            echo "::error::Production snapshot credential is privileged or inherits a prohibited role. Dump aborted."
-            exit 1
-          fi
+          printf '%s\n' "$credential_profile" > "$logs_dir/credential-profile.txt"
           echo "production_snapshot_credential_profile=least_privilege_no_user_table_select_pass" > "$logs_dir/credential-profile.txt"
 
           server_major=""
-          if ! server_major="$(psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
+          if ! server_major="$(psql_production -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
               -c "select current_setting('server_version_num')::integer / 10000" \
               2>"$private_dir/server-version.stderr")"; then
             echo "::error::Could not verify production PostgreSQL major version; dump aborted."
@@ -388,7 +570,7 @@ jobs:
 
           extension_manifest="$logs_dir/production-extensions.txt"
           extension_error="$private_dir/production-extensions.stderr"
-          if ! psql -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
+          if ! psql_production -X -v ON_ERROR_STOP=1 -A -t -P pager=off \
               -c "select e.extname || '|' || n.nspname || '|' || e.extversion
                   from pg_extension e
                   join pg_namespace n on n.oid = e.extnamespace
@@ -423,7 +605,9 @@ jobs:
               --cpus 1 \
               --tmpfs /tmp:rw,noexec,nosuid,size=32m \
               --user "$(id -u):$(id -g)" \
-              --env PGHOST --env PGPORT --env PGDATABASE --env PGUSER --env PGSSLMODE \
+              --env PGHOST --env PGPORT --env PGDATABASE --env PGUSER \
+              --env PGSSLMODE=verify-full \
+              --env PGSSLROOTCERT=system \
               --env PGPASSFILE=/run/secrets/production.pgpass \
               --volume "$private_dir/production.pgpass:/run/secrets/production.pgpass:ro" \
               --volume "$schema_dir:/dump:rw" \
@@ -454,7 +638,15 @@ jobs:
             exit 1
           }
           test -s "$dump"
-          grep -Eiq '^CREATE TABLE ("public"|public)\.("alce_applications"|alce_applications)' "$dump" || {
+          grep -Eq '^\\restrict .+$' "$dump" || {
+            echo "::error::PostgreSQL dump lost its psql restricted-mode start guard."
+            exit 1
+          }
+          grep -Eq '^\\unrestrict .+$' "$dump" || {
+            echo "::error::PostgreSQL dump lost its psql restricted-mode end guard."
+            exit 1
+          }
+          grep -Eiq '^CREATE TABLE ("public"|public)\\.("alce_applications"|alce_applications)' "$dump" || {
             echo "::error::Schema-only dump does not contain public.alce_applications."
             exit 1
           }
@@ -617,8 +809,28 @@ jobs:
             "$schema_dir/production-public-schema.sql" \
             > "$private_dir/public-schema-local.sql"
 
-          psql_local -f "$private_dir/public-schema-local.sql" \
-            > "$logs_dir/00-restore-public-schema.log" 2>&1
+          restore_client_image="postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
+          restore_psql_version="$(docker run --rm --network host --read-only --cap-drop=ALL --security-opt no-new-privileges "$restore_client_image" psql --version)"
+          [[ "$restore_psql_version" == "psql (PostgreSQL) 17.12" ]] || {
+            echo "::error::Schema restore requires the pinned PostgreSQL 17.12 psql client."
+            exit 1
+          }
+          docker run --rm \
+            --network host \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt no-new-privileges \
+            --pids-limit 32 \
+            --memory 512m \
+            --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+            --env DB_URL="$DB_URL" \
+            --volume "$private_dir/public-schema-local.sql:/restore/schema.sql:ro" \
+            "$restore_client_image" \
+            sh -ec '
+              test "$(psql --version)" = "psql (PostgreSQL) 17.12"
+              psql -X -v ON_ERROR_STOP=1 "$DB_URL" -f /restore/schema.sql
+            ' > "$logs_dir/00-restore-public-schema.log" 2>&1
           psql_local -c "insert into storage.buckets (id, name, public, file_size_limit) values ('alce-private', 'alce-private', false, 10485760) on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit" \
             > "$logs_dir/00a-create-private-alce-bucket.log" 2>&1
           psql_local -c "create extension if not exists pgtap with schema extensions" \

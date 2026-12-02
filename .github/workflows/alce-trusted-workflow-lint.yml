@@ -10,6 +10,8 @@ on:
       - ".github/scripts/alce-public-schema-filter.sed"
       - ".github/scripts/alce-prepare-pgpass.py"
       - ".github/scripts/test-alce-prepare-pgpass.py"
+      - ".github/scripts/alce-readonly-credential-check.py"
+      - ".github/scripts/test-alce-readonly-credential-check.py"
       - ".github/scripts/alce-trusted-workflow-lint.sh"
       - "scripts/alce-storage-e2e.mjs"
       - "supabase/tests/*.sql"
@@ -51,6 +53,10 @@ jobs:
       - name: Unit-test protected URI parser with synthetic credentials
         shell: bash
         run: python3 .github/scripts/test-alce-prepare-pgpass.py
+
+      - name: Test fail-closed production credential privilege matrix
+        shell: bash
+        run: python3 .github/scripts/test-alce-readonly-credential-check.py
 
       - name: Run static trust-boundary and test-inventory checks
         shell: bash

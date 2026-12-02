@@ -65,7 +65,7 @@ fi
 test "$(grep -cF 'secrets.ALCE_SCHEMA_DUMP_DB_URL' "$file")" -eq 1
 # Never use the Supabase CLI db dump pipeline here: v3.5.0 adds
 # pg_dump --role postgres, which issues SET ROLE postgres.
-test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -eq 2
+test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -ge 3
 grep -qF 'pg_dump --schema-only --schema=public --quote-all-identifiers --no-password' "$file"
 grep -qF "pg_dump (PostgreSQL) 17.12" "$file"
 grep -qF "credential_profile" "$file"
@@ -89,15 +89,36 @@ if grep -Eq 'curl[^[:cntrl:]]*(--request|-X)[[:space:]]+(POST|PUT|PATCH|DELETE)'
   exit 1
 fi
 grep -qF "rolbypassrls" "$file"
-grep -qF "pg_has_role(current_user,'postgres','MEMBER')" "$file"
-grep -qF "pg_has_role(current_user,'service_role','MEMBER')" "$file"
-grep -qF 'if [[ "$credential_profile" != "false" ]]; then' "$file"
-grep -qF "has_table_privilege(current_user, c.oid, 'SELECT')" "$file"
-grep -qF "least_privilege_no_user_table_select_pass" "$file"
+grep -qF "pg_catalog.pg_auth_members" "$file"
+grep -qF "dangerous_role_membership" "$file"
+grep -qF "pg_catalog.has_database_privilege(r.oid, current_database(), 'CREATE')" "$file"
+grep -qF "pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE')" "$file"
+grep -qF "pg_catalog.has_table_privilege(r.oid, c.oid, 'INSERT')" "$file"
+grep -qF "pg_catalog.has_table_privilege(r.oid, c.oid, 'UPDATE')" "$file"
+grep -qF "pg_catalog.has_table_privilege(r.oid, c.oid, 'DELETE')" "$file"
+grep -qF "pg_catalog.has_table_privilege(r.oid, c.oid, 'TRUNCATE')" "$file"
+grep -qF "pg_catalog.has_table_privilege(r.oid, c.oid, 'REFERENCES')" "$file"
+grep -qF "pg_catalog.has_table_privilege(r.oid, c.oid, 'TRIGGER')" "$file"
+grep -qF "pg_catalog.has_sequence_privilege(r.oid, c.oid, 'USAGE')" "$file"
+grep -qF "pg_catalog.has_sequence_privilege(r.oid, c.oid, 'UPDATE')" "$file"
+grep -qF "p.prosecdef" "$file"
+grep -qF "pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')" "$file"
+grep -qF "schema_migrations" "$file"
+grep -qF "alce-readonly-credential-check.py" "$file"
+grep -qF "production_snapshot_credential_profile=READ_ONLY_PASS" "$file"
 # The production URI must not appear in psql/pg_dump argv or Docker env.
 grep -qF 'unset ALCE_SCHEMA_DUMP_DB_URL' "$file"
 grep -qF 'PGPASSFILE' "$file"
 grep -qF 'production.pgpass:/run/secrets/production.pgpass:ro' "$file"
+grep -qF "psql --version" "$file"
+grep -qF 'psql -X -v ON_ERROR_STOP=1 "$DB_URL" -f /restore/schema.sql' "$file"
+grep -qF 'PGSSLMODE=verify-full' "$file"
+grep -qF 'PGSSLROOTCERT=system' "$file"
+if grep -qF 'psql_local -f "$private_dir/public-schema-local.sql"' "$file"; then
+  echo "::error::Unpinned host psql must never restore the schema dump."
+  exit 1
+fi
+
 parser=".github/scripts/alce-prepare-pgpass.py"
 test -s "$parser"
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/alce-prepare-pgpass.py").read_text())'
@@ -105,6 +126,20 @@ grep -qF 'passfile.chmod(0o600)' "$parser"
 grep -qF 'envfile.chmod(0o600)' "$parser"
 grep -qF 'PGPASSFILE' "$parser"
 grep -qF 'PGCONNECT_TIMEOUT' "$parser"
+grep -qF 'PGSSLMODE' "$parser"
+grep -qF 'verify-full' "$parser"
+grep -qF 'PGSSLROOTCERT' "$parser"
+grep -qF '"system"' "$parser"
+grep -qF 'aws-0-eu-west-1.pooler.supabase.com' "$parser"
+if grep -qF 'sslmode=require' "$parser"; then
+  echo "TLS 'require' does not verify the server certificate or hostname." >&2
+  exit 1
+fi
+credential_checker=".github/scripts/alce-readonly-credential-check.py"
+test -s "$credential_checker"
+python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("'"$credential_checker"'").read_text())'
+python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/test-alce-readonly-credential-check.py").read_text())'
+python3 .github/scripts/test-alce-readonly-credential-check.py
 test -s ".github/scripts/test-alce-prepare-pgpass.py"
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/test-alce-prepare-pgpass.py").read_text())'
 grep -qF 'sanitized_log_scan=PASS' "$file"
@@ -158,9 +193,13 @@ filter_output="$(mktemp)"
 trap 'rm -f "$filter_input" "$filter_output"' EXIT
 printf '%s\n' '\restrict test-token' '\unrestrict test-token' 'CREATE PUBLICATION "supabase_realtime" WITH (publish = ''insert'');' 'CREATE EVENT TRIGGER "test" ON ddl_command_start' '         WHEN TAG IN (''CREATE ROLE'')' '   EXECUTE FUNCTION "public"."noop"();' 'CREATE TABLE "public"."alce_applications" (id uuid);' > "$filter_input"
 sed -E -f "$filter" "$filter_input" > "$filter_output"
-if grep -Eq '^\\(un)?restrict ' "$filter_output" \
-    || grep -Eq '^CREATE PUBLICATION "supabase_realtime' "$filter_output" \
-    || grep -Eq '^CREATE EVENT TRIGGER |^         WHEN TAG IN |^   EXECUTE FUNCTION ' "$filter_output"; then
+test "$(grep -Fxc '\restrict test-token' "$filter_output")" -eq 1
+test "$(grep -Fxc '\unrestrict test-token' "$filter_output")" -eq 1
+if grep -Eq '^s/.*(un)?restrict' "$filter"; then
+  echo "::error::Schema dump filter must never strip psql restricted-mode guards."
+  exit 1
+fi
+if grep -Eq '^CREATE PUBLICATION "supabase_realtime|^CREATE EVENT TRIGGER |^         WHEN TAG IN |^   EXECUTE FUNCTION ' "$filter_output"; then
   echo "::error::Schema dump filter regression: a platform-managed statement remains active."
   exit 1
 fi
@@ -172,7 +211,7 @@ grep -qF -- '--volume "$GITHUB_WORKSPACE/.github/scripts/alce-public-schema-filt
 
 # Production dump must use pinned pg_dump directly; the Supabase CLI
 # db dump pipeline contains --role postgres / SET ROLE escalation.
-test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -eq 2
+test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -ge 3
 grep -qF 'pg_dump --schema-only --schema=public --quote-all-identifiers --no-password' "$file"
 grep -qF "pg_dump (PostgreSQL) 17.12" "$file"
 if grep -Eq '^[[:space:]]+supabase db dump|^[[:space:]]+--role "postgres"' "$file"; then
@@ -313,6 +352,21 @@ if checked == len(plans):
 else:
     print(f"pgTAP static inventory skipped: {checked}/{len(plans)} PR pgTAP files present.")
 PY
+
+
+# Required target files are verified via GitHub Contents API at target_pr_head_sha.
+grep -qF 'required_target_paths=(' "$file"
+grep -qF 'contents/$target_path?ref=$TARGET_PR_HEAD_SHA' "$file"
+for target_path in \
+  "supabase/migrations/20261201131228_alce_event_log_and_assignment_guard.sql" \
+  "supabase/migrations/20261201190000_alce_reviewer_single_service_scope.sql" \
+  "supabase/tests/support/alce_storage_insert_policy.sql" \
+  "supabase/tests/alce_access_behavior.sql" \
+  "supabase/tests/alce_event_log_behavior.sql" \
+  "supabase/tests/alce_reviewer_single_service_scope.sql" \
+  "scripts/alce-storage-e2e.mjs"; do
+  grep -qF "$target_path" "$file"
+done
 
 echo "Trusted workflow, passfile helper, and ALCE test inventory static checks passed."
 
