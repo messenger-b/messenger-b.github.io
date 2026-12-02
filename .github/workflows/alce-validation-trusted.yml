@@ -281,7 +281,7 @@ jobs:
               --user "$(id -u):$(id -g)" \
               --env ALCE_SCHEMA_DUMP_DB_URL \
               --volume "$schema_dir:/dump:rw" \
-              postgres:17.12-alpine@sha256:3506848ea39b7b821e70bad093fc1a7abe31a6c81b9f803fc49c6c4b7cfe4a51 \
+              postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73 \
               sh -ec '
                 pg_dump --version
                 pg_dump --schema-only --schema=public --quote-all-identifiers --no-password \
@@ -325,7 +325,9 @@ jobs:
             echo "::error::Schema-only dump does not contain public.alce_applications."
             exit 1
           }
-            echo "::error::Schema dump unexpectedly contains data statements; aborting."
+          # Schema-only mode excludes data; also fail closed on any COPY records.
+          if grep -Eiq '^COPY ' "$dump"; then
+            echo "::error::Schema dump unexpectedly contains COPY data records; aborting."
             exit 1
           fi
           printf 'Schema-only public dump captured in runner temp; no table data statements detected.\nThis validates the current production schema snapshot plus two pending migrations; it is NOT a clean-room replay of the full historical migration chain.\n' \
