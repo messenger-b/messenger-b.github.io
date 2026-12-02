@@ -10,7 +10,7 @@
 - PR #16 текущий HEAD на момент этой редакции: `d237d80d606a6fa0ef0710632c6eed40980a4160`. PR открыт, не слит.
 - PR #17 — отдельный Draft для trusted workflow: https://github.com/messenger-b/messenger-b.github.io/pull/17
 - PR #17 branch: `ci/alce-validation-trusted-workflow-20261202`; base main: `7dccf76441d2ccb31365af04a9cfea4ad6de8653`.
-- PR #17 содержит `.github/workflows/alce-validation-trusted.yml` и статический lint в `.github/workflows/validate-client.yml`. Текущий HEAD: `4b39e1d3f34823c20bc2a13e7aa90b2ea43d7db0`. Он ещё не слит; privileged workflow не запускался.
+- PR #17 содержит `.github/workflows/alce-validation-trusted.yml` и статический lint в `.github/workflows/validate-client.yml`. Текущий HEAD: `4cf076159e49c44ed4be3da7fddfe75e65b26a4e`. Он ещё не слит; privileged workflow не запускался.
 - Environment, secrets, repository labels не создавались. Production URI не запрашивался.
 
 ## Граница доверия workflow
@@ -38,14 +38,16 @@ Workflow с production secret не должен браться из YAML PR, к�
    URI не попадает в `GITHUB_ENV`, `GITHUB_OUTPUT`, outputs, artifacts или последующие шаги. Перед dump и после него workflow повторно проверяет PR.
 6. **После credential step.** Только после успешного snapshot и повторной проверки PR workflow скачивает исходный код PR на точном HEAD SHA с `persist-credentials: false`. Production URI отсутствует в следующем job step.
 7. **Тестовая среда и изоляция недоверенного кода.** PR source checkout и его HTTP harness запускаются только после credential-step, в отдельном locked-down Docker-контейнере:
-   - контейнер запускается с \`--read-only\`, \`--cap-drop=ALL\`, \`--security-opt no-new-privileges\`, лимитами PID/RAM/CPU и временным \`/tmp\`;
+   - контейнер запускается с `--read-only`, `--cap-drop=ALL`, `--security-opt no-new-privileges`, лимитами PID/RAM/CPU и временным `/tmp`;
    - монтируется только PR source directory, read-only; snapshot directory, runner temp, Docker socket и остальные каталоги runner не монтируются;
-   - контейнер не использует \`--network host\`; он подключается только к Docker network локального Supabase;
-   - API адрес — внутренний alias \`kong:8000\` на этой сети;
-   - передаются только API URL, anon key и service-role key одноразового локального Supabase. Production URI, production DB credentials и schema snapshot контейнеру не доступны;
-   - Node runtime image закреплён по manifest digest \`node:22.16.0-bookworm-slim@sha256:048ed02c5fd52e86fda6fbd2f6a76cf0d4492fd6c6fee9e2c463ed5108da0e34\`.
+   - создаётся временная Docker bridge network с флагом `--internal`; к ней подключаются только Kong и E2E-контейнер. Postgres, Storage и остальные сервисы остаются в исходной Supabase network и напрямую из тестового контейнера недоступны;
+   - контейнер не использует `--network host`; API адрес — alias `kong:8000` на изолированной internal network;
+   - контейнер работает от UID/GID `1000:1000`, с read-only root filesystem, без Linux capabilities и с `no-new-privileges`;
+   - передаются только API URL, anon key и service-role key одноразового локального Supabase. Production URI, production DB credentials, DB_URL и schema snapshot контейнеру не доступны;
+   - временная internal network отсоединяется от Kong и удаляется при cleanup до остановки local Supabase stack;
+   - Node runtime image закреплён по manifest digest `node:22.16.0-bookworm-slim@sha256:048ed02c5fd52e86fda6fbd2f6a76cf0d4492fd6c6fee9e2c463ed5108da0e34`.
 
-   Это устраняет прежнюю возможность PR-кода, исполняемого непосредственно на host runner, читать schema dump из \`$RUNNER_TEMP\`. Container code по-прежнему может обращаться к локальному Supabase в пределах выделенной Docker network.
+   Это устраняет прежнюю возможность PR-кода, исполняемого непосредственно на host runner, читать schema dump из `$RUNNER_TEMP` или обращаться напрямую к локальному Postgres. Тестовый контейнер может выполнять только HTTP-запросы через локальный Kong API и только в рамках disposable Supabase.
 8. **Artifacts.** Сохраняются только SQL и санитизированные HTTP-логи. Schema dump, локальные env-файлы, JWT, service-role key, signed URL и DB URI в artifacts не включаются.
 
 Внешние Actions в trusted workflow закреплены полными commit SHA: checkout, setup-cli и upload-artifact. Supabase CLI закреплён на версии 3.5.0. Разрешения workflow ограничены `contents: read` и `pull-requests: read`.
@@ -138,14 +140,28 @@ AL-001 остаётся **OPEN**, пока HEAD_CHAT независимо не �
 
 ### Дополнение: защита от доступа PR-кода к host snapshot (2 декабря 2026)
 
-После дополнительного анализа установлено, что недостаточно просто не передавать production URI последующим шагам: JavaScript-код PR, запущенный на том же host runner, потенциально может прочитать другие файлы в \`$RUNNER_TEMP\`. Поэтому workflow изменён:
+После дополнительного анализа установлено, что недостаточно просто не передавать production URI последующим шагам: JavaScript-код PR, запущенный на том же host runner, потенциально может прочитать другие файлы в `$RUNNER_TEMP`. Поэтому workflow изменён:
 
-- E2E JavaScript запускается только в отдельном container runtime, с read-only root filesystem, без Linux capabilities и с \`no-new-privileges\`;
+- E2E JavaScript запускается только в отдельном container runtime, с read-only root filesystem, без Linux capabilities и с `no-new-privileges`;
 - единственный mount — каталог проверяемого PR, read-only;
 - schema snapshot, каталоги private/logs и Docker socket в контейнер не монтируются;
-- PR-контейнер не использует host networking; он подключается только к Docker network local Supabase и обращается к стабильному Kong alias \`http://kong:8000\`;
+- PR-контейнер не использует host networking; он подключается только к Docker network local Supabase и обращается к стабильному Kong alias `http://kong:8000`;
 - в контейнер передаются лишь локальные disposable API URL/anon/service-role credentials; production URI и DB URL не передаются;
 - Docker image для Node закреплён по digest;
 - static lint в PR #17 дополнительно проверяет эти container isolation conditions.
 
-GitHub Actions run [46832511769](https://github.com/messenger-b/messenger-b.github.io/actions/runs/46832511769) завершился success на HEAD \`4b39e1d3f34823c20bc2a13e7aa90b2ea43d7db0\`. Run не выполняет PR JavaScript: он только проверяет структуру YAML/Bash/Python и static trust assertions. Реальные Storage HTTP tests не запускались.
+GitHub Actions run [46832511769](https://github.com/messenger-b/messenger-b.github.io/actions/runs/46832511769) завершился success на HEAD `4b39e1d3f34823c20bc2a13e7aa90b2ea43d7db0`. Run не выполняет PR JavaScript: он только проверяет структуру YAML/Bash/Python и static trust assertions. Реальные Storage HTTP tests не запускались.
+
+
+### Дополнение: internal Kong-only сеть и cleanup
+
+Trusted workflow использует Supabase CLI v3.5.0, команда \`supabase start\` (обычный local stack runtime, не experimental stack backend). В исходном коде этой версии CLI подтверждены имена контейнеров \`supabase_kong_<project-id>\` и сети \`supabase_network_<project-id>\`, а также стабильный Kong network alias \`kong\`.
+
+Перед запуском PR harness:
+1. workflow находит ровно один работающий \`supabase_kong_*\` container и подтверждает его исходную Supabase network;
+2. создаёт временную сеть \`alce-e2e-<run-id>-<attempt>\` с Docker флагом \`--internal\`;
+3. подключает к ней только Kong с alias \`kong\`;
+4. запускает PR harness на этой сети. В сети нет прямого подключения к Postgres/Storage контейнерам и нет внешнего egress route через Docker bridge;
+5. cleanup trap установлен **до** \`supabase start\`, затем отсоединяет Kong, удаляет временную сеть и останавливает local stack даже при ошибке старта/тестирования.
+
+Статический lint проверяет создание internal network, единственное подключение Kong, использование только этой сети E2E контейнером, непривилегированного пользователя, отсутствие host networking и наличие cleanup до старта Supabase.
