@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Convert a protected Supabase PostgreSQL URI into a short-lived libpq passfile."""
+"""Validate a protected Supabase URI and create private env/passfile-format files."""
 import os
 import re
-import shlex
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -82,8 +81,8 @@ env = {
     "PGSSLMODE": "verify-full",
     "PGSSLROOTCERT": "system",
     "PGCONNECT_TIMEOUT": "10",
-    "PGPASSFILE": str(passfile),
+    "PGPASSWORD": password,
 }
-envfile.write_text("".join(f"{key}={shlex.quote(value)}\n" for key, value in env.items()))
+envfile.write_text("".join(f"{key}={value}\n" for key, value in env.items()))
 envfile.chmod(0o600)
-print("Production endpoint validated; PostgreSQL system CA and TLS hostname verification enabled; password stored only in a temporary mode-0600 libpq passfile.")
+print("Production endpoint validated; verify-full and system CA configured; credentials stored in a mode-0600 environment file; pgpass-format file is host-only and never mounted.")

@@ -14,8 +14,11 @@ spec.loader.exec_module(module)
 BASE = {
     "inventory_version": 2,
     "principals": [{
-        "role_name": "synthetic_readonly", "is_current_user": True,
-        "membership_modes": {"member": False, "inherited": False, "settable": False},
+        "role_name": "synthetic_readonly", "is_current_user": True, "is_session_user": True,
+        "membership_modes": {
+            "current_user": {"member": False, "inherited": False, "settable": False},
+            "session_user": {"member": False, "inherited": False, "settable": False},
+        },
         "role_flags": {key: False for key in module.ROLE_FLAGS},
         **{key: False for key in module.CAPABILITY_FLAGS},
     }],
@@ -46,6 +49,13 @@ def must_fail(fixture, expected, label):
 
 
 assert module.validate_inventory(BASE) == [], "minimal read-only profile should pass"
+ledger_read = copy.deepcopy(BASE)
+ledger_read["migration_ledger"]["column_select"] = True
+assert module.validate_inventory(ledger_read) == [], "migration-ledger SELECT-only exception should pass"
+future_acl = copy.deepcopy(BASE)
+future_acl["default_acl"]["effective_role_entry_count"] = 2
+future_acl["default_acl"]["public_entry_count"] = 1
+assert module.validate_inventory(future_acl) == [], "future default ACL entries must not be mistaken for current object grants"
 for key in module.CAPABILITY_FLAGS:
     fixture = copy.deepcopy(BASE)
     fixture["principals"][0][key] = True
@@ -59,20 +69,29 @@ for key in module.PUBLIC_FLAGS:
     fixture["public"][key] = True
     must_fail(fixture, f"public_{key}", f"PUBLIC privilege {key}")
 
-for mode in ("member", "inherited", "settable"):
-    fixture = copy.deepcopy(BASE)
-    role = copy.deepcopy(BASE["principals"][0])
-    role.update({"role_name": f"synthetic_{mode}_role", "is_current_user": False})
-    role["membership_modes"][mode] = True
-    role["column_update"] = True
-    fixture["principals"].append(role)
-    must_fail(fixture, f"role_synthetic_{mode}_role_column_update", f"{mode} role write")
+for principal_kind in ("current_user", "session_user"):
+    for mode in ("member", "inherited", "settable"):
+        role_name = f"synthetic_{principal_kind}_{mode}_role"
+        positive = copy.deepcopy(BASE)
+        role = copy.deepcopy(BASE["principals"][0])
+        role.update({"role_name": role_name, "is_current_user": False, "is_session_user": False})
+        role["membership_modes"][principal_kind][mode] = True
+        positive["principals"].append(role)
+        assert module.validate_inventory(positive) == [], f"membership-only role {role_name} should be inventoried but not rejected"
+        for privilege in ("column_select", "column_insert", "column_update", "column_references"):
+            fixture = copy.deepcopy(positive)
+            fixture["principals"][-1][privilege] = True
+            failures = module.validate_inventory(fixture)
+            expected = f"role_{role_name}_{privilege}_present_or_unverified"
+            assert expected in failures, f"{principal_kind}/{mode}/{privilege}: expected {expected}, got {failures}"
 
 for key in ("column_insert", "column_update", "column_references"):
     fixture = copy.deepcopy(BASE)
     fixture["principals"][0][key] = True
     fixture["migration_ledger"]["column_write"] = True
-    must_fail(fixture, key, f"ledger exception must not exempt {key}")
+    failures = module.validate_inventory(fixture)
+    assert any(key in failure for failure in failures), f"ledger exception must not exempt {key}: {failures}"
+    assert "migration_ledger_write_or_column_write_present" in failures, f"ledger column write must independently fail for {key}: {failures}"
 fixture = copy.deepcopy(BASE)
 fixture["migration_ledger"]["write"] = True
 must_fail(fixture, "migration_ledger_write", "ledger table write")
@@ -99,6 +118,7 @@ for mutate in (
     lambda x: x.pop("parameter_acl"),
     lambda x: x["public"].update({"unexpected": False}),
     lambda x: x["principals"][0].update({"column_update": None}),
+    lambda x: x["principals"][0].pop("is_session_user"),
 ):
     fixture = copy.deepcopy(BASE)
     mutate(fixture)

@@ -65,22 +65,26 @@ def validate_inventory(data):
     principals = data["principals"]
     if not isinstance(principals, list) or not principals:
         raise InventoryError("principal_inventory_missing")
-    names, current_count, failures = [], 0, []
+    names, current_count, session_count, failures = [], 0, 0, []
     for i, p in enumerate(principals):
         label = f"principal_{i}"
-        exact_keys(p, ("role_name", "is_current_user", "membership_modes", "role_flags", *CAPABILITY_FLAGS), label)
+        exact_keys(p, ("role_name", "is_current_user", "is_session_user", "membership_modes", "role_flags", *CAPABILITY_FLAGS), label)
         if not isinstance(p["role_name"], str) or not p["role_name"]:
             raise InventoryError(f"{label}_role_name_invalid")
-        if type(p["is_current_user"]) is not bool:
+        if type(p["is_current_user"]) is not bool or type(p["is_session_user"]) is not bool:
             raise InventoryError(f"{label}_identity_not_boolean")
         names.append(p["role_name"])
         current_count += p["is_current_user"] is True
-        bool_map(p["membership_modes"], MEMBERSHIP_FLAGS, f"{label}_membership_modes")
+        session_count += p["is_session_user"] is True
+        exact_keys(p["membership_modes"], ("current_user", "session_user"), f"{label}_membership_modes")
+        bool_map(p["membership_modes"]["current_user"], MEMBERSHIP_FLAGS, f"{label}_current_membership_modes")
+        bool_map(p["membership_modes"]["session_user"], MEMBERSHIP_FLAGS, f"{label}_session_membership_modes")
         bool_map(p["role_flags"], ROLE_FLAGS, f"{label}_role_flags")
         for key in CAPABILITY_FLAGS:
             if type(p[key]) is not bool:
                 raise InventoryError(f"{label}_{key}_not_boolean")
-        prefix = "current_user" if p["is_current_user"] else f"role_{p['role_name']}"
+        prefix = ("current_user" if p["is_current_user"] else
+                  "session_user" if p["is_session_user"] else f"role_{p['role_name']}")
         for key, value in p["role_flags"].items():
             if value is not False:
                 failures.append(f"{prefix}_{key}_not_false")
@@ -91,6 +95,8 @@ def validate_inventory(data):
         raise InventoryError("principal_role_names_duplicate")
     if current_count != 1:
         raise InventoryError("current_user_identity_missing_or_ambiguous")
+    if session_count != 1:
+        raise InventoryError("session_user_identity_missing_or_ambiguous")
 
     bool_map(data["public"], PUBLIC_FLAGS, "public")
     for key, value in data["public"].items():

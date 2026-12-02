@@ -65,7 +65,7 @@ fi
 test "$(grep -cF 'secrets.ALCE_SCHEMA_DUMP_DB_URL' "$file")" -eq 1
 # Never use the Supabase CLI db dump pipeline here: v3.5.0 adds
 # pg_dump --role postgres, which issues SET ROLE postgres.
-test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -ge 3
+test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -ge 2
 grep -qF 'pg_dump --schema-only --schema=public --quote-all-identifiers --no-password' "$file"
 grep -qF "pg_dump (PostgreSQL) 17.12" "$file"
 grep -qF "credential_profile" "$file"
@@ -91,6 +91,12 @@ fi
 grep -qF "rolbypassrls" "$file"
 grep -qF "pg_catalog.pg_auth_members" "$file"
 grep -qF "dangerous_role_membership" "$file"
+grep -qF "'pg_signal_backend'" "$file"
+grep -qF "'pg_checkpoint'" "$file"
+grep -qF "'pg_create_subscription'" "$file"
+grep -qF "'pg_use_reserved_connections'" "$file"
+grep -qF "'pg_stat_scan_tables'" "$file"
+grep -qF "'pg_database_owner'" "$file"
 grep -qF "pg_catalog.has_database_privilege(r.oid, current_database(), 'CREATE')" "$file"
 grep -qF "pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE')" "$file"
 grep -qF "pg_catalog.has_table_privilege(r.oid, c.oid, 'INSERT')" "$file"
@@ -104,6 +110,29 @@ grep -qF "pg_catalog.has_sequence_privilege(r.oid, c.oid, 'UPDATE')" "$file"
 grep -qF "p.prosecdef" "$file"
 grep -qF "pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')" "$file"
 grep -qF "schema_migrations" "$file"
+
+grep -qF "c.relkind IN ('r','p','f','v','m')" "$file"
+grep -qF "pg_catalog.has_database_privilege('public',current_database(),'TEMP')" "$file"
+grep -qF "pg_catalog.has_any_column_privilege('public',c.oid,'SELECT')" "$file"
+grep -qF "pg_catalog.has_any_column_privilege('public',c.oid,'INSERT')" "$file"
+grep -qF "pg_catalog.has_any_column_privilege('public',c.oid,'UPDATE')" "$file"
+grep -qF "pg_catalog.has_any_column_privilege('public',c.oid,'REFERENCES')" "$file"
+grep -qF "pg_catalog.pg_has_role(current_user, r.oid, 'SET')" "$file"
+grep -qF "pg_catalog.pg_has_role(session_user, r.oid, 'SET')" "$file"
+grep -qF "r.rolname = session_user" "$file"
+grep -qF "'is_session_user', r.is_session_user" "$file"
+grep -qF "'session_user', jsonb_build_object" "$file"
+grep -qF "'current_user', jsonb_build_object" "$file"
+grep -qF "t.typtype IN ('b','d','e','r','m','c')" "$file"
+grep -qF "pg_catalog.has_parameter_privilege(current_user,p.parname,'ALTER SYSTEM')" "$file"
+grep -qF "pg_catalog.has_parameter_privilege('public',p.parname,'ALTER SYSTEM')" "$file"
+grep -qF "pg_catalog.acldefault('L',lom.lomowner)" "$file"
+grep -qF "'column_write', EXISTS" "$file"
+grep -qF "SELECT 1 FROM principals r" "$file"
+grep -qF "pg_catalog.has_any_column_privilege(r.oid, c.oid, 'UPDATE')" "$file"
+grep -qF "pg_catalog.has_table_privilege(r.oid, c.oid, 'UPDATE')" "$file"
+grep -qF "d.defaclrole IN (SELECT oid FROM principals)" "$file"
+
 
 grep -qF "pg_catalog.has_any_column_privilege(r.oid, c.oid, 'SELECT')" "$file"
 grep -qF "pg_catalog.has_any_column_privilege(r.oid, c.oid, 'INSERT')" "$file"
@@ -133,16 +162,21 @@ if grep -qF 'least_privilege_no_user_table_select_pass' "$file"; then
   echo "::error::Classifier PASS marker must never be overwritten by workflow."
   exit 1
 fi
-# The production URI must not appear in psql/pg_dump argv or Docker env.
+# Production credentials are not argv, host shell exports or Docker bind mounts.
 grep -qF 'unset ALCE_SCHEMA_DUMP_DB_URL' "$file"
-grep -qF 'PGPASSFILE' "$file"
-grep -qF 'production.pgpass:/run/secrets/production.pgpass:ro' "$file"
+grep -qF -- '--env-file "$private_dir/production-connection.env"' "$file"
 grep -qF "psql --version" "$file"
-grep -qF 'psql -X -v ON_ERROR_STOP=1 "$DB_URL" -f /restore/schema.sql' "$file"
-grep -qF 'PGSSLMODE=verify-full' "$file"
-grep -qF 'PGSSLROOTCERT=system' "$file"
-if grep -qF 'psql_local -f "$private_dir/public-schema-local.sql"' "$file"; then
-  echo "::error::Unpinned host psql must never restore the schema dump."
+grep -qF 'cat "$private_dir/public-schema-local.sql" | docker run --rm --interactive' "$file"
+grep -qF 'psql -X -v ON_ERROR_STOP=1 "$DB_URL" -f -' "$file"
+grep -qF 'rm -f "$private_dir/production.pgpass" "$private_dir/production-connection.env"' "$file"
+grep -qF 'rm -f "$private_dir/production.pgpass"' "$file"
+grep -qF 'rm -f "$schema_dir/production-public-schema.sql" "$private_dir/public-schema-local.sql"' "$file"
+if grep -Eq '^[[:space:]]+--volume.*(production[.]pgpass|production-connection[.]env|schema_dir|schema-filter|public-schema-local)' "$file"; then
+  echo "::error::Production secret/dump/filter must never be supplied to Docker through bind mounts."
+  exit 1
+fi
+if grep -qF 'source "$private_dir/production-connection.env"' "$file" || grep -qF 'export PGPASSWORD' "$file"; then
+  echo "::error::Production password must not remain in the host shell environment for PR execution."
   exit 1
 fi
 
@@ -151,7 +185,7 @@ test -s "$parser"
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/alce-prepare-pgpass.py").read_text())'
 grep -qF 'passfile.chmod(0o600)' "$parser"
 grep -qF 'envfile.chmod(0o600)' "$parser"
-grep -qF 'PGPASSFILE' "$parser"
+grep -qF '"PGPASSWORD": password' "$parser"
 grep -qF 'PGCONNECT_TIMEOUT' "$parser"
 grep -qF 'PGSSLMODE' "$parser"
 grep -qF 'verify-full' "$parser"
@@ -166,12 +200,20 @@ credential_checker=".github/scripts/alce-readonly-credential-check.py"
 test -s "$credential_checker"
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("'"$credential_checker"'").read_text())'
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/test-alce-readonly-credential-check.py").read_text())'
+test -s .github/scripts/test-alce-privilege-inventory-sql.py
+python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/test-alce-privilege-inventory-sql.py").read_text())'
 python3 .github/scripts/test-alce-readonly-credential-check.py
 grep -qF 'PASS_MARKER = "production_snapshot_credential_profile=READ_ONLY_PASS"' "$credential_checker"
 grep -qF 'def validate_marker' "$credential_checker"
 grep -qF 'def reject_duplicate_keys' "$credential_checker"
 test -s ".github/scripts/test-alce-prepare-pgpass.py"
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path(".github/scripts/test-alce-prepare-pgpass.py").read_text())'
+python3 .github/scripts/test-alce-prepare-pgpass.py
+grep -qF 'path: ${{ runner.temp }}/alce-validation/logs/**' "$file"
+if grep -F 'path:' "$file" | grep -Eq 'alce-validation/(schema|private)'; then
+  echo "::error::Schema dump and credential directory must never be uploaded as artifacts."
+  exit 1
+fi
 grep -qF 'sanitized_log_scan=PASS' "$file"
 if grep -Eq '^[[:space:]]+psql .*\$ALCE_SCHEMA_DUMP_DB_URL|^[[:space:]]+pg_dump .*\$ALCE_SCHEMA_DUMP_DB_URL|^[[:space:]]+--env ALCE_SCHEMA_DUMP_DB_URL' "$file"; then
   echo "::error::Production URI must not be passed through argv or Docker environment."
@@ -235,13 +277,15 @@ if grep -Eq '^CREATE PUBLICATION "supabase_realtime|^CREATE EVENT TRIGGER |^    
 fi
 grep -Fq 'CREATE TABLE "public"."alce_applications"' "$filter_output"
 
-grep -qF 'sed -E -f /filter/schema-filter.sed' "$file"
-grep -qF -- '--volume "$schema_dir:/dump:rw"' "$file"
-grep -qF -- '--volume "$GITHUB_WORKSPACE/.github/scripts/alce-public-schema-filter.sed:/filter/schema-filter.sed:ro"' "$file"
+grep -qF 'sed -E -f "$GITHUB_WORKSPACE/.github/scripts/alce-public-schema-filter.sed"' "$file"
+if grep -Eq '^[[:space:]]+--volume.*(schema_dir|schema-filter)' "$file"; then
+  echo "::error::The production schema dump and filter must not be Docker bind mounts."
+  exit 1
+fi
 
 # Production dump must use pinned pg_dump directly; the Supabase CLI
 # db dump pipeline contains --role postgres / SET ROLE escalation.
-test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -ge 3
+test "$(grep -cF 'postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73' "$file")" -ge 2
 grep -qF 'pg_dump --schema-only --schema=public --quote-all-identifiers --no-password' "$file"
 grep -qF "pg_dump (PostgreSQL) 17.12" "$file"
 if grep -Eq '^[[:space:]]+supabase db dump|^[[:space:]]+--role "postgres"' "$file"; then
@@ -283,10 +327,12 @@ cleanup_line="$(grep -nF 'trap cleanup_alce_validation EXIT' "$file" | cut -d: -
 start_line="$(grep -nF 'if ! (cd "$local_project" && supabase start' "$file" | cut -d: -f1)"
 test -n "$cleanup_line" && test -n "$start_line"
 test "$cleanup_line" -lt "$start_line"
-if grep -qF -- '--network host' "$file" || grep -qF -- '--network "$supabase_network"' "$file"; then
-  echo "::error::Untrusted PR test container must use an internal Kong-only network."
-  exit 1
-fi
+awk '
+  /# Run untrusted PR JavaScript/ { inside=1 }
+  inside && /--network host|--network "\$supabase_network"/ { bad=1 }
+  inside && /node scripts\/alce-storage-e2e.mjs/ { inside=0; found=1 }
+  END { if (!found || bad) exit 1 }
+' "$file"
 grep -qF 'e2e_api_url="http://kong:8000"' "$file"
 if grep -F 'docker run' -A20 "$file" | grep -Eq 'RUNNER_TEMP|/alce-validation/(schema|private|logs)'; then
   echo "::error::E2E container must not mount or read host snapshot/temp directories."
@@ -319,6 +365,8 @@ fi
 lint_workflow=".github/workflows/alce-trusted-workflow-lint.yml"
 test -s "$lint_workflow"
 grep -qF 'pull_request:' "$lint_workflow"
+grep -qF '.github/scripts/test-alce-privilege-inventory-sql.py' "$lint_workflow"
+grep -qF 'Execute privilege inventory SQL against isolated PostgreSQL 17 fixture' "$lint_workflow"
 if grep -Eq 'pull_request_target|secrets\.' "$lint_workflow"; then
   echo "Security lint workflow must not use privileged PR triggers or secrets." >&2
   exit 1

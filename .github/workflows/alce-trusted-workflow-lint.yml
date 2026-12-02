@@ -12,6 +12,7 @@ on:
       - ".github/scripts/test-alce-prepare-pgpass.py"
       - ".github/scripts/alce-readonly-credential-check.py"
       - ".github/scripts/test-alce-readonly-credential-check.py"
+      - ".github/scripts/test-alce-privilege-inventory-sql.py"
       - ".github/scripts/alce-trusted-workflow-lint.sh"
       - "scripts/alce-storage-e2e.mjs"
       - "supabase/tests/*.sql"
@@ -57,6 +58,10 @@ jobs:
       - name: Test fail-closed production credential privilege matrix
         shell: bash
         run: python3 .github/scripts/test-alce-readonly-credential-check.py
+
+      - name: Execute privilege inventory SQL against isolated PostgreSQL 17 fixture
+        shell: bash
+        run: python3 .github/scripts/test-alce-privilege-inventory-sql.py
 
       - name: Run static trust-boundary and test-inventory checks
         shell: bash

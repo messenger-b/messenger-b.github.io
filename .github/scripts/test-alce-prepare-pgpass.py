@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Positive and negative tests for the trusted production URI parser."""
 import os
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -30,10 +29,12 @@ def run(uri: str):
             values = {}
             for line in envfile.read_text().splitlines():
                 key, value = line.split("=", 1)
-                values[key] = shlex.split(value)[0]
+                values[key] = value
             assert values["PGSSLMODE"] == "verify-full"
             assert values["PGSSLROOTCERT"] == "system"
             assert values["PGPORT"] == "5432"
+            assert values["PGPASSWORD"] == "synthetic-password"
+            assert "PGPASSFILE" not in values
             return result, passfile.read_text(), values
         assert not (Path(directory) / "production.pgpass").exists(), "rejected URI created passfile"
         return result, "", {}
@@ -56,6 +57,7 @@ result, passfile, values = run(escaped)
 assert result.returncode == 0, result.stderr
 assert passfile == f"db.{project}.supabase.co:5432:postgres:read\\:only:synthetic\\:pass\\\\word\n"
 assert values["PGUSER"] == "read:only"
+assert values["PGPASSWORD"] == "synthetic:pass\\word"
 
 bad_uris = [
     f"postgresql://readonly:synthetic-password@db.otherproject.supabase.co:5432/postgres?sslmode=verify-full",
