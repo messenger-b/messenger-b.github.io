@@ -19,7 +19,6 @@ assertion = re.compile(
 )
 for filename, expected in plans.items():
     match = re.search(r"extensions\.plan\((\d+)\)", content)
-    match = re.search(r"extensions\\.plan\\((\\d+)\\)", content)
     actual = len(assertion.findall(content))
     if not match or int(match.group(1)) != expected or actual != expected:
         raise SystemExit(
