@@ -361,7 +361,16 @@ jobs:
             echo "::error::Local Supabase stack failed to start; raw startup output is not published."
             exit 1
           fi
-          trap 'supabase stop --no-backup >/dev/null 2>&1 || true' EXIT
+          e2e_network=""
+          kong_container=""
+          cleanup_alce_validation() {
+            if [[ -n "$e2e_network" && -n "$kong_container" ]]; then
+              docker network disconnect "$e2e_network" "$kong_container" >/dev/null 2>&1 || true
+              docker network rm "$e2e_network" >/dev/null 2>&1 || true
+            fi
+            supabase stop --no-backup >/dev/null 2>&1 || true
+          }
+          trap cleanup_alce_validation EXIT
 
           if ! supabase status -o env >"$private_dir/local-supabase.env" 2>"$private_dir/local-status.stderr"; then
             echo "::error::Could not read local Supabase connection settings; raw output is not published."
@@ -488,7 +497,13 @@ jobs:
             echo "::error::Unexpected local Supabase Docker network; container E2E aborted."
             exit 1
           fi
-          # The CLI's Kong service publishes the stable network alias "kong".
+
+          # Expose only Kong to untrusted test code through a temporary internal bridge.
+          # The Postgres/Storage service containers remain on the original Supabase network
+          # and are not attached to this isolated network.
+          e2e_network="alce-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker network create --driver bridge --internal "$e2e_network" > "$logs_dir/e2e-network-create.txt"
+          docker network connect --alias kong "$e2e_network" "$kong_container"
           e2e_api_url="http://kong:8000"
 
           e2e_env="$private/e2e-local.env"
@@ -501,8 +516,9 @@ jobs:
 
           set +e
           docker run --rm \
-            --network "$supabase_network" \
+            --network "$e2e_network" \
             --read-only \
+            --user 1000:1000 \
             --cap-drop=ALL \
             --security-opt no-new-privileges \
             --pids-limit 64 \
