@@ -899,6 +899,12 @@ jobs:
             echo "::error::HTTP E2E assertion count mismatch: expected 44, got $http_pass_count."
             exit 1
           fi
+          # Fail closed if any raw credential-like value survived sanitization.
+          if grep -Eiq 'eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|postgres(ql)?://[^[:space:]"<>]+|Bearer[[:space:]]+[A-Za-z0-9._~-]{20,}|(/storage/v1/)?object/sign/[^[:space:]"<>]+' "$logs_dir"/*; then
+            echo "::error::Sanitized test logs still contain a credential or signed-object URL pattern."
+            exit 1
+          fi
+          echo "sanitized_log_scan=PASS" | tee -a "$logs_dir/test-summary.txt"
           echo "Storage HTTP E2E: $http_pass_count/44 passed" | tee -a "$logs_dir/test-summary.txt"
           echo "ALL_TESTS=108/108_PASS" | tee -a "$logs_dir/test-summary.txt"
 
