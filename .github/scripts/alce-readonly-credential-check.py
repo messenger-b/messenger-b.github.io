@@ -3,7 +3,7 @@
 import json
 import sys
 
-INVENTORY_VERSION = 2
+INVENTORY_VERSION = 3
 PASS_MARKER = "production_snapshot_credential_profile=READ_ONLY_PASS"
 ROLE_FLAGS = ("rolsuper", "rolbypassrls", "rolcreatedb", "rolcreaterole", "rolreplication")
 MEMBERSHIP_FLAGS = ("member", "inherited", "settable")
@@ -57,7 +57,7 @@ def nonnegative_int(value, label):
 
 def validate_inventory(data):
     exact_keys(data, (
-        "inventory_version", "principals", "public", "migration_ledger",
+        "inventory_version", "principals", "public", "database_inventory", "migration_ledger",
         "public_schema_usage", "parameter_acl", "large_objects", "default_acl"
     ), "inventory")
     if type(data["inventory_version"]) is not int or data["inventory_version"] != INVENTORY_VERSION:
@@ -97,6 +97,21 @@ def validate_inventory(data):
         raise InventoryError("current_user_identity_missing_or_ambiguous")
     if session_count != 1:
         raise InventoryError("session_user_identity_missing_or_ambiguous")
+
+    database = data["database_inventory"]
+    exact_keys(database, ("catalog_present", "database_count", "principal_owner",
+                          "principal_create", "principal_temp", "public_create", "public_temp"),
+               "database_inventory")
+    for key in ("catalog_present", "principal_owner", "principal_create", "principal_temp",
+                "public_create", "public_temp"):
+        if type(database[key]) is not bool:
+            raise InventoryError(f"database_inventory_{key}_not_boolean")
+    nonnegative_int(database["database_count"], "database_inventory_database_count")
+    if database["catalog_present"] is not True or database["database_count"] == 0:
+        failures.append("database_inventory_missing_or_empty")
+    for key in ("principal_owner", "principal_create", "principal_temp", "public_create", "public_temp"):
+        if database[key] is not False:
+            failures.append(f"database_inventory_{key}_present_or_unverified")
 
     bool_map(data["public"], PUBLIC_FLAGS, "public")
     for key, value in data["public"].items():

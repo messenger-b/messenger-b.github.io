@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github/workflows/alce-validation-trusted.yml"
+INVENTORY_SQL = ROOT / ".github/scripts/alce-privilege-inventory.sql"
 CLASSIFIER = ROOT / ".github/scripts/alce-readonly-credential-check.py"
 IMAGE = "postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
 
@@ -39,17 +39,11 @@ def load_classifier():
 
 
 def extract_inventory_sql() -> str:
-    content = WORKFLOW.read_text(encoding="utf-8")
-    match = re.search(
-        r"""credential_sql="\$\(cat <<'SQL'\r?\n(?P<sql>.*?)\r?\n[ \t]*SQL[ \t]*\r?\n[ \t]*\)" """.strip(),
-        content,
-        flags=re.DOTALL,
-    )
-    if not match:
-        raise RuntimeError("could not extract credential_sql heredoc from trusted workflow")
-    sql = textwrap.dedent(match.group("sql")).strip()
+    sql = INVENTORY_SQL.read_text(encoding="utf-8").strip()
     if not sql.startswith("WITH principals AS") or not sql.endswith(");"):
-        raise RuntimeError("extracted credential inventory SQL is incomplete")
+        raise RuntimeError("standalone privilege inventory SQL is incomplete")
+    if "current_database()" in sql:
+        raise RuntimeError("inventory SQL must inspect every database")
     return sql
 
 
@@ -100,7 +94,7 @@ def main() -> None:
         GRANT synthetic_inherit TO synthetic_readonly WITH INHERIT TRUE, SET FALSE;
         GRANT synthetic_settable TO synthetic_readonly WITH INHERIT FALSE, SET TRUE;
         GRANT synthetic_member_only TO synthetic_readonly WITH INHERIT FALSE, SET FALSE;
-        REVOKE TEMP ON DATABASE postgres FROM PUBLIC;
+        REVOKE TEMP ON DATABASE postgres, template0, template1 FROM PUBLIC;
         REVOKE CREATE ON SCHEMA public FROM PUBLIC;
         CREATE SCHEMA supabase_migrations;
         CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);
@@ -114,6 +108,9 @@ def main() -> None:
             "psql", "-X", "-q", "-U", "postgres", "-d", "postgres",
             "-v", "ON_ERROR_STOP=1", "-f", "-",
         ], input_text=setup)
+
+        sql("CREATE DATABASE alce_synthetic_otherdb OWNER postgres;")
+        sql("REVOKE TEMP ON DATABASE alce_synthetic_otherdb FROM PUBLIC;")
 
         prefix = "SET SESSION AUTHORIZATION synthetic_readonly;\nSET ROLE synthetic_effective;\n"
 
@@ -142,6 +139,11 @@ def main() -> None:
 
         baseline = run_inventory()
         assert classifier.validate_inventory(baseline) == [], classifier.validate_inventory(baseline)
+        assert baseline["database_inventory"]["catalog_present"] is True
+        assert baseline["database_inventory"]["database_count"] >= 4
+        assert baseline["database_inventory"]["principal_owner"] is False
+        assert baseline["database_inventory"]["principal_create"] is False
+        assert baseline["database_inventory"]["principal_temp"] is False
         roles = {entry["role_name"]: entry for entry in baseline["principals"]}
         assert roles["synthetic_readonly"]["is_session_user"] is True
         assert roles["synthetic_effective"]["is_current_user"] is True
@@ -154,6 +156,43 @@ def main() -> None:
         assert roles["synthetic_member_only"]["membership_modes"]["session_user"] == {
             "member": True, "inherited": False, "settable": False,
         }
+
+        # Probe remains connected to postgres while a separate database is inspected.
+        sql("GRANT CREATE ON DATABASE alce_synthetic_otherdb TO synthetic_readonly;")
+        sql("ALTER DATABASE alce_synthetic_otherdb OWNER TO synthetic_readonly;")
+        owner_data = run_inventory()
+        owner_roles = {entry["role_name"]: entry for entry in owner_data["principals"]}
+        assert owner_roles["synthetic_readonly"]["database_owner"] is True
+        assert owner_data["database_inventory"]["principal_owner"] is True
+        expect_reject(owner_data, "database_owner", "owner of non-current database")
+        sql("ALTER DATABASE alce_synthetic_otherdb OWNER TO postgres;")
+        sql("REVOKE CREATE ON DATABASE alce_synthetic_otherdb FROM synthetic_readonly;")
+
+        sql("GRANT CREATE ON DATABASE alce_synthetic_otherdb TO synthetic_readonly;")
+        create_data = run_inventory()
+        assert {entry["role_name"]: entry for entry in create_data["principals"]}["synthetic_readonly"]["database_create"] is True
+        assert create_data["database_inventory"]["principal_create"] is True
+        expect_reject(create_data, "database_create", "CREATE on non-current database")
+        sql("REVOKE CREATE ON DATABASE alce_synthetic_otherdb FROM synthetic_readonly;")
+
+        sql("GRANT TEMP ON DATABASE alce_synthetic_otherdb TO synthetic_effective;")
+        temp_data = run_inventory()
+        assert {entry["role_name"]: entry for entry in temp_data["principals"]}["synthetic_effective"]["database_temp"] is True
+        assert temp_data["database_inventory"]["principal_temp"] is True
+        expect_reject(temp_data, "database_temp", "TEMP via effective role on non-current database")
+        sql("REVOKE TEMP ON DATABASE alce_synthetic_otherdb FROM synthetic_effective;")
+
+        sql("GRANT CREATE ON DATABASE alce_synthetic_otherdb TO PUBLIC;")
+        public_create = run_inventory()
+        assert public_create["database_inventory"]["public_create"] is True
+        expect_reject(public_create, "public_database_create", "PUBLIC CREATE on non-current database")
+        sql("REVOKE CREATE ON DATABASE alce_synthetic_otherdb FROM PUBLIC;")
+
+        sql("GRANT TEMP ON DATABASE alce_synthetic_otherdb TO PUBLIC;")
+        public_temp = run_inventory()
+        assert public_temp["database_inventory"]["public_temp"] is True
+        expect_reject(public_temp, "public_database_temp", "PUBLIC TEMP on non-current database")
+        sql("REVOKE TEMP ON DATABASE alce_synthetic_otherdb FROM PUBLIC;")
 
         # Column-only grants must be found on inherited, settable, and MEMBER-only roles.
         for role, grant, flag in (
@@ -273,7 +312,7 @@ def main() -> None:
 
         print(
             "Privilege inventory SQL integration: PASS "
-            "(PostgreSQL 17.12; session/current roles; MEMBER/INHERIT/SET; "
+            "(PostgreSQL 17.12; all databases; non-current DB owner/CREATE/TEMP; MEMBER/INHERIT/SET; "
             "column SELECT/INSERT/UPDATE/REFERENCES; PUBLIC; ledger column-write; "
             "TEMP; default ACL scope; parameter ACL; large objects; MAINTAIN; "
             "SECURITY DEFINER EXECUTE; routine/type/other ownership)."

@@ -12,7 +12,12 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 BASE = {
-    "inventory_version": 2,
+    "inventory_version": 3,
+    "database_inventory": {
+        "catalog_present": True, "database_count": 3,
+        "principal_owner": False, "principal_create": False, "principal_temp": False,
+        "public_create": False, "public_temp": False,
+    },
     "principals": [{
         "role_name": "synthetic_readonly", "is_current_user": True, "is_session_user": True,
         "membership_modes": {
@@ -49,6 +54,21 @@ def must_fail(fixture, expected, label):
 
 
 assert module.validate_inventory(BASE) == [], "minimal read-only profile should pass"
+for key in ("principal_owner", "principal_create", "principal_temp", "public_create", "public_temp"):
+    fixture = copy.deepcopy(BASE)
+    fixture["database_inventory"][key] = True
+    must_fail(fixture, f"database_inventory_{key}", f"all-database inventory {key}")
+empty_inventory = copy.deepcopy(BASE)
+empty_inventory["database_inventory"]["database_count"] = 0
+must_fail(empty_inventory, "database_inventory_missing_or_empty", "empty database catalog")
+missing_inventory = copy.deepcopy(BASE)
+missing_inventory.pop("database_inventory")
+try:
+    module.validate_inventory(missing_inventory)
+except (module.InventoryError, TypeError):
+    pass
+else:
+    raise AssertionError("missing database inventory must fail closed")
 ledger_read = copy.deepcopy(BASE)
 ledger_read["migration_ledger"]["column_select"] = True
 assert module.validate_inventory(ledger_read) == [], "migration-ledger SELECT-only exception should pass"
