@@ -67,7 +67,7 @@ other_objects AS MATERIALIZED (
   UNION ALL SELECT t.spcowner FROM pg_catalog.pg_tablespace t
 )
 SELECT jsonb_build_object(
-  'inventory_version', 2,
+  'inventory_version', 3,
   'principals', COALESCE((
     SELECT jsonb_agg(jsonb_build_object(
       'role_name', r.rolname,
