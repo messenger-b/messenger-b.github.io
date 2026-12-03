@@ -158,8 +158,9 @@ def main() -> None:
         }
 
         # Probe remains connected to postgres while a separate database is inspected.
-        sql("GRANT CREATE ON DATABASE alce_synthetic_otherdb TO synthetic_readonly;")
+        sql("ALTER ROLE synthetic_readonly CREATEDB;")
         sql("ALTER DATABASE alce_synthetic_otherdb OWNER TO synthetic_readonly;")
+        sql("ALTER ROLE synthetic_readonly NOCREATEDB;")
         owner_data = run_inventory()
         owner_roles = {entry["role_name"]: entry for entry in owner_data["principals"]}
         assert owner_roles["synthetic_readonly"]["database_owner"] is True

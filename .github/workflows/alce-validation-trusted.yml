@@ -65,9 +65,10 @@ jobs:
               -H "Accept: application/vnd.github+json" \
               -H "X-GitHub-Api-Version: 2022-11-28" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$path?ref=$TARGET_PR_HEAD_SHA")"
-            [[ "$status" == "200" ]] && jq -e --arg path "$path" '.type == "file" and .path == $path' "$file_json" >/dev/null || {
-              echo "::error::Required file missing at exact PR HEAD: $path"; exit 1;
-            }
+            if [[ "$status" != "200" ]] || ! jq -e --arg path "$path" '.type == "file" and .path == $path' "$file_json" >/dev/null; then
+              echo "::error::Required file missing at exact PR HEAD: $path"
+              exit 1
+            fi
           done
 
           {
