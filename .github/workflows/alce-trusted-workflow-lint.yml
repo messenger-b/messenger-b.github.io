@@ -1,0 +1,62 @@
+name: ALCE trusted workflow security lint
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/alce-validation-trusted.yml"
+      - ".github/workflows/alce-trusted-workflow-lint.yml"
+      - ".github/scripts/**"
+      - "scripts/alce-storage-e2e.mjs"
+      - "supabase/tests/*.sql"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alce-trusted-workflow-lint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout PR source without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install ShellCheck
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends shellcheck
+
+      - name: Validate GitHub Actions workflow schema
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$RUNNER_TEMP/bin/actionlint" -color .github/workflows/alce-validation-trusted.yml .github/workflows/alce-trusted-workflow-lint.yml .github/workflows/validate-client.yml
+
+      - name: Test protected URI parser
+        shell: bash
+        run: python3 .github/scripts/test-alce-prepare-pgpass.py
+
+      - name: Test fail-closed privilege classifier
+        shell: bash
+        run: python3 .github/scripts/test-alce-readonly-credential-check.py
+
+      - name: Execute all-database inventory SQL against isolated PostgreSQL 17
+        shell: bash
+        run: python3 .github/scripts/test-alce-privilege-inventory-sql.py
+
+      - name: Verify snapshot trust boundary and synthetic canary
+        shell: bash
+        run: python3 .github/scripts/test-alce-snapshot-boundary.py
+
+      - name: Run static security lint
+        shell: bash
+        run: bash .github/scripts/alce-trusted-workflow-lint.sh

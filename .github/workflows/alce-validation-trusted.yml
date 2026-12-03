@@ -1,0 +1,82 @@
+name: Alce PR identity preflight (production validation blocked)
+
+# Production schema validation is disabled until F-006 has an independently
+# accepted trust-boundary design. No production snapshot enters PR code.
+on:
+  workflow_dispatch:
+    inputs:
+      target_pr_number:
+        description: "Open PR number to inspect"
+        required: true
+        type: string
+      target_pr_head_sha:
+        description: "Exact 40-character PR HEAD SHA"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  validate-target:
+    name: Identity preflight only — no production access
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify exact open PR identity and required files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_PR_NUMBER: ${{ inputs.target_pr_number }}
+          TARGET_PR_HEAD_SHA: ${{ inputs.target_pr_head_sha }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/main" ]] || { echo "::error::Dispatch ref must be main."; exit 1; }
+          [[ "$TARGET_PR_NUMBER" =~ ^[1-9][0-9]{0,7}$ ]] || { echo "::error::Invalid PR number."; exit 1; }
+          [[ "$TARGET_PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid exact PR HEAD SHA."; exit 1; }
+
+          pr_json="$RUNNER_TEMP/alce-target-pr.json"
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/$TARGET_PR_NUMBER" \
+            --output "$pr_json"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$TARGET_PR_HEAD_SHA" '
+            .state == "open" and .merged_at == null and .base.ref == "main"
+            and .base.repo.full_name == $repo and .head.repo.full_name == $repo
+            and .head.sha == $sha
+          ' "$pr_json" >/dev/null || { echo "::error::PR identity mismatch."; exit 1; }
+
+          required_paths=(
+            "supabase/migrations/20261201131228_alce_event_log_and_assignment_guard.sql"
+            "supabase/migrations/20261201190000_alce_reviewer_single_service_scope.sql"
+            "supabase/tests/support/alce_storage_insert_policy.sql"
+            "supabase/tests/alce_access_behavior.sql"
+            "supabase/tests/alce_event_log_behavior.sql"
+            "supabase/tests/alce_reviewer_single_service_scope.sql"
+            "scripts/alce-storage-e2e.mjs"
+          )
+          file_json="$RUNNER_TEMP/alce-target-file.json"
+          for path in "${required_paths[@]}"; do
+            status="$(curl --silent --show-error --output "$file_json" --write-out '%{http_code}' \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$path?ref=$TARGET_PR_HEAD_SHA")"
+            if [[ "$status" != "200" ]] || ! jq -e --arg path "$path" '.type == "file" and .path == $path' "$file_json" >/dev/null; then
+              echo "::error::Required file missing at exact PR HEAD: $path"
+              exit 1
+            fi
+          done
+
+          {
+            echo "ALCE_TARGET_IDENTITY=PASS"
+            echo "ALCE_PRODUCTION_SCHEMA_ACCESS=BLOCKED"
+            echo "ALCE_PRIVILEGED_VALIDATION=BLOCKED"
+            echo "ALCE_EXECUTION_MODE=IDENTITY_PREFLIGHT_ONLY"
+            echo
+            echo "Identity and file existence only. No production access, PR code execution, schema snapshot, or security validation PASS."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "::warning::Privileged validation remains blocked pending independent F-006 acceptance."
