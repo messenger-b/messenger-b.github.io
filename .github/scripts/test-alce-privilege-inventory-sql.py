@@ -109,9 +109,6 @@ def main() -> None:
             "-v", "ON_ERROR_STOP=1", "-f", "-",
         ], input_text=setup)
 
-        sql("CREATE DATABASE alce_synthetic_otherdb OWNER postgres;")
-        sql("REVOKE TEMP ON DATABASE alce_synthetic_otherdb FROM PUBLIC;")
-
         prefix = "SET SESSION AUTHORIZATION synthetic_readonly;\nSET ROLE synthetic_effective;\n"
 
         def run_inventory():
@@ -131,6 +128,9 @@ def main() -> None:
                 "psql", "-X", "-qAt", "-U", "postgres", "-d", "postgres",
                 "-v", "ON_ERROR_STOP=1", "-f", "-",
             ], input_text=statement + "\n").strip()
+
+        sql("CREATE DATABASE alce_synthetic_otherdb OWNER postgres;")
+        sql("REVOKE TEMP ON DATABASE alce_synthetic_otherdb FROM PUBLIC;")
 
         def expect_reject(data, reason: str, label: str) -> None:
             failures = classifier.validate_inventory(data)
