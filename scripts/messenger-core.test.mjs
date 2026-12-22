@@ -143,3 +143,36 @@ test('missing, malformed and future presence timestamps do not imply online', ()
   c.onlinePresenceIds.add('u');assert.equal(c.formatProfile({id:'u'},null,true).isOnline,true);
   assert.equal(c.formatProfile({id:'u'},null,false).isOnline,false);
 });
+
+test('session identity changes clear private caches and notify an already signed-in UI', () => {
+  const bridge=read('supabase-bridge.js'),start=bridge.indexOf('  function observeSessionIdentity('),end=bridge.indexOf('  sb.auth.onAuthStateChange',start);
+  let emitted=0,invalidated=0,retired=0;
+  const c={sessionIdentity:undefined,sessionEpoch:0,realtimeGeneration:0,
+    signedStorageUrlCache:new Map(),cachedFriendIds:new Set(),cachedFriendships:new Map(),
+    invalidateProfileCache:()=>invalidated++,window:{},setTimeout:fn=>fn(),retireRealtimeChannel:()=>retired++,
+    document:{dispatchEvent:()=>emitted++},CustomEvent:class{}};
+  vm.runInNewContext(bridge.slice(start,end),c);
+  assert.equal(c.observeSessionIdentity('alice'),false);
+  c.signedStorageUrlCache.set('chat_1/file',{url:'private'});
+  assert.equal(c.observeSessionIdentity('alice'),false);
+  assert.equal(c.signedStorageUrlCache.size,1);
+  assert.equal(c.observeSessionIdentity('bob'),true);
+  assert.equal(c.signedStorageUrlCache.size,0);
+  assert.equal(c.sessionEpoch,2);
+  assert.equal(emitted,1);assert.equal(retired,1);assert.equal(invalidated,2);
+});
+test('parallel profile lookups share one request and old completion cannot populate a new session cache', async () => {
+  const bridge=read('supabase-bridge.js'),start=bridge.indexOf('  async function getCurrentProfile('),end=bridge.indexOf('  async function fetchCurrentProfile(',start);
+  let resolve,reads=0,userId='alice';
+  const c={sessionEpoch:1,profileLoad:null,cachedProfile:null,cachedProfileAt:0,
+    sb:{auth:{getSession:async()=>({data:{session:{user:{id:userId}}}})}},
+    observeSessionIdentity:()=>false,fetchCurrentProfile:()=>{reads++;return new Promise(r=>resolve=r);}};
+  vm.runInNewContext(bridge.slice(start,end),c);
+  const a=c.getCurrentProfile(),b=c.getCurrentProfile();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(reads,1);
+  c.sessionEpoch++;c.profileLoad=null;userId='bob';
+  resolve({id:'alice'});
+  assert.equal(await a,null);assert.equal(await b,null);
+  assert.equal(c.cachedProfile,null);
+});

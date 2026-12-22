@@ -1998,6 +1998,7 @@
     if (appLocked) return;
     if ($('#modal-overlay').classList.contains('hidden')) modalReturnFocus = document.activeElement;
     ++modalGeneration;
+    ++state.chatInfoToken;
     $('#modal-title').textContent = title;
     $('#modal-body').innerHTML = bodyHtml;
     $('#modal-overlay').classList.remove('hidden');
@@ -2006,6 +2007,7 @@
   }
   function closeModal() {
     ++modalGeneration;
+    ++state.chatInfoToken;
     $('#modal-overlay').classList.add('hidden');
     $('#modal-body').replaceChildren();
     $('#app-shell').inert = false;
@@ -2026,8 +2028,11 @@
 
   async function openMessageInfoModal(msgId) {
     openModal('Данные сообщения', '<div class="muted small">Загрузка данных…</div>');
+    const generation = modalGeneration;
+    const isCurrent = capturePrivateState();
     try {
       const data = await api(`/api/messages/${msgId}/info`);
+      if (!isCurrent() || generation !== modalGeneration) return;
       const readBy = Array.isArray(data.readBy) ? data.readBy : [];
       const reactions = Array.isArray(data.reactions) ? data.reactions : [];
       const totalReactions = reactions.reduce((acc, g) => acc + (g.users?.length || 0), 0);
@@ -2117,7 +2122,7 @@
 
       renderAll();
     } catch (err) {
-      $('#modal-body').innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
+      if (isCurrent() && generation === modalGeneration) $('#modal-body').innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`;
     }
   }
 
@@ -2379,13 +2384,13 @@
     const chatId = Number(state.activeChatId);
     const chat = getActiveChat();
     if (!chatId || !chat) return;
-    const token = ++state.chatInfoToken;
     const hasCachedMembers = state.chatMembersCache.has(chatId);
     const cachedMembers = hasCachedMembers
       ? state.chatMembersCache.get(chatId).slice()
       : (state.activeChatMembers || []).slice();
 
     openModal('Информация о чате', '');
+    const token = state.chatInfoToken;
     renderChatInfoContent(chat, cachedMembers, !hasCachedMembers, chatId, token);
 
     api(`/api/chats/${chatId}/members`).then((data) => {
@@ -2958,14 +2963,15 @@
     if (initializedAppUserId === state.user.id) return;
 
     const userId = state.user.id;
-    appInitPromise = (async () => {
+    const isCurrent = capturePrivateState();
+    const task = (async () => {
       $('#app-shell').classList.remove('hidden');
       hydrateSettingsUI();
       updateNotifPromptUI();
       renderEmojiGrid();
       connectRealtime();
       await refreshAllData();
-      if (appLocked || state.user?.id !== userId) return;
+      if (!isCurrent()) return;
       initializedAppUserId = userId;
       startLiveSync();
 
@@ -2988,8 +2994,9 @@
       } else if (general && window.innerWidth > 820) openChat(general.id);
     })();
 
-    try { await appInitPromise; }
-    finally { appInitPromise = null; }
+    appInitPromise = task;
+    try { await task; }
+    finally { if (appInitPromise === task) appInitPromise = null; }
   }
 
   async function enterApp(meData, options = {}) {
@@ -3092,6 +3099,17 @@
     $('#auth-view').classList.remove('hidden');
     showRecoveryView('update');
   };
+  document.addEventListener('messenger-b:session-changed', () => {
+    if (!state.user || passwordRecoveryPending) return;
+    saveCurrentDraft();
+    appLocked = true;
+    $('#app-shell').classList.add('hidden');
+    $('#pin-lock-screen').classList.add('hidden');
+    sessionStorage.removeItem('mb_pin_unlocked');
+    clearPrivateAppState();
+    state.user = null;
+    location.reload();
+  });
   document.addEventListener('messenger-b:password-recovery', activatePasswordRecovery);
   if (passwordRecoveryPending) activatePasswordRecovery();
   document.addEventListener('messenger-b:password-recovery-error', () => {
@@ -3231,7 +3249,7 @@
     const input = $('#chat-search-input'); input.value = ''; renderChatList(); input.focus();
   });
   document.addEventListener('keydown', (event) => {
-    if (!state.user || appLocked || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
+    if (!state.user || appLocked || !$('#modal-overlay').classList.contains('hidden') || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
     event.preventDefault();
     if (state.activeSection !== 'chats') switchSection('chats');
     if ($('#app-shell').classList.contains('in-mobile-chat') && window.innerWidth <= 820) closeMobileChatView();

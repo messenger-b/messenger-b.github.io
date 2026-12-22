@@ -54,7 +54,51 @@
   });
 
   let passwordRecoveryActive = false;
+  const nativeFetch = window.fetch.bind(window);
+  let wsEmit = () => {};
+  let realtimeChannel = null;
+  let realtimeGeneration = 0;
+  let realtimeRemoval = Promise.resolve();
+
+  let cachedProfile = null;
+  let cachedProfileAt = 0;
+  let cachedClasses = null;
+  let cachedClassesAt = 0;
+  let cachedFriendIds = new Set();
+  let cachedFriendships = new Map(); // otherUserId -> { id, status: 'friends'|'incoming'|'outgoing', createdAt }
+  let onlinePresenceIds = new Set();
+  const offlinePresenceIds = new Set();
+  let presenceReady = false;
+  const signedStorageUrlCache = new Map();
+  let sessionIdentity;
+  let sessionEpoch = 0;
+  let profileLoad = null;
+  const PROFILE_COLUMNS = 'id, username, display_name, role, class_id, bio, status_emoji, avatar_url, avatar_color, created_at';
+
+  // Auth changes can originate in another tab. Invalidate synchronously;
+  // do not await Supabase operations inside its auth callback.
+  function observeSessionIdentity(next, notify = true) {
+    if (sessionIdentity === next) return false;
+    const previous = sessionIdentity;
+    sessionIdentity = next;
+    ++sessionEpoch;
+    invalidateProfileCache();
+    signedStorageUrlCache.clear();
+    cachedFriendIds = new Set();
+    cachedFriendships = new Map();
+    window.__lastUploadedAtt = null;
+    const generation = ++realtimeGeneration;
+    if (previous != null) {
+      setTimeout(() => {
+        if (generation === realtimeGeneration) void retireRealtimeChannel();
+      }, 0);
+      if (notify) document.dispatchEvent(new CustomEvent('messenger-b:session-changed'));
+    }
+    return previous != null;
+  }
+
   sb.auth.onAuthStateChange((event, session) => {
+    observeSessionIdentity(session?.user?.id || null, event !== 'PASSWORD_RECOVERY' && !passwordRecoveryActive);
     if (event === 'PASSWORD_RECOVERY') {
       passwordRecoveryActive = true;
       window.__MB_PASSWORD_RECOVERY_PENDING__ = true;
@@ -73,24 +117,6 @@
       }
     }
   });
-
-  const nativeFetch = window.fetch.bind(window);
-  let wsEmit = () => {};
-  let realtimeChannel = null;
-  let realtimeGeneration = 0;
-  let realtimeRemoval = Promise.resolve();
-
-  let cachedProfile = null;
-  let cachedProfileAt = 0;
-  let cachedClasses = null;
-  let cachedClassesAt = 0;
-  let cachedFriendIds = new Set();
-  let cachedFriendships = new Map(); // otherUserId -> { id, status: 'friends'|'incoming'|'outgoing', createdAt }
-  let onlinePresenceIds = new Set();
-  const offlinePresenceIds = new Set();
-  let presenceReady = false;
-  const signedStorageUrlCache = new Map();
-  const PROFILE_COLUMNS = 'id, username, display_name, role, class_id, bio, status_emoji, avatar_url, avatar_color, created_at';
 
   function storageObjectPath(value) {
     const raw = String(value || '').trim();
@@ -116,6 +142,7 @@
   }
 
   async function resolveStorageUrls(values, expiresIn = 3600) {
+    const epoch = sessionEpoch;
     const originalToPath = new Map();
     for (const value of values || []) {
       if (!value) continue;
@@ -123,10 +150,12 @@
       if (path) originalToPath.set(String(value), path);
     }
     const now = Date.now();
+    for (const [path, entry] of signedStorageUrlCache) if (entry.expiresAt <= now) signedStorageUrlCache.delete(path);
     const missing = [...new Set([...originalToPath.values()])]
       .filter((path) => !signedStorageUrlCache.has(path) || signedStorageUrlCache.get(path).expiresAt <= now + 60_000);
     if (missing.length) {
       const { data, error } = await sb.storage.from('messenger-files').createSignedUrls(missing, expiresIn);
+      if (epoch !== sessionEpoch) return new Map();
       if (error) console.warn('[Storage] Не удалось создать временные ссылки:', error.message);
       for (const item of (data || [])) {
         if (item.path && item.signedUrl) {
@@ -136,8 +165,10 @@
     }
     const result = new Map();
     for (const [original, path] of originalToPath) {
-      result.set(original, signedStorageUrlCache.get(path)?.url || null);
+      const entry = signedStorageUrlCache.get(path);
+      result.set(original, entry && entry.expiresAt > Date.now() ? entry.url : null);
     }
+    while (signedStorageUrlCache.size > 600) signedStorageUrlCache.delete(signedStorageUrlCache.keys().next().value);
     return result;
   }
 
@@ -148,7 +179,7 @@
   }
   let lastProfileError = '';
 
-  function invalidateProfileCache() { cachedProfile = null; cachedProfileAt = 0; }
+  function invalidateProfileCache() { cachedProfile = null; cachedProfileAt = 0; profileLoad = null; }
   function invalidateClassesCache() { cachedClasses = null; cachedClassesAt = 0; }
 
   function jsonRes(data, status = 200) {
@@ -185,43 +216,51 @@
   }
 
   async function getCurrentProfile(force = false) {
-    if (!force && cachedProfile && (Date.now() - cachedProfileAt) < 25_000) return cachedProfile;
-    lastProfileError = '';
+    const epochBeforeSession = sessionEpoch;
     const { data: { session } } = await sb.auth.getSession();
-    let user = session?.user || null;
-    if (!user) {
-      const uRes = await sb.auth.getUser();
-      user = uRes.data?.user || null;
-    }
-    if (!user) {
-      invalidateProfileCache();
-      return null;
-    }
+    if (epochBeforeSession !== sessionEpoch) return null;
+    const user = session?.user || null;
+    if (observeSessionIdentity(user?.id || null) || !user) return null;
+    const epoch = sessionEpoch;
+    if (!force && cachedProfile?.id === user.id && Date.now() - cachedProfileAt < 25_000) return cachedProfile;
+    if (profileLoad?.epoch === epoch && profileLoad.userId === user.id) return profileLoad.promise;
+    const request = { epoch, userId: user.id, promise: null };
+    profileLoad = request;
+    request.promise = fetchCurrentProfile(user.id, epoch).then(full => {
+      if (sessionEpoch !== epoch || profileLoad !== request) return null;
+      if (full) { cachedProfile = full; cachedProfileAt = Date.now(); }
+      return full;
+    }).finally(() => { if (profileLoad === request) profileLoad = null; });
+    return request.promise;
+  }
 
-    let { data: prof, error } = await sb.from('profiles').select(PROFILE_COLUMNS).eq('id', user.id).maybeSingle();
+  async function fetchCurrentProfile(userId, epoch) {
+    lastProfileError = '';
+    let { data: prof, error } = await sb.from('profiles').select(PROFILE_COLUMNS).eq('id', userId).maybeSingle();
+    if (epoch !== sessionEpoch) return null;
     if (error && /jwt|expired|token/i.test(error.message || '')) {
       await sb.auth.refreshSession();
-      const refreshed = await sb.from('profiles').select(PROFILE_COLUMNS).eq('id', user.id).maybeSingle();
+      if (epoch !== sessionEpoch) return null;
+      const refreshed = await sb.from('profiles').select(PROFILE_COLUMNS).eq('id', userId).maybeSingle();
       prof = refreshed.data;
       error = refreshed.error;
     }
+    if (epoch !== sessionEpoch) return null;
     if (error) lastProfileError = error.message;
-
-    if (!prof) {
+    if (!prof && !error) {
       const rpcRes = await sb.rpc('ensure_my_profile');
+      if (epoch !== sessionEpoch) return null;
       if (rpcRes.error) lastProfileError = rpcRes.error.message;
-      const retry = await sb.from('profiles').select(PROFILE_COLUMNS).eq('id', user.id).maybeSingle();
+      const retry = await sb.from('profiles').select(PROFILE_COLUMNS).eq('id', userId).maybeSingle();
       if (retry.error) lastProfileError = retry.error.message;
       prof = retry.data;
     }
-    if (!prof) return null;
-
-    const [ownEmailRes, cmap] = await Promise.all([sb.rpc('get_my_email'), getClassesMap()]);
-    const avatarUrl = await signedStorageUrl(prof.avatar_url);
-    const full = { ...prof, avatar_url: avatarUrl, email: ownEmailRes.data || '', className: cmap.get(prof.class_id) || '7Б' };
-    cachedProfile = full;
-    cachedProfileAt = Date.now();
-    return full;
+    if (!prof || epoch !== sessionEpoch) return null;
+    const [ownEmailRes, cmap, avatarUrl] = await Promise.all([
+      sb.rpc('get_my_email'), getClassesMap(), signedStorageUrl(prof.avatar_url),
+    ]);
+    if (epoch !== sessionEpoch) return null;
+    return { ...prof, avatar_url: avatarUrl, email: ownEmailRes.data || '', className: cmap.get(prof.class_id) || '7Б' };
   }
 
   function formatProfile(p, cmap = null, canSeeLastSeen = false) {
@@ -333,6 +372,7 @@
   }
 
   async function refreshFriendIds(myId) {
+    const epoch = sessionEpoch;
     try {
       const { data, error } = await sb
         .from('friendships')
@@ -352,6 +392,7 @@
         }
         if (f.status === 'accepted') acceptedSet.add(otherId);
       }
+      if (epoch !== sessionEpoch || sessionIdentity !== myId) return [];
       cachedFriendIds = acceptedSet;
       cachedFriendships = relMap;
       return data || [];
