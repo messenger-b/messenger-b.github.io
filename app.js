@@ -42,6 +42,9 @@
     activeChatId: null,
     chatOpenToken: 0,
     chatMessagesReady: false,
+    syncCursor: null,
+    newBelowCount: 0,
+    reactionPending: new Set(),
     messageCache: new Map(),
     chatMembersCache: new Map(),
     chatInfoToken: 0,
@@ -348,6 +351,52 @@
 
   const notifiedMessageIds = new Set();
   const handledLiveMessageIds = new Set();
+  function serverMessageId(value) {
+    const id = Number(value);
+    return Number.isSafeInteger(id) && id > 0 ? id : 0;
+  }
+  function newestServerId(rows) {
+    return rows.reduce((max, row) => Math.max(max, serverMessageId(row.id)), 0);
+  }
+  function mergeMessageRows(existing, incoming) {
+    const rows = new Map(existing.map(row => [String(row.id), row]));
+    for (const row of incoming) rows.set(String(row.id), row);
+    return [...rows.values()].sort((a, b) => {
+      const ai = serverMessageId(a.id), bi = serverMessageId(b.id);
+      if (ai && bi) return ai - bi;
+      if (ai !== bi) return ai ? -1 : 1;
+      return (a.createdAt || 0) - (b.createdAt || 0);
+    });
+  }
+  function acknowledgeMessage(rows, tempId, confirmed) {
+    return mergeMessageRows(rows.filter(row => row.id !== tempId && String(row.id) !== String(confirmed.id)), [confirmed]);
+  }
+  function reconcileSnapshotMessage(current, fresh, reactionPending = false) {
+    // A latest-page response can have been captured before an edit/delete event.
+    if (current.deleted && !fresh.deleted) return current;
+    const next = { ...fresh };
+    if (!fresh.deleted && Number(current.editedAt || 0) > Number(fresh.editedAt || 0)) {
+      next.content = current.content;
+      next.editedAt = current.editedAt;
+    }
+    if (reactionPending && !fresh.deleted) next.reactions = current.reactions;
+    const fields = ['content','editedAt','deleted','isRead','reactions','poll','attachment'];
+    return fields.some(field => JSON.stringify(current[field] ?? null) !== JSON.stringify(next[field] ?? null)) ? next : current;
+  }
+  function mergeHistorySnapshot(retained, incoming, reactionPending) {
+    const byId = new Map(retained.map(row => [String(row.id), row]));
+    const repaired = incoming.map(fresh => {
+      const current = byId.get(String(fresh.id));
+      return current ? reconcileSnapshotMessage(current, fresh, reactionPending.has(String(fresh.id))) : fresh;
+    });
+    return mergeMessageRows(retained, repaired);
+  }
+  function isNewerPreview(current, incoming) {
+    if (!current) return true;
+    const a = serverMessageId(current.id), b = serverMessageId(incoming.id);
+    return a && b ? b >= a : (incoming.createdAt || 0) >= (current.createdAt || 0);
+  }
+
   function markLiveMessageHandled(messageId) {
     if (!messageId) return true;
     const id = String(messageId);
@@ -734,6 +783,49 @@
     return Boolean(scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 140);
   }
 
+  function updateScrollBottomControl() {
+    const sc = $('#messages-scroll'), button = $('#btn-scroll-bottom'), badge = $('#new-below-badge');
+    if (!sc || !button || !badge) return;
+    if (isNearChatBottom()) state.newBelowCount = 0;
+    const count = state.searchMode ? 0 : state.newBelowCount;
+    badge.textContent = count > 99 ? '99+' : String(count);
+    badge.classList.toggle('hidden', count === 0);
+    button.classList.toggle('hidden', state.searchMode || (!count && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 260));
+    button.setAttribute('aria-label', count ? 'К последним сообщениям, новых: ' + count : 'К последним сообщениям');
+  }
+  function applyIncomingBatch(chatId, messages) {
+    // All incoming rows are merged once; event processing still updates
+    // notifications and summaries individually.
+    if (!messages.length) return;
+    for (const message of messages) {
+      message._isNew = true;
+      handleRealtimeEvent('message:new', { chatId, message, deferRender: true, deferMerge: true });
+    }
+    state.messages = mergeMessageRows(state.messages, messages);
+  }
+
+  function applyMessageMutation(chatId, messageId, mutate) {
+    let activeChanged = false;
+    const apply = rows => {
+      let changed = false;
+      const next = rows.map(row => {
+        if (String(row.id) !== String(messageId)) return row;
+        const updated = mutate(row);
+        if (updated !== row) changed = true;
+        return updated;
+      });
+      return changed ? next : rows;
+    };
+    const cache = state.messageCache.get(Number(chatId));
+    if (cache) cache.messages = apply(cache.messages);
+    if (Number(chatId) === Number(state.activeChatId)) {
+      const next = apply(state.messages);
+      activeChanged = next !== state.messages;
+      state.messages = next;
+    }
+    if (activeChanged) renderMessages(false);
+  }
+
   function handleRealtimeEvent(event, payload) {
     if (!state.user || appLocked) return;
     switch (event) {
@@ -743,32 +835,33 @@
         const follow = isViewingChat(chatId) && isNearChatBottom();
         const chat = state.chats.find((c) => c.id === chatId);
         if (chat) {
+          if (isNewerPreview(chat.lastMessage, message)) {
           chat.lastMessage = {
             id: message.id, senderId: message.senderId, senderName: message.sender?.displayName || '',
             content: message.content || (message.msgType === 'voice' ? 'Голосовое сообщение' : message.msgType === 'image' ? 'Фото' : message.msgType === 'poll' ? 'Опрос' : 'Файл'),
             msgType: message.msgType, createdAt: message.createdAt,
           };
           chat.updatedAt = message.createdAt;
+          }
           if (isFirstLiveDelivery && !follow && message.senderId !== state.user.id) {
             chat.unreadCount = (chat.unreadCount || 0) + 1;
           }
-          sortChats(); renderChatList(); updateNavBadges();
+          sortChats(); if (!payload.deferRender) { renderChatList(); updateNavBadges(); }
         } else {
-          loadChats();
+          loadChats().catch(error => console.warn('[Live Sync]', error.message));
         }
 
         if (chatId === state.activeChatId && !state.searchMode) {
-          const exists = state.messages.some((m) => m.id === message.id);
-          const pendingIdx = state.messages.findIndex((m) => m.pending && m.senderId === message.senderId && m.content === message.content);
-          if (pendingIdx !== -1) {
-            state.messages[pendingIdx] = message;
-            renderMessages(false);
-          } else if (!exists) {
+          const exists = state.messages.some(m => String(m.id) === String(message.id));
+          // Realtime cannot identify which local send produced an identical text.
+          // Only the POST response may acknowledge that send's exact temporary ID.
+          if (!exists) {
+            if (!follow && String(message.senderId) !== String(state.user.id)) state.newBelowCount++;
             message._isNew = true;
-            state.messages.push(message);
-            renderMessages(follow);
+            if (!payload.deferMerge) state.messages = mergeMessageRows(state.messages, [message]);
+            if (!payload.deferRender) renderMessages(follow);
           }
-          if (message.senderId !== state.user.id && follow) {
+          if (!payload.deferRender && message.senderId !== state.user.id && follow) {
             markChatRead(chatId, message.id);
           }
         }
@@ -804,28 +897,24 @@
       }
 
       case 'message:updated': {
-        if (payload.chatId === state.activeChatId) {
-          const idx = state.messages.findIndex((m) => m.id === payload.message.id);
-          if (idx !== -1) { state.messages[idx] = payload.message; renderMessages(false); }
-        }
-        loadChats();
+        applyMessageMutation(payload.chatId, payload.message.id, row =>
+          reconcileSnapshotMessage(row, payload.message, state.reactionPending.has(String(row.id))));
+        loadChats().catch(error => console.warn('[Live Sync]', error.message));
         break;
       }
 
       case 'message:deleted': {
-        if (payload.chatId === state.activeChatId) {
-          const m = state.messages.find((x) => x.id === payload.messageId);
-          if (m) { m.deleted = true; m.content = ''; m.attachment = null; m.poll = null; renderMessages(false); }
-        }
-        loadChats();
+        applyMessageMutation(payload.chatId, payload.messageId, row => row.deleted ? row : {
+          ...row, deleted: true, content: '', attachment: null, poll: null, replyTo: null, forwardedFrom: null, reactions: [],
+        });
+        loadChats().catch(error => console.warn('[Live Sync]', error.message));
         break;
       }
 
       case 'message:reaction': {
-        if (payload.chatId === state.activeChatId) {
-          const m = state.messages.find((x) => x.id === payload.messageId);
-          if (m) { m.reactions = payload.reactions; renderMessages(false); }
-        }
+        applyMessageMutation(payload.chatId, payload.messageId, row =>
+          row.deleted || JSON.stringify(row.reactions || []) === JSON.stringify(payload.reactions || [])
+            ? row : { ...row, reactions: payload.reactions || [] });
         break;
       }
 
@@ -974,6 +1063,8 @@
     state.activeChatMembers = [];
     state.messages = [];
     state.chatMessagesReady = false;
+    state.syncCursor = null;
+    state.newBelowCount = 0;
     state.hasMoreMessages = false;
     state.replyTo = null;
     state.editingMsg = null;
@@ -1166,24 +1257,25 @@
     const incoming = data.messages || [];
     const knownIds = new Set(state.messages.map((message) => String(message.id)));
     const newMessages = incoming.filter((message) => !knownIds.has(String(message.id)));
-    for (const message of newMessages) {
-      handleRealtimeEvent('message:new', { chatId, message });
-    }
+    applyIncomingBatch(chatId, newMessages);
 
     let updated = false;
     const currentById = new Map(state.messages.map((message) => [String(message.id), message]));
     for (const fresh of incoming) {
       const current = currentById.get(String(fresh.id));
       if (!current || current.pending) continue;
-      const fields = ['content', 'editedAt', 'deleted', 'isRead', 'reactions', 'poll', 'attachment'];
-      const differs = fields.some((field) => JSON.stringify(current[field] || null) !== JSON.stringify(fresh[field] || null));
-      if (differs) {
-        Object.assign(current, fresh);
+      const repaired = reconcileSnapshotMessage(current, fresh, state.reactionPending.has(String(fresh.id)));
+      if (repaired !== current) {
+        Object.assign(current, repaired);
         updated = true;
       }
     }
-    if (updated) renderMessages(false);
-    state.hasMoreMessages = Boolean(data.hasMore) || state.hasMoreMessages;
+    if (newMessages.length) { renderChatList(); updateNavBadges(); }
+    if (updated || newMessages.length) {
+      const follow = nearBottom && isViewingChat(chatId);
+      renderMessages(follow);
+      if (follow && newMessages.length) void markChatRead(chatId, newestServerId(state.messages));
+    }
 
     if (scroll && !nearBottom && newMessages.length) scroll.scrollTop = oldScrollTop;
   }
@@ -1198,19 +1290,25 @@
     const requestToken = state.chatOpenToken;
     const isCurrent = capturePrivateState();
     const generation = messageLoadGeneration;
-    const highWaterId = state.messages.reduce((max, message) => {
-      const id = Number(message.id);
-      return Number.isSafeInteger(id) && id > max ? id : max;
-    }, 0);
+    if (state.syncCursor === null) return;
+    const highWaterId = state.syncCursor;
 
     liveMessageSyncInFlight = true;
     try {
       const data = await api('/api/chats/' + chatId + '/messages?after=' + highWaterId + '&limit=30');
       if (!isCurrent() || state.searchMode || generation !== messageLoadGeneration || Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
-      for (const message of (data.messages || [])) {
-        if (!state.messages.some((item) => String(item.id) === String(message.id))) {
-          handleRealtimeEvent('message:new', { chatId, message });
-        }
+      const incoming = data.messages || [];
+      const follow = isViewingChat(chatId) && isNearChatBottom();
+      const known = new Set(state.messages.map(item => String(item.id)));
+      const unseen = incoming.filter(message => !known.has(String(message.id)));
+      applyIncomingBatch(chatId, unseen);
+      // Cursor advances only from this ordered, bounded incremental response.
+      state.syncCursor = Math.max(highWaterId, newestServerId(incoming));
+      if (unseen.length) {
+        renderChatList(); updateNavBadges(); renderMessages(follow);
+        if (follow) void markChatRead(chatId, newestServerId(state.messages));
+      } else if (state.messageCache.has(chatId)) {
+        state.messageCache.get(chatId).syncCursor = state.syncCursor;
       }
     } catch (error) {
       console.warn('[Live Sync] Не удалось получить новые сообщения:', error?.message || error);
@@ -1387,6 +1485,8 @@
     try { navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_CHAT_NOTIFICATION', chatId: String(chatId) }); } catch {}
     state.activeChatId = Number(chatId);
     state.chatMessagesReady = false;
+    state.loadingOlder = false;
+    state.newBelowCount = 0;
     state.replyTo = null; state.editingMsg = null; state.searchMode = false;
     $('#in-chat-search-bar').classList.add('hidden');
     $('#emoji-picker').classList.add('hidden');
@@ -1405,13 +1505,14 @@
 
     const cachedMessages = state.messageCache.get(Number(chatId));
     state.messages = cachedMessages ? cachedMessages.messages.slice() : [];
+    state.syncCursor = cachedMessages?.syncCursor ?? null;
     state.hasMoreMessages = cachedMessages ? cachedMessages.hasMore : false;
     const cachedMembers = state.chatMembersCache.get(Number(chatId));
     state.activeChatMembers = cachedMembers ? cachedMembers.slice() : [];
 
     renderChatList(); renderActiveChatHeader(); renderPinnedBar(); updateComposerPermissions();
     if (cachedMessages) {
-      state.chatMessagesReady = true;
+      state.chatMessagesReady = state.syncCursor !== null;
       renderMessages(true);
     } else renderMessagesLoading();
     // Avoid opening the mobile keyboard just because a chat was selected.
@@ -1420,7 +1521,7 @@
     const [_, chatInfo] = await Promise.all([
       loadMessages(Number(chatId), { requestToken: token }).catch((err) => {
         if (token === state.chatOpenToken) {
-          $('#messages-list').innerHTML = `<div class="empty-state"><h3>Не удалось загрузить чат</h3><p class="muted small">Проверьте соединение и откройте чат ещё раз.</p></div>`;
+          if (!cachedMessages) $('#messages-list').innerHTML = `<div class="empty-state"><h3>Не удалось загрузить чат</h3><p class="muted small">Проверьте соединение и откройте чат ещё раз.</p></div>`;
           toast(err.message || 'Не удалось загрузить сообщения', 'error');
         }
       }),
@@ -1514,36 +1615,73 @@
     const data = await api(`/api/chats/${chatId}/messages?${params.toString()}`);
     if (!isCurrent() || Number(chatId) !== Number(state.activeChatId) || requestToken !== state.chatOpenToken || generation !== messageLoadGeneration || Boolean(q) !== state.searchMode) return;
     if (before) {
-      const sc = $('#messages-scroll'), prevH = sc.scrollHeight;
-      const knownIds = new Set(state.messages.map(message => String(message.id)));
-      state.messages = [...(data.messages || []).filter(message => !knownIds.has(String(message.id))), ...state.messages];
+      const sc = $('#messages-scroll'), prevH = sc.scrollHeight, prevTop = sc.scrollTop;
+      state.messages = mergeMessageRows(data.messages || [], state.messages);
       state.hasMoreMessages = data.hasMore;
       renderMessages(false);
-      sc.scrollTop = sc.scrollHeight - prevH;
+      sc.scrollTop = prevTop + sc.scrollHeight - prevH;
     } else {
-      const pending = q ? [] : state.messages.filter(message => message.pending);
-      state.messages = [...(data.messages || []), ...pending];
-      state.hasMoreMessages = Boolean(data.hasMore);
+      const rows = data.messages || [];
+      if (q) {
+        state.messages = rows;
+        state.hasMoreMessages = false;
+      } else {
+        const cache = state.messageCache?.get(Number(chatId));
+        const retained = cache?.messages || [];
+        state.messages = mergeHistorySnapshot(retained, rows, state.reactionPending);
+        // Only a first successful history snapshot initializes the cursor.
+        // Realtime and latest-page repair may be ahead of it, but never advance it.
+        state.syncCursor = cache?.syncCursor ?? state.syncCursor ?? newestServerId(rows);
+        state.hasMoreMessages = Boolean(cache?.messages?.length > rows.length ? cache.hasMore : data.hasMore);
+      }
       state.chatMessagesReady = true;
       renderMessages(true);
       pollNewChatMessages();
     }
   }
 
+  const messageNodeMarkup = new WeakMap();
+  function patchMessageNodes(list, parts) {
+    const old = new Map(Array.from(list.children).filter(node => node.dataset.renderKey).map(node => [node.dataset.renderKey, node]));
+    const retained = new Set();
+    let cursor = list.firstElementChild;
+    for (const part of parts) {
+      let node = old.get(part.key);
+      if (!node || messageNodeMarkup.get(node) !== part.html) {
+        const template = document.createElement('template');
+        template.innerHTML = part.html.trim();
+        const replacement = template.content.firstElementChild;
+        replacement.dataset.renderKey = part.key;
+        messageNodeMarkup.set(replacement, part.html);
+        if (!node && part.animate) replacement.classList.add('new-anim');
+        if (node) {
+          if (cursor === node) cursor = replacement;
+          node.replaceWith(replacement);
+        }
+        node = replacement;
+      }
+      if (node !== cursor) list.insertBefore(node, cursor);
+      retained.add(node);
+      cursor = node.nextElementSibling;
+    }
+    for (const node of Array.from(list.children)) if (!retained.has(node)) node.remove();
+  }
   function renderMessages(scrollToBottom) {
     const list = $('#messages-list'), chat = getActiveChat();
     if (!state.searchMode && state.activeChatId && state.messageCache instanceof Map) {
-      state.messageCache.set(state.activeChatId, { messages: state.messages.slice(), hasMore: Boolean(state.hasMoreMessages) });
+      state.messageCache.set(state.activeChatId, { messages: state.messages.slice(), hasMore: Boolean(state.hasMoreMessages), syncCursor: state.syncCursor });
       while (state.messageCache.size > 12) state.messageCache.delete(state.messageCache.keys().next().value);
     }
     $('#load-older-wrap').classList.toggle('hidden', !state.hasMoreMessages || state.searchMode);
 
     if (state.messages.length === 0) {
+      if (state.activeAudio) { state.activeAudio.audio.pause(); state.activeAudio = null; }
       list.innerHTML = `<div class="empty-state">
         <div class="empty-icon-circle">${chat?.type === 'announcements' || chat?.type === 'school_announcements' ? ico('megaphone', 30) : ico('chats', 30)}</div>
         <h3>${state.searchMode ? 'Ничего не найдено' : 'Пока нет сообщений'}</h3>
         <p class="muted small">${state.searchMode ? 'Попробуйте другой запрос.' : 'Напишите первое сообщение — история сохранится.'}</p>
       </div>`;
+      updateScrollBottomControl();
       return;
     }
 
@@ -1553,7 +1691,7 @@
     for (let messageIndex = 0; messageIndex < state.messages.length; messageIndex += 1) {
       const m = state.messages[messageIndex];
       const ds = new Date(m.createdAt).toDateString();
-      if (ds !== lastDateStr) { lastDateStr = ds; htmlParts.push(`<div class="date-divider">${escapeHtml(formatDateDivider(m.createdAt))}</div>`); }
+      if (ds !== lastDateStr) { lastDateStr = ds; htmlParts.push({ key: 'date:' + ds, html: `<div class="date-divider">${escapeHtml(formatDateDivider(m.createdAt))}</div>` }); }
 
       const isOut = String(m.senderId) === String(state.user.id);
       const groupPosition = groupPositions[messageIndex] || 'single';
@@ -1574,7 +1712,7 @@
           </div>`;
         }
         if (m.msgType === 'image' && m.attachment) {
-          bodyHtml += `<img class="msg-image" src="${escapeHtml(m.attachment.url)}" alt="${escapeHtml(m.attachment.name)}" data-lightbox="${escapeHtml(m.attachment.url)}" />`;
+          bodyHtml += `<img class="msg-image" loading="lazy" decoding="async" src="${escapeHtml(m.attachment.url)}" alt="${escapeHtml(m.attachment.name)}" data-lightbox="${escapeHtml(m.attachment.url)}" />`;
         } else if (m.msgType === 'voice' && m.attachment) {
           bodyHtml += `<div class="voice-player" data-voice-url="${escapeHtml(m.attachment.url)}" data-duration="${m.voiceDuration || 0}">
             <button type="button" class="voice-play-btn">${ico('play', 14)}</button>
@@ -1621,14 +1759,15 @@
       const checksHtml = isOut && !m.deleted
         ? `<span class="msg-checks">${m.pending ? ico('clock', 12) : (m.isRead ? ico('checkDouble', 14) : ico('check', 14))}</span>` : '';
 
-      const rowCls = `msg-row ${isOut ? 'out' : 'in'} group-${groupPosition} ${m.pending ? 'pending' : ''} ${m._isNew ? 'new-anim' : ''}`;
+      const animate = Boolean(m._isNew);
+      const rowCls = `msg-row ${isOut ? 'out' : 'in'} group-${groupPosition} ${m.pending ? 'pending' : ''}`;
       m._isNew = false;
       const avatarSlot = !isOut && isMultiUserChat
         ? (isGroupEnd ? renderAvatarHtml(m.sender, 'avatar-sm') : '<span class="msg-avatar-spacer" aria-hidden="true"></span>')
         : '';
       const metaVisibilityClass = isGroupEnd ? '' : 'group-meta-hidden';
 
-      htmlParts.push(`
+      htmlParts.push({ key: 'msg:' + m.id, animate, html: `
         <div class="${rowCls}" data-msg-id="${m.id}" data-sender-id="${escapeHtml(m.senderId || '')}">
           ${avatarSlot}
           <div class="msg-bubble ${m.deleted ? 'deleted' : ''}">
@@ -1642,14 +1781,16 @@
             <button type="button" class="icon-btn small" data-open-ctx="${m.id}" title="Ещё">${ico('more', 15)}</button>
           </div>` : ''}
         </div>
-      `);
+      ` });
     }
 
-    list.innerHTML = htmlParts.join('');
+    patchMessageNodes(list, htmlParts);
+    if (state.activeAudio && !state.activeAudio.playerEl.isConnected) { state.activeAudio.audio.pause(); state.activeAudio = null; }
     if (scrollToBottom) {
       const sc = $('#messages-scroll');
       sc.scrollTop = sc.scrollHeight;
     }
+    updateScrollBottomControl();
   }
 
   function jumpToMessage(msgId) {
@@ -1710,6 +1851,7 @@
     const input = $('#message-input');
     const content = input.value.trim();
     if (!content) return;
+    if (!navigator.onLine) { saveCurrentDraft(); toast('Нет сети. Сообщение сохранено в черновике.', 'info'); return; }
 
     $('#emoji-picker').classList.add('hidden');
     closeMentionPopover();
@@ -1718,19 +1860,36 @@
     const isCurrent = capturePrivateState();
     if (state.editingMsg) {
       const editTarget = state.editingMsg;
-      const oldContent = editTarget.content;
+      const original = { ...editTarget };
+      const optimisticStamp = Date.now();
       editTarget.content = content;
-      editTarget.editedAt = Date.now();
+      editTarget.editedAt = optimisticStamp;
       state.editingMsg = null;
       updateComposerContext();
-      input.value = ''; autoResizeTextarea(input); toggleSendVoiceButton();
+      input.value = state.drafts[chatId] || '';
+      autoResizeTextarea(input); toggleSendVoiceButton();
       renderMessages(false);
       try {
-        await api(`/api/messages/${editTarget.id}`, { method: 'PATCH', body: { content } });
+        const res = await api(`/api/messages/${editTarget.id}`, { method: 'PATCH', body: { content } });
+        if (!isCurrent()) return;
+        const cached = state.messageCache.get(chatId);
+        if (cached && res.message) cached.messages = mergeMessageRows(cached.messages, [res.message]);
+        if (state.activeChatId === chatId && !state.searchMode && res.message) {
+          state.messages = mergeMessageRows(state.messages, [res.message]);
+          renderMessages(false);
+        }
       } catch (err) {
         if (!isCurrent()) return;
-        editTarget.content = oldContent;
-        renderMessages(false);
+        // Don't roll back a later edit or a server update.
+        if (editTarget.editedAt === optimisticStamp && editTarget.content === content) Object.assign(editTarget, original);
+        if (state.activeChatId === chatId && !state.searchMode) {
+          renderMessages(false);
+          input.value = [content, input.value].filter(Boolean).join('\n\n');
+          autoResizeTextarea(input); toggleSendVoiceButton(); saveCurrentDraft();
+        } else {
+          state.drafts[chatId] = [content, state.drafts[chatId]].filter(Boolean).join('\n\n');
+          saveDrafts();
+        }
         toast(err.message, 'error');
       }
       return;
@@ -1790,24 +1949,22 @@
         body: { content, replyToId: replySnapshot?.id || null },
       });
       if (!isCurrent()) return;
-      if (state.activeChatId !== chatId || state.searchMode) {
-        const cached = state.messageCache.get(chatId);
-        if (cached) cached.messages = cached.messages.map(message => message.id === tempId && res.message ? res.message : message);
-        return;
+      if (!res.message?.id) throw Error('Сервер не подтвердил отправку сообщения');
+      const cached = state.messageCache.get(chatId);
+      if (cached) cached.messages = acknowledgeMessage(cached.messages, tempId, res.message);
+      const summary = state.chats.find(c => c.id === chatId);
+      if (summary?.lastMessage?.id === tempId) {
+        summary.lastMessage = { ...summary.lastMessage, id: res.message.id, createdAt: res.message.createdAt };
+        summary.updatedAt = res.message.createdAt;
+        sortChats(); renderChatList();
       }
-      const idx = state.messages.findIndex((m) => m.id === tempId);
-      if (idx !== -1 && res.message) {
-        if (state.messages.some((m) => m.id === res.message.id)) {
-          state.messages.splice(idx, 1);
-        } else {
-          state.messages[idx] = res.message;
-        }
-        renderMessages(false);
-      }
+      if (state.activeChatId !== chatId || state.searchMode) return;
+      state.messages = acknowledgeMessage(state.messages, tempId, res.message);
+      renderMessages(false);
     } catch (err) {
       if (!isCurrent()) return;
       if (state.activeChatId !== chatId || state.searchMode) {
-        if (!state.drafts[chatId]) { state.drafts[chatId] = content; saveDrafts(); }
+        state.drafts[chatId] = [content, state.drafts[chatId]].filter(Boolean).join('\n\n'); saveDrafts();
         const cached = state.messageCache.get(chatId);
         if (cached) cached.messages = cached.messages.filter(message => message.id !== tempId);
         renderChatList();
@@ -1815,20 +1972,25 @@
         return;
       }
       state.messages = state.messages.filter((m) => m.id !== tempId);
-      if (state.activeChatId === chatId && !input.value.trim()) {
-        input.value = content;
+      if (state.activeChatId === chatId) {
+        input.value = [content, input.value].filter(Boolean).join('\n\n');
         autoResizeTextarea(input);
         toggleSendVoiceButton();
         saveCurrentDraft();
       }
       renderMessages(false);
       toast(err.message, 'error');
+      loadChats().catch(() => {});
     }
   }
 
   async function toggleReactionOptimistic(msgId, emoji) {
     const msg = state.messages.find((m) => String(m.id) === String(msgId));
-    if (!msg || msg.pending) return;
+    if (!msg || msg.pending || appLocked || !state.user || state.reactionPending.has(String(msgId))) return;
+    const isCurrent = capturePrivateState();
+    const chatId = state.activeChatId;
+    const key = String(msgId);
+    state.reactionPending.add(key);
     msg.reactions = msg.reactions || [];
     const previousReactions = msg.reactions.map((r) => ({ ...r }));
     const existing = msg.reactions.find((r) => r.emoji === emoji);
@@ -1849,10 +2011,12 @@
     try {
       await api(`/api/messages/${msgId}/reactions`, { method: 'POST', body: { emoji } });
     } catch (err) {
-      msg.reactions = previousReactions;
-      renderMessages(false);
-      toast(err.message || 'Не удалось сохранить реакцию', 'error');
-    }
+      if (isCurrent()) {
+        msg.reactions = previousReactions;
+        if (state.activeChatId === chatId) renderMessages(false);
+        toast(err.message || 'Не удалось сохранить реакцию', 'error');
+      }
+    } finally { if (isCurrent()) state.reactionPending.delete(key); }
   }
 
   // ==================== @MENTIONS AUTOCOMPLETE & EMOJI PICKER ====================
@@ -2976,6 +3140,9 @@
     handledLiveMessageIds.clear();
     notifiedMessageIds.clear();
     state.chatMessagesReady = false;
+    state.syncCursor = null;
+    state.newBelowCount = 0;
+    state.reactionPending.clear();
     state.chats = [];
     state.activeChatMembers = [];
     state.activeChatId = null;
@@ -3322,18 +3489,23 @@
   $('#btn-load-older').addEventListener('click', async () => {
     if (state.loadingOlder || !state.hasMoreMessages || state.messages.length === 0) return;
     state.loadingOlder = true;
-    try { await loadMessages(state.activeChatId, { before: state.messages[0].id }); } finally { state.loadingOlder = false; }
+    const isCurrent = capturePrivateState();
+    const token = state.chatOpenToken;
+    const first = state.messages.find(m => serverMessageId(m.id));
+    try { if (first) await loadMessages(state.activeChatId, { before: first.id }); }
+    catch (error) { if (isCurrent() && token === state.chatOpenToken) toast(error.message || 'Не удалось загрузить историю', 'error'); }
+    finally { if (isCurrent() && token === state.chatOpenToken) state.loadingOlder = false; }
   });
   $('#messages-scroll').addEventListener('scroll', () => {
     const sc = $('#messages-scroll');
     if (sc.scrollTop < 60 && state.hasMoreMessages && !state.loadingOlder && !state.searchMode) $('#btn-load-older').click();
-    $('#btn-scroll-bottom')?.classList.toggle('hidden', (sc.scrollHeight - sc.scrollTop - sc.clientHeight) < 260);
+    updateScrollBottomControl();
     if (isViewingChat(state.activeChatId) && isNearChatBottom() && getActiveChat()?.unreadCount > 0) {
       const last = state.messages.filter(m => !m.pending && Number.isSafeInteger(Number(m.id))).at(-1);
       if (last) void markChatRead(state.activeChatId, last.id);
     }
   });
-  $('#btn-scroll-bottom')?.addEventListener('click', () => { const sc = $('#messages-scroll'); sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' }); });
+  $('#btn-scroll-bottom')?.addEventListener('click', () => { const sc = $('#messages-scroll'); sc.scrollTo({ top: sc.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); });
 
   let messagePointerGesture = null;
 
@@ -3482,7 +3654,7 @@
     const act = e.target.closest('[data-ctx-act]')?.dataset.ctxAct;
     if (act === 'reply') { state.replyTo = msg; state.editingMsg = null; updateComposerContext(); $('#message-input').focus(); }
     else if (act === 'info') { openMessageInfoModal(msg.id); }
-    else if (act === 'edit') { state.editingMsg = msg; state.replyTo = null; updateComposerContext(); $('#message-input').value = msg.content; autoResizeTextarea($('#message-input')); toggleSendVoiceButton(); $('#message-input').focus(); }
+    else if (act === 'edit') { saveCurrentDraft(); state.editingMsg = msg; state.replyTo = null; updateComposerContext(); $('#message-input').value = msg.content; autoResizeTextarea($('#message-input')); toggleSendVoiceButton(); $('#message-input').focus(); }
     else if (act === 'copy') { navigator.clipboard?.writeText(msg.content).then(() => toast('Скопировано', 'success')); }
     else if (act === 'forward') { openForwardModal(msg); }
     else if (act === 'pin') { await api(`/api/chats/${state.activeChatId}/pin`, { method: 'POST', body: { messageId: msg.id } }).catch((err) => toast(err.message, 'error')); }
@@ -3518,7 +3690,7 @@
   });
   $('#emoji-grid').addEventListener('click', (e) => { const c = e.target.closest('[data-ins-emoji]'); if (c) insertAtCursor(msgInput, c.dataset.insEmoji); });
   $('#btn-send-msg').addEventListener('click', sendCurrentMessage);
-  $('#composer-context-cancel').addEventListener('click', () => { state.replyTo = null; if (state.editingMsg) { state.editingMsg = null; msgInput.value = state.drafts[state.activeChatId] || ''; toggleSendVoiceButton(); } updateComposerContext(); });
+  $('#composer-context-cancel').addEventListener('click', () => { state.replyTo = null; if (state.editingMsg) { state.editingMsg = null; msgInput.value = state.drafts[state.activeChatId] || ''; autoResizeTextarea(msgInput); toggleSendVoiceButton(); } updateComposerContext(); });
   $('#btn-attach-media').addEventListener('click', () => $('#media-upload-input').click());
   $('#media-upload-input').addEventListener('change', async (e) => {
     const files = Array.from(e.target.files || []);

@@ -209,3 +209,89 @@ test('signed URL response from a previous session is discarded and cannot repopu
   release({data:[{path:'chat_1/file',signedUrl:'old-session-url'}]});
   assert.equal((await response).size,0);assert.equal(c.signedStorageUrlCache.size,0);
 });
+
+const syncStart=app.indexOf('  function serverMessageId('),syncEnd=app.indexOf('  function markLiveMessageHandled(',syncStart);
+function syncFixture(){const c={};vm.runInNewContext(app.slice(syncStart,syncEnd),c);return c;}
+test('out-of-order deliveries merge in server ID order without duplicates',()=>{
+  const c=syncFixture(),rows=c.mergeMessageRows([{id:9},{id:2},{id:'tmp_1',createdAt:100}],[{id:5},{id:'9',content:'updated'}]);
+  assert.equal(Array.from(rows,r=>String(r.id)).join(','),'2,5,9,tmp_1');
+  assert.equal(rows[2].content,'updated');
+});
+test('exact acknowledgement preserves a different pending send with identical text',()=>{
+  const c=syncFixture(),rows=c.acknowledgeMessage([{id:'tmp_a',content:'same'},{id:'tmp_b',content:'same'},{id:20,content:'same'}],'tmp_b',{id:20,content:'same'});
+  assert.equal(Array.from(rows,r=>String(r.id)).join(','),'20,tmp_a');
+});
+test('late event cannot replace a newer chat preview',()=>{
+  const c=syncFixture();
+  assert.equal(c.isNewerPreview({id:42},{id:41}),false);
+  assert.equal(c.isNewerPreview({id:42},{id:43}),true);
+  assert.equal(c.isNewerPreview({id:'tmp_a',createdAt:100},{id:43,createdAt:90}),false);
+});
+test('merge invariant across 100 deterministic shuffled streams and repeated deliveries',()=>{
+  const c=syncFixture();
+  for(let seed=1;seed<=100;seed++){
+    let random=seed,rows=[],input=Array.from({length:80},(_,i)=>({id:i+1}));
+    for(let i=input.length-1;i>0;i--){random=(random*1664525+1013904223)>>>0;const j=random%(i+1);[input[i],input[j]]=[input[j],input[i]];}
+    for(let i=0;i<input.length;i+=7)rows=c.mergeMessageRows(rows,input.slice(i,i+7).concat(input.slice(Math.max(0,i-2),i)));
+    assert.equal(Array.from(rows,r=>r.id).join(','),Array.from({length:80},(_,i)=>i+1).join(','));
+  }
+});
+test('incremental recovery advances only the server response cursor, not the largest realtime ID',async()=>{
+  const c=syncFixture(),start=app.indexOf('  async function pollNewChatMessages('),end=app.indexOf('  async function pollLiveState(',start);
+  Object.assign(c,{state:{user:{id:'u'},chatMessagesReady:true,activeChatId:2,activeSection:'chats',searchMode:false,chatOpenToken:1,syncCursor:10,messages:[{id:10},{id:100}],messageCache:new Map()},appLocked:false,liveMessageSyncInFlight:false,navigator:{onLine:true},document:{visibilityState:'visible'},capturePrivateState:()=>()=>true,messageLoadGeneration:1,isViewingChat:()=>false,isNearChatBottom:()=>false,renderChatList(){},updateNavBadges(){},renderMessages(){},console});
+  let url;c.api=async u=>{url=u;return{messages:[{id:11},{id:12}]};};
+  c.applyIncomingBatch=(_,rows)=>{c.state.messages=c.mergeMessageRows(c.state.messages,rows);};
+  vm.runInNewContext(app.slice(start,end),c);
+  await c.pollNewChatMessages();
+  assert.match(url,/after=10&limit=30/);
+  assert.equal(c.state.syncCursor,12);
+  assert.equal(Array.from(c.state.messages,r=>r.id).join(','),'10,11,12,100');
+});
+
+test('stale snapshots cannot revert newer edits or resurrect deleted messages',()=>{
+  const c=syncFixture();
+  const edited={id:1,content:'new',editedAt:200};
+  assert.equal(c.reconcileSnapshotMessage(edited,{id:1,content:'old',editedAt:100}),edited);
+  const deleted={id:1,content:'',deleted:true};
+  assert.equal(c.reconcileSnapshotMessage(deleted,{id:1,content:'old',deleted:false}),deleted);
+  assert.equal(c.reconcileSnapshotMessage(edited,{id:1,content:'',deleted:true}).deleted,true);
+});
+test('pending optimistic reaction survives a stale snapshot until its request completes',()=>{
+  const c=syncFixture(),current={id:1,reactions:[{emoji:'👍',count:1}]};
+  assert.equal(c.reconcileSnapshotMessage(current,{id:1,reactions:[]},true),current);
+  assert.equal(c.reconcileSnapshotMessage(current,{id:1,reactions:[]},false).reactions.length,0);
+});
+test('batch merge of 1000 shuffled messages preserves every ID and pending row',()=>{
+  const c=syncFixture(),incoming=Array.from({length:1000},(_,i)=>({id:1000-i}));
+  const merged=c.mergeMessageRows([{id:500},{id:'tmp_x',createdAt:1}],incoming);
+  assert.equal(merged.length,1001);assert.equal(merged[999].id,1000);assert.equal(merged[1000].id,'tmp_x');
+  assert.equal(Array.from(merged.slice(0,1000),m=>m.id).every((id,i)=>id===i+1),true);
+});
+
+test('inactive chat cache receives mutations without touching the active conversation',()=>{
+  const start=app.indexOf('  function applyMessageMutation('),end=app.indexOf('  function handleRealtimeEvent(',start);
+  let renders=0;
+  const c={state:{activeChatId:1,messages:[{id:1,content:'active'}],messageCache:new Map([[2,{messages:[{id:20,content:'old'}]}]])},renderMessages:()=>renders++};
+  vm.runInNewContext(app.slice(start,end),c);
+  c.applyMessageMutation(2,20,row=>({...row,content:'updated'}));
+  assert.equal(c.state.messageCache.get(2).messages[0].content,'updated');
+  assert.equal(c.state.messages[0].content,'active');
+  assert.equal(renders,0);
+});
+test('mutation in search updates both result and independently cached normal history',()=>{
+  const start=app.indexOf('  function applyMessageMutation('),end=app.indexOf('  function handleRealtimeEvent(',start);
+  let renders=0;
+  const c={state:{activeChatId:2,searchMode:true,messages:[{id:20,content:'old'}],messageCache:new Map([[2,{messages:[{id:19,content:'previous'},{id:20,content:'old'}]}]])},renderMessages:()=>renders++};
+  vm.runInNewContext(app.slice(start,end),c);
+  c.applyMessageMutation(2,20,row=>({...row,deleted:true,content:''}));
+  assert.equal(c.state.messages[0].deleted,true);
+  assert.equal(c.state.messageCache.get(2).messages[1].deleted,true);
+  assert.equal(c.state.messageCache.get(2).messages[0].content,'previous');
+  assert.equal(renders,1);
+});
+test('reopened history snapshot cannot revive a deleted cache row or regress a confirmed edit',()=>{
+  const c=syncFixture(),cached=[{id:1,content:'',deleted:true},{id:2,content:'new',editedAt:200}];
+  const rows=c.mergeHistorySnapshot(cached,[{id:1,content:'old',deleted:false},{id:2,content:'old',editedAt:100},{id:3,content:'fresh'}],new Set());
+  assert.equal(rows[0].deleted,true);assert.equal(rows[0].content,'');
+  assert.equal(rows[1].content,'new');assert.equal(rows[2].id,3);
+});

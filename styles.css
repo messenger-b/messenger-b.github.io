@@ -1117,3 +1117,10 @@ body.compact .chat-item .avatar { width: 38px; height: 38px; font-size: 14px; }
 }
 
 [data-accent="indigo"] { --on-accent: #000; }
+
+/* Preserve readable long messages and keyboard access to row actions. */
+.msg-row:focus-within .msg-hover-actions { opacity: 1; pointer-events: auto; }
+.msg-image { max-inline-size: 100%; }
+.msg-text { min-inline-size: 0; overflow-wrap: anywhere; }
+
+.new-below-badge { position:absolute; inset:-8px -6px auto auto; min-width:22px; height:22px; padding:0 6px; border-radius:999px; background:var(--accent); color:var(--on-accent); font-size:11px; font-weight:750; display:grid; place-items:center; box-shadow:0 2px 6px var(--bg-app); border:2px solid var(--bg-sidebar); }
