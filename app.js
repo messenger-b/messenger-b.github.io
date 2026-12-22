@@ -1632,7 +1632,8 @@
 
   async function sendCurrentMessage() {
     const chatId = state.activeChatId;
-    if (!chatId || !state.user || appLocked || state.searchMode) return;
+    if (!chatId || !state.user || appLocked) return;
+    if (state.searchMode) { toast('Закройте поиск сообщений перед отправкой.', 'info'); return; }
     const input = $('#message-input');
     const content = input.value.trim();
     if (!content) return;

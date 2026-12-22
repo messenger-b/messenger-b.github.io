@@ -7,7 +7,7 @@
 - Supabase: Messenger B (`snpdhynodoetuknfvpob`)
 - Точный развёрнутый SHA проверяйте в GitHub Pages deployment.
 
-## Клиентская версия 20261223.4
+## Клиентская версия 20261223.5
 - Alce удалён из навигации, HTML, CSS, JS, клиентских API и polling по решению владельца от 23.12.2026.
 - PWA: строгие ключи кэша, изоляция OAuth, обновление версии ресурсов, исправление Push-обработчиков.
 - Realtime: последовательное удаление старых каналов, игнорирование устаревших событий.
@@ -18,7 +18,7 @@
 ```sh
 node --test scripts/*.test.mjs
 ```
-Синтаксис JS и клиентские тесты запускаются в GitHub Actions. Unit/VM tests не подтверждают фактическую доставку Push, сетевую latency или физический Android/iOS QA.
+Синтаксис JS, клиентские тесты и изолированный Chrome browser smoke запускаются в GitHub Actions. Browser smoke подставляет синтетический API и не обращается к production. Unit/VM tests не подтверждают фактическую доставку Push, сетевую latency или физический Android/iOS QA.
 
 ## Безопасность и эксплуатация
 - `messenger-files` остаётся private. Не менять Storage на Public.
