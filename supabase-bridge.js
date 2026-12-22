@@ -77,6 +77,8 @@
   const nativeFetch = window.fetch.bind(window);
   let wsEmit = () => {};
   let realtimeChannel = null;
+  let realtimeGeneration = 0;
+  let realtimeRemoval = Promise.resolve();
 
   let cachedProfile = null;
   let cachedProfileAt = 0;
@@ -594,139 +596,11 @@
     }).catch(() => {});
   };
 
-  window.__cloudConnectRealtime = async (onEvent, onBanner) => {
-    wsEmit = onEvent;
-    if (realtimeChannel) {
-      try { sb.removeChannel(realtimeChannel); } catch {}
-    }
-    const me = await getCurrentProfile();
-    const myId = me?.id || 'anon';
-
-    realtimeChannel = sb.channel('messenger-b-live-v9', {
-      config: { presence: { key: myId }, broadcast: { self: false } },
-    })
-      .on('presence', { event: 'sync' }, () => {
-        const stateObj = realtimeChannel.presenceState();
-        const nextOnlineIds = new Set(Object.keys(stateObj || {}));
-        for (const id of onlinePresenceIds) if (!nextOnlineIds.has(id)) offlinePresenceIds.add(id);
-        for (const id of nextOnlineIds) offlinePresenceIds.delete(id);
-        presenceReady = true;
-        onlinePresenceIds = nextOnlineIds;
-        wsEmit('presence:sync', { onlineIds: Array.from(onlinePresenceIds) });
-      })
-      .on('presence', { event: 'leave' }, ({ key }) => {
-        if (key) {
-          onlinePresenceIds.delete(key);
-          offlinePresenceIds.add(key);
-          wsEmit('presence:update', { userId: key, online: false, lastSeen: Date.now() });
-        }
-      })
-      .on('presence', { event: 'join' }, ({ key }) => {
-        if (key) {
-          offlinePresenceIds.delete(key);
-          onlinePresenceIds.add(key);
-          wsEmit('presence:update', { userId: key, online: true, lastSeen: Date.now() });
-        }
-      })
-      .on('broadcast', { event: 'activity' }, ({ payload }) => {
-        if (!payload || !payload.chatId || payload.userId === myId) return;
-        wsEmit('activity:update', payload);
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, async (payload) => {
-        const cur = await getCurrentProfile();
-        if (!cur) return;
-        const [enriched] = await enrichMessages([payload.new], cur.id);
-        if (enriched) wsEmit('message:new', { chatId: enriched.chatId, message: enriched });
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages' }, async (payload) => {
-        const cur = await getCurrentProfile();
-        if (!cur) return;
-        if (payload.new.deleted_at) {
-          wsEmit('message:deleted', { chatId: payload.new.chat_id, messageId: payload.new.id });
-        } else {
-          const [enriched] = await enrichMessages([payload.new], cur.id);
-          if (enriched) wsEmit('message:updated', { chatId: enriched.chatId, message: enriched });
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'message_reactions' }, async (payload) => {
-        const msgId = payload.new?.message_id || payload.old?.message_id;
-        if (!msgId) return;
-        const cur = await getCurrentProfile();
-        if (!cur) return;
-        const { data: msg } = await sb.from('messages').select('*').eq('id', msgId).maybeSingle();
-        if (!msg) return;
-        const [enriched] = await enrichMessages([msg], cur.id);
-        if (enriched) wsEmit('message:reaction', { chatId: msg.chat_id, messageId: msgId, reactions: enriched.reactions });
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'polls' }, async (payload) => {
-        const messageId = payload.new?.message_id;
-        if (!messageId) return;
-        const cur = await getCurrentProfile();
-        if (!cur) return;
-        const { data: message, error } = await sb.from('messages').select('*').eq('id', messageId).maybeSingle();
-        if (error || !message) return;
-        const [enriched] = await enrichMessages([message], cur.id);
-        if (enriched) wsEmit('message:updated', { chatId: enriched.chatId, message: enriched });
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'chat_members' }, (payload) => {
-        const row = payload.new;
-        if (row && row.chat_id && row.last_read_message_id) {
-          wsEmit('chat:read', {
-            chatId: Number(row.chat_id),
-            userId: row.user_id,
-            lastReadMessageId: Number(row.last_read_message_id),
-          });
-        }
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_members' }, () => wsEmit('user:updated', {}))
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'chat_members' }, () => wsEmit('user:updated', {}))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships' }, () => wsEmit('friends:updated', {}))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'schedule_items' }, () => wsEmit('schedule:updated', {}))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'homework_items' }, () => wsEmit('homework:updated', {}))
-      .subscribe(async (status) => {
-        if (status === 'SUBSCRIBED') {
-          onBanner(false);
-          if (me?.id) {
-            await realtimeChannel.track({ userId: me.id, onlineAt: Date.now() }).catch(() => {});
-          }
-        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          presenceReady = false;
-          onlinePresenceIds.clear();
-          offlinePresenceIds.clear();
-          wsEmit('presence:sync', { onlineIds: [] });
-          onBanner(true, 'Переподключение к облаку...');
-        }
-      });
-
-    const markOfflineNow = () => {
-      if (realtimeChannel) {
-        try { realtimeChannel.untrack(); } catch {}
-      }
-      if (me?.id) {
-        sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', me.id).then(() => {});
-      }
-    };
-    window.removeEventListener('pagehide', window.__mbPageHide);
-    window.__mbPageHide = markOfflineNow;
-    window.addEventListener('pagehide', markOfflineNow);
-
-    document.removeEventListener('visibilitychange', window.__mbVisChange);
-    window.__mbVisChange = () => {
-      if (document.visibilityState === 'visible' && realtimeChannel && me?.id) {
-        realtimeChannel.track({ userId: me.id, onlineAt: Date.now() }).catch(() => {});
-      }
-    };
-    document.addEventListener('visibilitychange', window.__mbVisChange);
-
-    if (window.__mbPresenceHeartbeat) clearInterval(window.__mbPresenceHeartbeat);
-    window.__mbPresenceHeartbeat = setInterval(() => {
-      if (me?.id && document.visibilityState !== 'prerender') {
-        sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', me.id).then(() => {});
-      }
-    }, 12_000);
-  };
-
-  window.__cloudDisconnectRealtime = async () => {
+  // Invalidate the previous generation synchronously, then serialize channel
+  // removal. Concurrent reconnects must never reuse or emit from an old channel.
+  function retireRealtimeChannel() {
+    const channel = realtimeChannel;
+    realtimeChannel = null;
     wsEmit = () => {};
     presenceReady = false;
     onlinePresenceIds.clear();
@@ -743,13 +617,199 @@
       window.removeEventListener('pagehide', window.__mbPageHide);
       window.__mbPageHide = null;
     }
-    if (realtimeChannel) {
-      const channel = realtimeChannel;
-      realtimeChannel = null;
-      try { await sb.removeChannel(channel); } catch (error) {
-        console.warn('[Realtime] Не удалось корректно отключить канал:', error?.message || error);
-      }
+    if (channel) {
+      realtimeRemoval = realtimeRemoval.then(async () => {
+        try {
+          await sb.removeChannel(channel);
+        } catch (error) {
+          console.warn('[Realtime] Не удалось корректно отключить канал:', error?.message || error);
+        }
+      });
     }
+    return realtimeRemoval;
+  }
+
+  window.__cloudConnectRealtime = async (onEvent, onBanner) => {
+    const generation = ++realtimeGeneration;
+    await retireRealtimeChannel();
+    if (generation !== realtimeGeneration) return;
+    let me;
+    try {
+      me = await getCurrentProfile();
+    } catch (error) {
+      if (generation === realtimeGeneration) onBanner(true, 'Не удалось подключиться к облаку...');
+      return;
+    }
+    if (generation !== realtimeGeneration) return;
+    if (!me?.id) {
+      onBanner(true, 'Не удалось получить профиль для подключения...');
+      return;
+    }
+    const myId = me.id;
+    const channel = sb.channel('messenger-b-live-v9', {
+      config: { presence: { key: myId }, broadcast: { self: false } },
+    });
+    realtimeChannel = channel;
+    const isCurrent = () => generation === realtimeGeneration && realtimeChannel === channel;
+    const emit = (...args) => { if (isCurrent()) onEvent(...args); };
+    wsEmit = emit;
+
+    // Protect both the start and the completion of asynchronous handlers.
+    const scoped = {
+      on(type, filter, handler) {
+        channel.on(type, filter, (...args) => {
+          if (!isCurrent()) return;
+          try {
+            const result = handler(...args);
+            if (result && typeof result.catch === 'function') {
+              result.catch(error => {
+                if (isCurrent()) console.warn('[Realtime] Ошибка обработчика:', error?.message || error);
+              });
+            }
+          } catch (error) {
+            if (isCurrent()) console.warn('[Realtime] Ошибка обработчика:', error?.message || error);
+          }
+        });
+        return scoped;
+      },
+      subscribe(handler) {
+        channel.subscribe((status) => {
+          if (!isCurrent()) return;
+          Promise.resolve(handler(status)).catch(error => {
+            if (isCurrent()) console.warn('[Realtime] Ошибка подписки:', error?.message || error);
+          });
+        });
+      },
+    };
+    scoped
+      .on('presence', { event: 'sync' }, () => {
+        if (!isCurrent()) return;
+        const stateObj = channel.presenceState();
+        const nextOnlineIds = new Set(Object.keys(stateObj || {}));
+        for (const id of onlinePresenceIds) if (!nextOnlineIds.has(id)) offlinePresenceIds.add(id);
+        for (const id of nextOnlineIds) offlinePresenceIds.delete(id);
+        presenceReady = true;
+        onlinePresenceIds = nextOnlineIds;
+        emit('presence:sync', { onlineIds: Array.from(onlinePresenceIds) });
+      })
+      .on('presence', { event: 'leave' }, ({ key }) => {
+        if (!isCurrent()) return;
+        if (key) {
+          onlinePresenceIds.delete(key);
+          offlinePresenceIds.add(key);
+          emit('presence:update', { userId: key, online: false, lastSeen: Date.now() });
+        }
+      })
+      .on('presence', { event: 'join' }, ({ key }) => {
+        if (!isCurrent()) return;
+        if (key) {
+          offlinePresenceIds.delete(key);
+          onlinePresenceIds.add(key);
+          emit('presence:update', { userId: key, online: true, lastSeen: Date.now() });
+        }
+      })
+      .on('broadcast', { event: 'activity' }, ({ payload }) => {
+        if (!isCurrent()) return;
+        if (!payload || !payload.chatId || payload.userId === myId) return;
+        emit('activity:update', payload);
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, async (payload) => {
+        if (!isCurrent()) return;
+        const cur = await getCurrentProfile();
+        if (!isCurrent() || cur?.id !== myId) return;
+        const [enriched] = await enrichMessages([payload.new], cur.id);
+        if (enriched) emit('message:new', { chatId: enriched.chatId, message: enriched });
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages' }, async (payload) => {
+        if (!isCurrent()) return;
+        const cur = await getCurrentProfile();
+        if (!isCurrent() || cur?.id !== myId) return;
+        if (payload.new.deleted_at) {
+          emit('message:deleted', { chatId: payload.new.chat_id, messageId: payload.new.id });
+        } else {
+          const [enriched] = await enrichMessages([payload.new], cur.id);
+          if (enriched) emit('message:updated', { chatId: enriched.chatId, message: enriched });
+        }
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'message_reactions' }, async (payload) => {
+        if (!isCurrent()) return;
+        const msgId = payload.new?.message_id || payload.old?.message_id;
+        if (!msgId) return;
+        const cur = await getCurrentProfile();
+        if (!isCurrent() || cur?.id !== myId) return;
+        const { data: msg } = await sb.from('messages').select('*').eq('id', msgId).maybeSingle();
+        if (!isCurrent() || !msg) return;
+        const [enriched] = await enrichMessages([msg], cur.id);
+        if (enriched) emit('message:reaction', { chatId: msg.chat_id, messageId: msgId, reactions: enriched.reactions });
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'polls' }, async (payload) => {
+        if (!isCurrent()) return;
+        const messageId = payload.new?.message_id;
+        if (!messageId) return;
+        const cur = await getCurrentProfile();
+        if (!isCurrent() || cur?.id !== myId) return;
+        const { data: message, error } = await sb.from('messages').select('*').eq('id', messageId).maybeSingle();
+        if (!isCurrent() || error || !message) return;
+        const [enriched] = await enrichMessages([message], cur.id);
+        if (enriched) emit('message:updated', { chatId: enriched.chatId, message: enriched });
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'chat_members' }, (payload) => {
+        if (!isCurrent()) return;
+        const row = payload.new;
+        if (row && row.chat_id && row.last_read_message_id) {
+          emit('chat:read', {
+            chatId: Number(row.chat_id),
+            userId: row.user_id,
+            lastReadMessageId: Number(row.last_read_message_id),
+          });
+        }
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_members' }, () => emit('user:updated', {}))
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'chat_members' }, () => emit('user:updated', {}))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships' }, () => emit('friends:updated', {}))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'schedule_items' }, () => emit('schedule:updated', {}))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'homework_items' }, () => emit('homework:updated', {}))
+      .subscribe(async (status) => {
+        if (!isCurrent()) return;
+        if (status === 'SUBSCRIBED') {
+          onBanner(false);
+          if (me?.id) {
+            await channel.track({ userId: me.id, onlineAt: Date.now() }).catch(() => {});
+          }
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          presenceReady = false;
+          onlinePresenceIds.clear();
+          offlinePresenceIds.clear();
+          emit('presence:sync', { onlineIds: [] });
+          onBanner(true, 'Переподключение к облаку...');
+        }
+      });
+
+    const markOfflineNow = () => {
+      if (!isCurrent()) return;
+      Promise.resolve(channel.untrack()).catch(() => {});
+      sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', myId).then(() => {});
+    };
+    window.__mbPageHide = markOfflineNow;
+    window.addEventListener('pagehide', markOfflineNow);
+
+    window.__mbVisChange = () => {
+      if (isCurrent() && document.visibilityState === 'visible') {
+        channel.track({ userId: myId, onlineAt: Date.now() }).catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', window.__mbVisChange);
+
+    window.__mbPresenceHeartbeat = setInterval(() => {
+      if (isCurrent() && document.visibilityState !== 'prerender') {
+        sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', myId).then(() => {});
+      }
+    }, 12_000);
+  };
+
+  window.__cloudDisconnectRealtime = async () => {
+    ++realtimeGeneration;
+    await retireRealtimeChannel();
   };
 
   // ==================== FETCH INTERCEPTOR ====================
@@ -844,8 +904,8 @@
       }
 
       if (method === 'POST' && pathname === '/api/auth/logout') {
-        if (realtimeChannel) { try { realtimeChannel.untrack(); } catch {} }
         const current = cachedProfile;
+        await window.__cloudDisconnectRealtime();
         if (current?.id) {
           const endpoints = [];
           try {

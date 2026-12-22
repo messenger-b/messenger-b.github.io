@@ -646,7 +646,13 @@
   function connectRealtime() {
     if (appLocked || !state.user) return;
     if (typeof window.__cloudConnectRealtime === 'function') {
-      window.__cloudConnectRealtime(handleRealtimeEvent, setConnectionBanner);
+      const userId = state.user.id;
+      window.__cloudConnectRealtime(handleRealtimeEvent, setConnectionBanner).catch(error => {
+        if (!appLocked && state.user?.id === userId) {
+          setConnectionBanner(true, 'Не удалось подключиться к облаку...');
+          console.warn('[Realtime] Ошибка подключения:', error?.message || error);
+        }
+      });
     }
   }
 
