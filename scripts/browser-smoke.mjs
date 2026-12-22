@@ -106,6 +106,8 @@ try{
     const id=++seq;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));
   });
   await call('Runtime.enable');await call('Page.enable');
+  await call('Page.bringToFront');
+  await call('Emulation.setFocusEmulationEnabled',{enabled:true});
   const ev=async expression=>{
     const result=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
     if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);
@@ -120,12 +122,17 @@ try{
   await wait('document.querySelector("#app-shell")&&!document.querySelector("#app-shell").classList.contains("hidden")&&document.querySelectorAll(".chat-item").length===2','desktop boot and chat list');
   await wait('document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")','desktop message history');
   await check('!document.querySelector("[data-section=alce],#section-alce")&&document.querySelector(".chat-item").tagName==="BUTTON"','desktop navigation without retired module');
-  const shortcutHandled = await ev('!document.dispatchEvent(new KeyboardEvent("keydown",{key:"k",ctrlKey:true,bubbles:true,cancelable:true}))');
-  assert.equal(shortcutHandled,true,'Keyboard shortcut must consume Ctrl+K');
+  // Use real CDP input and an active emulated tab, not a document-only
+  // synthetic key event. Confirm ordinary focus works before shortcut testing.
+  await ev('document.querySelector("#chat-search-input").focus();true');
+  await wait('document.activeElement.id==="chat-search-input"','direct search focus');
+  await ev('document.querySelector("#message-input").focus();true');
+  await call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'k',code:'KeyK',modifiers:2,windowsVirtualKeyCode:75,nativeVirtualKeyCode:75});
+  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'k',code:'KeyK',modifiers:2,windowsVirtualKeyCode:75,nativeVirtualKeyCode:75});
   try {
     await wait('document.activeElement.id==="chat-search-input"','keyboard chat search shortcut');
   } catch (error) {
-    console.error('Shortcut diagnostics',await ev('JSON.stringify({active:document.activeElement.id,width:innerWidth,sidebar:getComputedStyle(document.querySelector("#chat-sidebar")).display,section:document.querySelector("#section-chats").className,app:document.querySelector("#app-shell").className,search:document.querySelector("#chat-search-input").getBoundingClientRect().toJSON()})'));
+    console.error('Shortcut diagnostics',await ev('JSON.stringify({active:document.activeElement.id,width:innerWidth,focused:document.hasFocus(),visibility:document.visibilityState,sidebar:getComputedStyle(document.querySelector("#chat-sidebar")).display,section:document.querySelector("#section-chats").className,app:document.querySelector("#app-shell").className})'));
     throw error;
   }
   await check('document.activeElement.id==="chat-search-input"','keyboard chat search shortcut');

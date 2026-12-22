@@ -151,7 +151,7 @@ button { cursor: pointer; border: none; background: none; }
 .icon-btn.small { width: 30px; height: 30px; border-radius: 8px; }
 .icon-btn.tiny { width: 24px; height: 24px; border-radius: 6px; }
 
-input[type="text"], input[type="email"], input[type="password"], input[type="date"], input[type="time"], input[type="number"], textarea, .select-input {
+input[type="text"], input[type="search"], input[type="email"], input[type="password"], input[type="date"], input[type="time"], input[type="number"], textarea, .select-input {
   width: 100%; background: var(--bg-input); border: 1px solid var(--border);
   border-radius: 12px; padding: 10px 13px; font-size: 14px; outline: none;
   transition: border-color .15s, box-shadow .15s;

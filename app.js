@@ -3166,9 +3166,10 @@
   document.addEventListener('keydown', (event) => {
     if (!state.user || appLocked || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
     event.preventDefault();
-    switchSection('chats');
+    if (state.activeSection !== 'chats') switchSection('chats');
     if ($('#app-shell').classList.contains('in-mobile-chat') && window.innerWidth <= 820) closeMobileChatView();
-    requestAnimationFrame(() => { if (!appLocked && state.user) $('#chat-search-input').focus({ preventScroll: true }); });
+    const search = $('#chat-search-input');
+    search.focus({ preventScroll: true });
   });
   $('#chat-folders').addEventListener('click', (e) => {
     const b = e.target.closest('.folder-pill'); if (!b) return;
