@@ -1424,6 +1424,7 @@
     try { navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_CHAT_NOTIFICATION', chatId: String(chatId) }); } catch {}
     state.activeChatId = Number(chatId);
     state.chatMessagesReady = false;
+    state.loadingOlder = false;
     state.replyTo = null; state.editingMsg = null; state.searchMode = false;
     $('#in-chat-search-bar').classList.add('hidden');
     $('#emoji-picker').classList.add('hidden');
@@ -1552,11 +1553,11 @@
     const data = await api(`/api/chats/${chatId}/messages?${params.toString()}`);
     if (!isCurrent() || Number(chatId) !== Number(state.activeChatId) || requestToken !== state.chatOpenToken || generation !== messageLoadGeneration || Boolean(q) !== state.searchMode) return;
     if (before) {
-      const sc = $('#messages-scroll'), prevH = sc.scrollHeight;
+      const sc = $('#messages-scroll'), prevH = sc.scrollHeight, prevTop = sc.scrollTop;
       state.messages = mergeMessageRows(data.messages || [], state.messages);
       state.hasMoreMessages = data.hasMore;
       renderMessages(false);
-      sc.scrollTop += sc.scrollHeight - prevH;
+      sc.scrollTop = prevTop + sc.scrollHeight - prevH;
     } else {
       const rows = data.messages || [];
       if (q) {
@@ -1590,6 +1591,7 @@
         const replacement = template.content.firstElementChild;
         replacement.dataset.renderKey = part.key;
         messageNodeMarkup.set(replacement, part.html);
+        if (!node && part.animate) replacement.classList.add('new-anim');
         if (node) {
           if (cursor === node) cursor = replacement;
           node.replaceWith(replacement);
@@ -1694,14 +1696,15 @@
       const checksHtml = isOut && !m.deleted
         ? `<span class="msg-checks">${m.pending ? ico('clock', 12) : (m.isRead ? ico('checkDouble', 14) : ico('check', 14))}</span>` : '';
 
-      const rowCls = `msg-row ${isOut ? 'out' : 'in'} group-${groupPosition} ${m.pending ? 'pending' : ''} ${m._isNew ? 'new-anim' : ''}`;
+      const animate = Boolean(m._isNew);
+      const rowCls = `msg-row ${isOut ? 'out' : 'in'} group-${groupPosition} ${m.pending ? 'pending' : ''}`;
       m._isNew = false;
       const avatarSlot = !isOut && isMultiUserChat
         ? (isGroupEnd ? renderAvatarHtml(m.sender, 'avatar-sm') : '<span class="msg-avatar-spacer" aria-hidden="true"></span>')
         : '';
       const metaVisibilityClass = isGroupEnd ? '' : 'group-meta-hidden';
 
-      htmlParts.push({ key: 'msg:' + m.id, html: `
+      htmlParts.push({ key: 'msg:' + m.id, animate, html: `
         <div class="${rowCls}" data-msg-id="${m.id}" data-sender-id="${escapeHtml(m.senderId || '')}">
           ${avatarSlot}
           <div class="msg-bubble ${m.deleted ? 'deleted' : ''}">
@@ -1715,7 +1718,7 @@
             <button type="button" class="icon-btn small" data-open-ctx="${m.id}" title="Ещё">${ico('more', 15)}</button>
           </div>` : ''}
         </div>
-      `.replace(' new-anim', '') });
+      ` });
     }
 
     patchMessageNodes(list, htmlParts);
@@ -3409,7 +3412,7 @@
     const first = state.messages.find(m => serverMessageId(m.id));
     try { if (first) await loadMessages(state.activeChatId, { before: first.id }); }
     catch (error) { if (isCurrent() && token === state.chatOpenToken) toast(error.message || 'Не удалось загрузить историю', 'error'); }
-    finally { if (isCurrent()) state.loadingOlder = false; }
+    finally { if (isCurrent() && token === state.chatOpenToken) state.loadingOlder = false; }
   });
   $('#messages-scroll').addEventListener('scroll', () => {
     const sc = $('#messages-scroll');

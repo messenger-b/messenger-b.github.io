@@ -19,10 +19,14 @@ const fixture = [
   'let settings={theme:"dark",accent:"blue",wallpaper:"tg-dots",fontSize:15,bubbleRadius:18,bubbleStyle:"classic",animationsEnabled:false,largeEmojis:true,compactMode:false,sendOnEnter:true,soundEnabled:false,desktopNotifications:false,hideNotifPreview:true,showLastSeen:"all",showTyping:true,allowDm:"all",allowGroupAdd:"class_friends",allowFriendRequests:"all",showReadReceipts:true,hasAppLockPin:new URLSearchParams(location.search).has("pin")};',
   'let chats=[{id:1,title:"Общий чат",type:"class",classId:1,canPost:true,canPin:true,memberCount:2,avatarColor:"#2AABEE",unreadCount:0,updatedAt:Date.now(),lastMessage:{id:1,content:"Тестовое сообщение",senderId:peer.id,createdAt:Date.now()}},{id:2,title:"Борис Тест",type:"dm",canPost:true,canPin:true,memberCount:2,otherUser:peer,unreadCount:2,updatedAt:Date.now()-1000}];',
   'function message(id,content,sender=peer,chatId=1){return {id,chatId,senderId:sender.id,sender,content,msgType:"text",createdAt:Date.now(),reactions:[],isRead:false,deleted:false,pending:false};}',
-  'let messages=[message(1,"Тестовое сообщение")], next=2;',
+  'const stress=new URLSearchParams(location.search).has("stress");',
+  'let messages=stress?Array.from({length:125},(_,i)=>message(i+1,"История "+(i+1),i%2?user:peer)): [message(1,"Тестовое сообщение")], next=stress?126:2;',
+  'let listener=null, plans=[], stats={posts:0,reads:[],after:[],before:[]};',
+  'function deliver(item){listener?.("message:new",{chatId:item.chatId,message:structuredClone(item)});}',
+  'window.__fixture={stats,plan:(...items)=>plans.push(...items),append:(count)=>{const added=Array.from({length:count},(_,i)=>message(next++,"Пропущенное "+(i+1)));messages.push(...added);deliver(added.at(-1));return added.map(x=>x.id);},emit:id=>{const m=messages.find(x=>x.id===id);if(m)deliver(m);},removeChat:id=>{chats=chats.filter(x=>x.id!==id);},offline:value=>{Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>!value});window.dispatchEvent(new Event(value?"offline":"online"));}};',
   'const native=window.fetch.bind(window);',
-  'window.__cloudConnectRealtime=async(onEvent,onBanner)=>{onBanner(false);};',
-  'window.__cloudDisconnectRealtime=async()=>{};',
+  'window.__cloudConnectRealtime=async(onEvent,onBanner)=>{listener=onEvent;onBanner(false);};',
+  'window.__cloudDisconnectRealtime=async()=>{listener=null;};',
   'window.__cloudSendActivity=()=>{};',
   'window.fetch=async (input,opts={})=>{',
   ' const url=new URL(typeof input==="string"?input:input.url,location.origin);',
@@ -40,13 +44,15 @@ const fixture = [
   ' if(path==="/api/settings/verify-pin")return out({valid:body.pin==="1234"});',
   ' if(path==="/api/settings"&&method==="PATCH"){settings={...settings,...body};return out({settings});}',
   ' if(/^\\/api\\/chats\\/\\d+\\/members$/.test(path))return out({members:[user,peer]});',
-  ' if(/^\\/api\\/chats\\/\\d+\\/read$/.test(path))return out({ok:true});',
+  ' if(/^\\/api\\/chats\\/\\d+\\/read$/.test(path)){stats.reads.push({chatId:Number(path.split("/")[3]),messageId:body.messageId});return out({ok:true});}',
   ' if(/^\\/api\\/chats\\/\\d+\\/messages$/.test(path)){',
   '  const id=Number(path.split("/")[3]);',
-  '  if(method==="POST"){const item=message(next++,body.content,user,id);messages.push(item);return out({message:item},201);}',
-  '  let rows=messages.filter(m=>m.chatId===id);if(url.searchParams.has("after"))rows=rows.filter(m=>m.id>Number(url.searchParams.get("after")));',
+  '  if(method==="POST"){stats.posts++;const plan=plans.shift()||{};if(plan.fail){await new Promise(r=>setTimeout(r,plan.delay||0));return out({error:"Синтетический отказ сети"},503);}const item=message(next++,body.content,user,id);messages.push(item);if(plan.emit)deliver(item);await new Promise(r=>setTimeout(r,plan.delay||0));return out({message:item},201);}',
+  '  const limit=Number(url.searchParams.get("limit"))||40;let rows=messages.filter(m=>m.chatId===id).sort((a,b)=>a.id-b.id);',
+  '  if(url.searchParams.has("after")){const after=Number(url.searchParams.get("after"));stats.after.push(after);rows=rows.filter(m=>m.id>after);return out({messages:rows.slice(0,limit),hasMore:false});}',
+  '  if(url.searchParams.has("before")){const before=Number(url.searchParams.get("before"));stats.before.push(before);rows=rows.filter(m=>m.id<before);}',
   '  if(url.searchParams.has("q"))rows=rows.filter(m=>m.content.includes(url.searchParams.get("q")));',
-  '  return out({messages:rows,hasMore:false});',
+  '  return out({messages:rows.slice(-limit),hasMore:!url.searchParams.has("q")&&rows.length>limit});',
   ' }',
   ' if(path.startsWith("/api/push/"))return out({enabled:false,subscriptions:0});',
   ' return out({error:"Fixture route not implemented: "+path},404);',
@@ -185,6 +191,63 @@ try{
   await click('#pin-unlock-form button[type=submit]');
   await wait('!document.querySelector("#app-shell").classList.contains("hidden")&&document.querySelectorAll(".chat-item").length===2','PIN unlock');
   await check('sessionStorage.getItem("mb_pin_unlocked")==="synthetic-alice"','PIN scoped to account');
+  // Real browser stress journey. The second participant and the network are simulated.
+  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+  await call('Page.navigate',{url:origin+'/?stress=1'});
+  await wait('document.querySelectorAll(".msg-row").length===40','initial history page');
+  await check('document.querySelector(".msg-row").dataset.msgId==="86"&&document.querySelector(".msg-row:last-child").dataset.msgId==="125"','initial 40 of 125 messages');
+  await ev('window.__row125=document.querySelector("[data-msg-id=\\\"125\\\"]");true');
+  await click('#btn-load-older');
+  await wait('document.querySelectorAll(".msg-row").length>=80','older page');
+  await check('document.querySelector(".msg-row").dataset.msgId==="46"&&window.__row125===document.querySelector("[data-msg-id=\\\"125\\\"]")','pagination preserves existing DOM node');
+  await click('#btn-load-older');
+  await wait('document.querySelectorAll(".msg-row").length>=120','second older page');
+  await click('#btn-load-older');
+  await wait('document.querySelectorAll(".msg-row").length===125','all history pages');
+  await check('Array.from(document.querySelectorAll(".msg-row"),n=>Number(n.dataset.msgId)).every((id,i)=>id===i+1)','125 unique ordered history messages');
+  await ev('document.querySelector("#messages-scroll").scrollTop=200;true');
+  await sleep(100);
+  await ev('window.__stableRow=document.querySelector("[data-msg-id=\\\"80\\\"]");window.__fixture.append(75);true');
+  await wait('document.querySelectorAll(".msg-row").length===200','recover 75 messages after missed events');
+  await check('Array.from(document.querySelectorAll(".msg-row"),n=>Number(n.dataset.msgId)).every((id,i)=>id===i+1)','75 missed messages recovered without gaps');
+  await check('window.__stableRow===document.querySelector("[data-msg-id=\\\"80\\\"]")','unrelated row retained during burst');
+  await check('document.querySelector("#messages-scroll").scrollTop<document.querySelector("#messages-scroll").scrollHeight-document.querySelector("#messages-scroll").clientHeight-140','burst does not jump to bottom while reading history');
+  await ev('window.__fixture.emit(126);window.__fixture.emit(200);true');
+  await check('document.querySelectorAll(".msg-row").length===200','duplicate and late events do not duplicate rows');
+  await ev('window.__fixture.plan({delay:450,emit:true},{delay:40,emit:true});true');
+  await fill('#message-input','Два одинаковых');
+  await click('#btn-send-msg');
+  await fill('#message-input','Два одинаковых');
+  await click('#btn-send-msg');
+  await wait('document.querySelectorAll(".msg-row.pending").length===0&&Array.from(document.querySelectorAll(".msg-text")).filter(n=>n.textContent==="Два одинаковых").length===2','two identical sends with reversed acknowledgements');
+  await check('document.querySelectorAll(".msg-row").length===202','exact acknowledgement of two identical messages');
+  await ev('window.__fixture.plan({delay:300,fail:true});true');
+  await fill('#message-input','Неотправленный текст');
+  await click('#btn-send-msg');
+  await fill('#message-input','Новый черновик');
+  await wait('document.querySelector("#message-input").value.includes("Неотправленный текст")&&document.querySelector("#message-input").value.includes("Новый черновик")','failed send restores text without overwriting newer draft');
+  await check('document.querySelectorAll(".msg-row.pending").length===0','failed send leaves no ghost pending row');
+  await ev('window.__fixture.offline(true);window.__postsBefore=window.__fixture.stats.posts;true');
+  await fill('#message-input','Офлайн черновик');
+  await click('#btn-send-msg');
+  await check('document.querySelector("#message-input").value==="Офлайн черновик"&&window.__fixture.stats.posts===window.__postsBefore','offline send preserves draft and makes no POST');
+  await ev('window.__fixture.offline(false);true');
+  await click('.chat-item[data-chat-id="2"]');
+  await wait('document.querySelector("#active-chat-title").textContent==="Борис Тест"','switch to second chat');
+  await fill('#message-input','Личный черновик');
+  await click('.chat-item[data-chat-id="1"]');
+  await wait('document.querySelector("#active-chat-title").textContent==="Общий чат"&&document.querySelector("#message-input").value==="Офлайн черновик"','first chat draft restored');
+  await click('.chat-item[data-chat-id="2"]');
+  await wait('document.querySelector("#message-input").value==="Личный черновик"','second chat draft restored');
+  await check('JSON.parse(localStorage.getItem("mb_drafts:synthetic-alice"))["1"]==="Офлайн черновик"','drafts remain isolated by chat');
+  await ev('window.__fixture.removeChat(2);true');
+  await wait('document.querySelector("#chat-active-container").classList.contains("hidden")&&!document.querySelector(".chat-item[data-chat-id=\\\"2\\\"]")','revoked membership closes active chat');
+  await check('document.querySelector("#messages-list").querySelectorAll(".msg-row").length===0&&document.querySelector("#message-input").value===""','revoked chat removed from visible history');
+  for(const width of [320,360,390,430,768,820,1024,1440]){
+    await call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<=820});
+    await sleep(60);
+    await check('document.documentElement.scrollWidth<=document.documentElement.clientWidth+1','no horizontal page overflow at '+width+'px');
+  }
   assert.deepEqual(exceptions,[],'Unexpected browser JavaScript exceptions');
   console.log('BROWSER_SMOKE_RESULT=PASS');
 }finally{
