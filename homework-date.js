@@ -44,7 +44,7 @@
       return formatDate(year, match[2], match[1]);
     }
 
-    match = text.match(new RegExp(`(?:^|\\D)(\\d{1,2})\\s+(${monthPattern})\\.?\\s*(20\\d{2}|\\d{2})?(?=$|\\D)`, 'i'));
+    match = text.match(new RegExp(`(?:^|\\D)(\\d{1,2})\\s+(${monthPattern})(?![\\p{L}\\p{N}])\\.?\\s*(20\\d{2}|\\d{2})?(?![\\p{L}\\p{N}])`, 'iu'));
     if (match) {
       const token = match[2].toLocaleLowerCase('ru-RU').replace(/\.$/, '');
       const month = monthEntries.find(([, aliases]) => aliases.some((alias) => token.startsWith(alias)))?.[0];

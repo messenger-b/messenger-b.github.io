@@ -1,18 +1,19 @@
 'use strict';
 
 // Change this value when any app-shell asset changes.
-const CACHE_NAME = 'messenger-b-shell-20261201-17';
+const CACHE_NAME = 'messenger-b-shell-20261223-9';
+const ASSET_VERSION = '20261223.9';
 const APP_SHELL = [
   '/',
   '/index.html',
-  '/styles.css',
-  '/icons.js',
-  '/config.js',
-  '/fcm-bridge.js',
-  '/supabase-bridge.js',
-  '/homework-date.js',
-  '/message-grouping.js',
-  '/app.js',
+  '/styles.css?v=' + ASSET_VERSION,
+  '/icons.js?v=' + ASSET_VERSION,
+  '/config.js?v=' + ASSET_VERSION,
+  '/fcm-bridge.js?v=' + ASSET_VERSION,
+  '/supabase-bridge.js?v=' + ASSET_VERSION,
+  '/homework-date.js?v=' + ASSET_VERSION,
+  '/message-grouping.js?v=' + ASSET_VERSION,
+  '/app.js?v=' + ASSET_VERSION,
   '/manifest.webmanifest',
   '/icons/icon.svg',
 ];
@@ -36,41 +37,64 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
+// Cache only the precached, versioned shell. OAuth, auth callbacks and other
+// routes must never populate the app shell or get its offline fallback.
+const SHELL_ASSETS = new Map(APP_SHELL
+  .filter((path) => path !== '/' && path !== '/index.html')
+  .map((path) => [path.split('?')[0], path]));
+
+function isShellNavigation(url) {
+  if (url.pathname !== '/' && url.pathname !== '/index.html') return false;
+  return [...url.searchParams.keys()].every((key) => key === 'openChat')
+    && url.searchParams.getAll('openChat').length <= 1;
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
-
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) return;
 
   if (request.mode === 'navigate') {
+    if (!isShellNavigation(url)) return;
     event.respondWith((async () => {
       try {
-        const response = await fetch(request);
-        if (response && response.ok) {
-          const cache = await caches.open(CACHE_NAME);
-          await cache.put('/index.html', response.clone());
-        }
-        return response;
+        return await fetch(request);
       } catch {
-        return (await caches.match('/index.html')) || Response.error();
+        const cache = await caches.open(CACHE_NAME);
+        return (await cache.match('/index.html')) || Response.error();
       }
     })());
     return;
   }
 
+  const cachedPath = SHELL_ASSETS.get(url.pathname);
+  if (!cachedPath) return;
+  // Never serve an older cached bundle for a different version or query.
+  if (url.search && url.pathname + url.search !== cachedPath) return;
   event.respondWith((async () => {
     try {
-      const response = await fetch(request);
-      if (response && response.ok && response.type === 'basic') {
-        const cache = await caches.open(CACHE_NAME);
-        await cache.put(request, response.clone());
-      }
-      return response;
+      return await fetch(request);
     } catch {
-      return (await caches.match(request, { ignoreSearch: true })) || Response.error();
+      const cache = await caches.open(CACHE_NAME);
+      return (await cache.match(cachedPath)) || Response.error();
     }
+  })());
+});
+
+function isMessengerWindow(client) {
+  try {
+    const url = new URL(client.url);
+    return url.origin === self.location.origin && isShellNavigation(url);
+  } catch { return false; }
+}
+
+self.addEventListener('message', (event) => {
+  const chatId = String(event.data?.chatId || '');
+  if (event.data?.type !== 'CLEAR_CHAT_NOTIFICATION' || !/^\d+$/.test(chatId) || !isMessengerWindow(event.source)) return;
+  event.waitUntil((async () => {
+    const notifications = await self.registration.getNotifications({ tag: 'mb-chat-' + chatId });
+    notifications.forEach(notification => notification.close());
   })());
 });
 
@@ -83,6 +107,8 @@ self.addEventListener('push', (event) => {
       payload = { body: event.data?.text?.() || 'Новое сообщение' };
     }
 
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) payload = {};
+
     const messageId = payload.messageId == null ? null : String(payload.messageId);
     const eventId = payload.eventId == null
       ? (messageId ? `message:${messageId}` : null)
@@ -93,7 +119,7 @@ self.addEventListener('push', (event) => {
     // show an in-app toast. This prevents a second OS notification over an open chat.
     if (!payload.test) {
       const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      const visibleClient = clients.find((client) => client.visibilityState === 'visible' || client.focused);
+      const visibleClient = clients.find(client => isMessengerWindow(client) && (client.visibilityState === 'visible' || client.focused));
       if (visibleClient) {
         visibleClient.postMessage({ type: 'PUSH_FOREGROUND', payload });
         return;
@@ -155,7 +181,7 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil((async () => {
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of clients) {
-      if (typeof client.focus === 'function') {
+      if (isMessengerWindow(client) && typeof client.focus === 'function') {
         await client.focus();
         if (chatId) client.postMessage({ type: 'OPEN_CHAT', chatId });
         return;

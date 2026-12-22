@@ -77,6 +77,8 @@
   const nativeFetch = window.fetch.bind(window);
   let wsEmit = () => {};
   let realtimeChannel = null;
+  let realtimeGeneration = 0;
+  let realtimeRemoval = Promise.resolve();
 
   let cachedProfile = null;
   let cachedProfileAt = 0;
@@ -258,10 +260,13 @@
     const profiles = (rows || []).filter(Boolean);
     if (!profiles.length) return [];
     const ids = [...new Set(profiles.map((p) => p.id).filter(Boolean))];
-    const avatarMap = await resolveStorageUrls(profiles.map((p) => p.avatar_url));
+    const [avatarMap, visibilityRes] = await Promise.all([
+      resolveStorageUrls(profiles.map(p => p.avatar_url)),
+      ids.length ? sb.rpc('get_profile_presence_visibility', { p_user_ids: ids }) : { data: [], error: null },
+    ]);
     let visible = new Map();
     if (ids.length) {
-      const { data, error } = await sb.rpc('get_profile_presence_visibility', { p_user_ids: ids });
+      const { data, error } = visibilityRes;
       if (!error) {
         visible = new Map((data || []).map((x) => [x.user_id, {
           allowed: Boolean(x.can_see_last_seen),
@@ -472,6 +477,7 @@
       sb.from('chat_members').select('chat_id, role, muted, pinned_chat, last_read_message_id, chats(*)').eq('user_id', me.id),
       getClassesMap(),
     ]);
+    if (membershipsRes.error) throw new Error(membershipsRes.error.message || 'Не удалось загрузить список чатов');
     const memberships = membershipsRes.data || [];
     if (memberships.length === 0) return [];
 
@@ -514,7 +520,11 @@
     }
 
     const activityByChat = new Map((activityRows || []).map((row) => [Number(row.chat_id), row]));
-    const peerRows = (allMembersRes.data || []).filter((x) => x.user_id !== me.id && x.profiles).map((x) => x.profiles);
+    if (allMembersRes.error) throw new Error(allMembersRes.error.message || 'Не удалось загрузить участников чатов');
+    const dmIds = new Set(memberships.filter(m => m.chats?.type === 'dm').map(m => Number(m.chat_id)));
+    const peerRows = [...new Map((allMembersRes.data || [])
+      .filter(x => dmIds.has(Number(x.chat_id)) && x.user_id !== me.id && x.profiles)
+      .map(x => [x.profiles.id, x.profiles])).values()];
     const formattedPeers = await formatProfiles(peerRows, cmap);
     const peerMap = new Map(formattedPeers.map((p) => [p.id, p]));
 
@@ -594,139 +604,11 @@
     }).catch(() => {});
   };
 
-  window.__cloudConnectRealtime = async (onEvent, onBanner) => {
-    wsEmit = onEvent;
-    if (realtimeChannel) {
-      try { sb.removeChannel(realtimeChannel); } catch {}
-    }
-    const me = await getCurrentProfile();
-    const myId = me?.id || 'anon';
-
-    realtimeChannel = sb.channel('messenger-b-live-v9', {
-      config: { presence: { key: myId }, broadcast: { self: false } },
-    })
-      .on('presence', { event: 'sync' }, () => {
-        const stateObj = realtimeChannel.presenceState();
-        const nextOnlineIds = new Set(Object.keys(stateObj || {}));
-        for (const id of onlinePresenceIds) if (!nextOnlineIds.has(id)) offlinePresenceIds.add(id);
-        for (const id of nextOnlineIds) offlinePresenceIds.delete(id);
-        presenceReady = true;
-        onlinePresenceIds = nextOnlineIds;
-        wsEmit('presence:sync', { onlineIds: Array.from(onlinePresenceIds) });
-      })
-      .on('presence', { event: 'leave' }, ({ key }) => {
-        if (key) {
-          onlinePresenceIds.delete(key);
-          offlinePresenceIds.add(key);
-          wsEmit('presence:update', { userId: key, online: false, lastSeen: Date.now() });
-        }
-      })
-      .on('presence', { event: 'join' }, ({ key }) => {
-        if (key) {
-          offlinePresenceIds.delete(key);
-          onlinePresenceIds.add(key);
-          wsEmit('presence:update', { userId: key, online: true, lastSeen: Date.now() });
-        }
-      })
-      .on('broadcast', { event: 'activity' }, ({ payload }) => {
-        if (!payload || !payload.chatId || payload.userId === myId) return;
-        wsEmit('activity:update', payload);
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, async (payload) => {
-        const cur = await getCurrentProfile();
-        if (!cur) return;
-        const [enriched] = await enrichMessages([payload.new], cur.id);
-        if (enriched) wsEmit('message:new', { chatId: enriched.chatId, message: enriched });
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages' }, async (payload) => {
-        const cur = await getCurrentProfile();
-        if (!cur) return;
-        if (payload.new.deleted_at) {
-          wsEmit('message:deleted', { chatId: payload.new.chat_id, messageId: payload.new.id });
-        } else {
-          const [enriched] = await enrichMessages([payload.new], cur.id);
-          if (enriched) wsEmit('message:updated', { chatId: enriched.chatId, message: enriched });
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'message_reactions' }, async (payload) => {
-        const msgId = payload.new?.message_id || payload.old?.message_id;
-        if (!msgId) return;
-        const cur = await getCurrentProfile();
-        if (!cur) return;
-        const { data: msg } = await sb.from('messages').select('*').eq('id', msgId).maybeSingle();
-        if (!msg) return;
-        const [enriched] = await enrichMessages([msg], cur.id);
-        if (enriched) wsEmit('message:reaction', { chatId: msg.chat_id, messageId: msgId, reactions: enriched.reactions });
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'polls' }, async (payload) => {
-        const messageId = payload.new?.message_id;
-        if (!messageId) return;
-        const cur = await getCurrentProfile();
-        if (!cur) return;
-        const { data: message, error } = await sb.from('messages').select('*').eq('id', messageId).maybeSingle();
-        if (error || !message) return;
-        const [enriched] = await enrichMessages([message], cur.id);
-        if (enriched) wsEmit('message:updated', { chatId: enriched.chatId, message: enriched });
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'chat_members' }, (payload) => {
-        const row = payload.new;
-        if (row && row.chat_id && row.last_read_message_id) {
-          wsEmit('chat:read', {
-            chatId: Number(row.chat_id),
-            userId: row.user_id,
-            lastReadMessageId: Number(row.last_read_message_id),
-          });
-        }
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_members' }, () => wsEmit('user:updated', {}))
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'chat_members' }, () => wsEmit('user:updated', {}))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships' }, () => wsEmit('friends:updated', {}))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'schedule_items' }, () => wsEmit('schedule:updated', {}))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'homework_items' }, () => wsEmit('homework:updated', {}))
-      .subscribe(async (status) => {
-        if (status === 'SUBSCRIBED') {
-          onBanner(false);
-          if (me?.id) {
-            await realtimeChannel.track({ userId: me.id, onlineAt: Date.now() }).catch(() => {});
-          }
-        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          presenceReady = false;
-          onlinePresenceIds.clear();
-          offlinePresenceIds.clear();
-          wsEmit('presence:sync', { onlineIds: [] });
-          onBanner(true, 'Переподключение к облаку...');
-        }
-      });
-
-    const markOfflineNow = () => {
-      if (realtimeChannel) {
-        try { realtimeChannel.untrack(); } catch {}
-      }
-      if (me?.id) {
-        sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', me.id).then(() => {});
-      }
-    };
-    window.removeEventListener('pagehide', window.__mbPageHide);
-    window.__mbPageHide = markOfflineNow;
-    window.addEventListener('pagehide', markOfflineNow);
-
-    document.removeEventListener('visibilitychange', window.__mbVisChange);
-    window.__mbVisChange = () => {
-      if (document.visibilityState === 'visible' && realtimeChannel && me?.id) {
-        realtimeChannel.track({ userId: me.id, onlineAt: Date.now() }).catch(() => {});
-      }
-    };
-    document.addEventListener('visibilitychange', window.__mbVisChange);
-
-    if (window.__mbPresenceHeartbeat) clearInterval(window.__mbPresenceHeartbeat);
-    window.__mbPresenceHeartbeat = setInterval(() => {
-      if (me?.id && document.visibilityState !== 'prerender') {
-        sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', me.id).then(() => {});
-      }
-    }, 12_000);
-  };
-
-  window.__cloudDisconnectRealtime = async () => {
+  // Invalidate the previous generation synchronously, then serialize channel
+  // removal. Concurrent reconnects must never reuse or emit from an old channel.
+  function retireRealtimeChannel() {
+    const channel = realtimeChannel;
+    realtimeChannel = null;
     wsEmit = () => {};
     presenceReady = false;
     onlinePresenceIds.clear();
@@ -743,13 +625,199 @@
       window.removeEventListener('pagehide', window.__mbPageHide);
       window.__mbPageHide = null;
     }
-    if (realtimeChannel) {
-      const channel = realtimeChannel;
-      realtimeChannel = null;
-      try { await sb.removeChannel(channel); } catch (error) {
-        console.warn('[Realtime] Не удалось корректно отключить канал:', error?.message || error);
-      }
+    if (channel) {
+      realtimeRemoval = realtimeRemoval.then(async () => {
+        try {
+          await sb.removeChannel(channel);
+        } catch (error) {
+          console.warn('[Realtime] Не удалось корректно отключить канал:', error?.message || error);
+        }
+      });
     }
+    return realtimeRemoval;
+  }
+
+  window.__cloudConnectRealtime = async (onEvent, onBanner) => {
+    const generation = ++realtimeGeneration;
+    await retireRealtimeChannel();
+    if (generation !== realtimeGeneration) return;
+    let me;
+    try {
+      me = await getCurrentProfile();
+    } catch (error) {
+      if (generation === realtimeGeneration) onBanner(true, 'Не удалось подключиться к облаку...');
+      return;
+    }
+    if (generation !== realtimeGeneration) return;
+    if (!me?.id) {
+      onBanner(true, 'Не удалось получить профиль для подключения...');
+      return;
+    }
+    const myId = me.id;
+    const channel = sb.channel('messenger-b-live-v9', {
+      config: { presence: { key: myId }, broadcast: { self: false } },
+    });
+    realtimeChannel = channel;
+    const isCurrent = () => generation === realtimeGeneration && realtimeChannel === channel;
+    const emit = (...args) => { if (isCurrent()) onEvent(...args); };
+    wsEmit = emit;
+
+    // Protect both the start and the completion of asynchronous handlers.
+    const scoped = {
+      on(type, filter, handler) {
+        channel.on(type, filter, (...args) => {
+          if (!isCurrent()) return;
+          try {
+            const result = handler(...args);
+            if (result && typeof result.catch === 'function') {
+              result.catch(error => {
+                if (isCurrent()) console.warn('[Realtime] Ошибка обработчика:', error?.message || error);
+              });
+            }
+          } catch (error) {
+            if (isCurrent()) console.warn('[Realtime] Ошибка обработчика:', error?.message || error);
+          }
+        });
+        return scoped;
+      },
+      subscribe(handler) {
+        channel.subscribe((status) => {
+          if (!isCurrent()) return;
+          Promise.resolve(handler(status)).catch(error => {
+            if (isCurrent()) console.warn('[Realtime] Ошибка подписки:', error?.message || error);
+          });
+        });
+      },
+    };
+    scoped
+      .on('presence', { event: 'sync' }, () => {
+        if (!isCurrent()) return;
+        const stateObj = channel.presenceState();
+        const nextOnlineIds = new Set(Object.keys(stateObj || {}));
+        for (const id of onlinePresenceIds) if (!nextOnlineIds.has(id)) offlinePresenceIds.add(id);
+        for (const id of nextOnlineIds) offlinePresenceIds.delete(id);
+        presenceReady = true;
+        onlinePresenceIds = nextOnlineIds;
+        emit('presence:sync', { onlineIds: Array.from(onlinePresenceIds) });
+      })
+      .on('presence', { event: 'leave' }, ({ key }) => {
+        if (!isCurrent()) return;
+        if (key) {
+          onlinePresenceIds.delete(key);
+          offlinePresenceIds.add(key);
+          emit('presence:update', { userId: key, online: false, lastSeen: Date.now() });
+        }
+      })
+      .on('presence', { event: 'join' }, ({ key }) => {
+        if (!isCurrent()) return;
+        if (key) {
+          offlinePresenceIds.delete(key);
+          onlinePresenceIds.add(key);
+          emit('presence:update', { userId: key, online: true, lastSeen: Date.now() });
+        }
+      })
+      .on('broadcast', { event: 'activity' }, ({ payload }) => {
+        if (!isCurrent()) return;
+        if (!payload || !payload.chatId || payload.userId === myId) return;
+        emit('activity:update', payload);
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, async (payload) => {
+        if (!isCurrent()) return;
+        const cur = await getCurrentProfile();
+        if (!isCurrent() || cur?.id !== myId) return;
+        const [enriched] = await enrichMessages([payload.new], cur.id);
+        if (enriched) emit('message:new', { chatId: enriched.chatId, message: enriched });
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages' }, async (payload) => {
+        if (!isCurrent()) return;
+        const cur = await getCurrentProfile();
+        if (!isCurrent() || cur?.id !== myId) return;
+        if (payload.new.deleted_at) {
+          emit('message:deleted', { chatId: payload.new.chat_id, messageId: payload.new.id });
+        } else {
+          const [enriched] = await enrichMessages([payload.new], cur.id);
+          if (enriched) emit('message:updated', { chatId: enriched.chatId, message: enriched });
+        }
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'message_reactions' }, async (payload) => {
+        if (!isCurrent()) return;
+        const msgId = payload.new?.message_id || payload.old?.message_id;
+        if (!msgId) return;
+        const cur = await getCurrentProfile();
+        if (!isCurrent() || cur?.id !== myId) return;
+        const { data: msg } = await sb.from('messages').select('*').eq('id', msgId).maybeSingle();
+        if (!isCurrent() || !msg) return;
+        const [enriched] = await enrichMessages([msg], cur.id);
+        if (enriched) emit('message:reaction', { chatId: msg.chat_id, messageId: msgId, reactions: enriched.reactions });
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'polls' }, async (payload) => {
+        if (!isCurrent()) return;
+        const messageId = payload.new?.message_id;
+        if (!messageId) return;
+        const cur = await getCurrentProfile();
+        if (!isCurrent() || cur?.id !== myId) return;
+        const { data: message, error } = await sb.from('messages').select('*').eq('id', messageId).maybeSingle();
+        if (!isCurrent() || error || !message) return;
+        const [enriched] = await enrichMessages([message], cur.id);
+        if (enriched) emit('message:updated', { chatId: enriched.chatId, message: enriched });
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'chat_members' }, (payload) => {
+        if (!isCurrent()) return;
+        const row = payload.new;
+        if (row && row.chat_id && row.last_read_message_id) {
+          emit('chat:read', {
+            chatId: Number(row.chat_id),
+            userId: row.user_id,
+            lastReadMessageId: Number(row.last_read_message_id),
+          });
+        }
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_members' }, () => emit('user:updated', {}))
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'chat_members' }, () => emit('user:updated', {}))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships' }, () => emit('friends:updated', {}))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'schedule_items' }, () => emit('schedule:updated', {}))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'homework_items' }, () => emit('homework:updated', {}))
+      .subscribe(async (status) => {
+        if (!isCurrent()) return;
+        if (status === 'SUBSCRIBED') {
+          onBanner(false);
+          if (me?.id) {
+            await channel.track({ userId: me.id, onlineAt: Date.now() }).catch(() => {});
+          }
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          presenceReady = false;
+          onlinePresenceIds.clear();
+          offlinePresenceIds.clear();
+          emit('presence:sync', { onlineIds: [] });
+          onBanner(true, 'Переподключение к облаку...');
+        }
+      });
+
+    const markOfflineNow = () => {
+      if (!isCurrent()) return;
+      Promise.resolve(channel.untrack()).catch(() => {});
+      sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', myId).then(() => {});
+    };
+    window.__mbPageHide = markOfflineNow;
+    window.addEventListener('pagehide', markOfflineNow);
+
+    window.__mbVisChange = () => {
+      if (isCurrent() && document.visibilityState === 'visible') {
+        channel.track({ userId: myId, onlineAt: Date.now() }).catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', window.__mbVisChange);
+
+    window.__mbPresenceHeartbeat = setInterval(() => {
+      if (isCurrent() && document.visibilityState !== 'prerender') {
+        sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', myId).then(() => {});
+      }
+    }, 12_000);
+  };
+
+  window.__cloudDisconnectRealtime = async () => {
+    ++realtimeGeneration;
+    await retireRealtimeChannel();
   };
 
   // ==================== FETCH INTERCEPTOR ====================
@@ -844,8 +912,8 @@
       }
 
       if (method === 'POST' && pathname === '/api/auth/logout') {
-        if (realtimeChannel) { try { realtimeChannel.untrack(); } catch {} }
         const current = cachedProfile;
+        await window.__cloudDisconnectRealtime();
         if (current?.id) {
           const endpoints = [];
           try {
@@ -1143,218 +1211,6 @@
           return jsonRes({ scope: 'class', scopeLabel: `Класс ${me.className}`, online: Math.max(classOnline, 1), users: classIds.length, leaders: l.count || 0, messages: '—', homework: hw.count || 0 });
         }
         return jsonRes({ error: 'Нет доступа' }, 403);
-      }
-
-      // ==================== ALCE APPLICATIONS ====================
-      const alceTypes = ['passport', 'legal_entity', 'employment', 'civil_status_recall'];
-      const alceServiceOptions = [
-        'Аппарат Президента',
-        'Аппарат государственного секретаря',
-        'Департамент цифрового развития',
-        'Департамент внутренних дел',
-        'Департамент образования',
-        'Дипломатическая служба',
-        'Военная служба',
-        'Модерация',
-      ];
-      const alceLegalCategories = ['OG', 'PP', 'PM', 'CA', 'SA,SC', 'COI', 'MG,BU', 'RC'];
-      const alceActs = ['Гражданство', 'Юридическое лицо', 'Служебный статус'];
-
-      if (method === 'GET' && pathname === '/api/alce/reviewer-scope') {
-        const { data, error } = await sb.from('alce_reviewers')
-          .select('service_type').eq('user_id', me.id).eq('is_active', true);
-        if (error) return jsonRes({ error: error.message }, 403);
-        return jsonRes({ services: (data || []).map((row) => row.service_type) });
-      }
-
-      if (method === 'GET' && pathname === '/api/alce/reviewers') {
-        if (me.role !== 'admin') return jsonRes({ error: 'Доступ только для администратора' }, 403);
-        const { data, error } = await sb.from('alce_reviewers')
-          .select('id, user_id, service_type, is_active, profiles(username, display_name)')
-          .order('created_at', { ascending: false });
-        if (error) return jsonRes({ error: error.message }, 403);
-        return jsonRes({ reviewers: data || [] });
-      }
-
-      if (method === 'POST' && pathname === '/api/alce/reviewers') {
-        if (me.role !== 'admin') return jsonRes({ error: 'Доступ только для администратора' }, 403);
-        const userId = String(body.userId || '');
-        const serviceType = typeof body.serviceType === 'string' ? body.serviceType : '';
-        if (!userId || !alceTypes.includes(serviceType)) {
-          return jsonRes({ error: 'Выберите пользователя и ровно одно допустимое направление' }, 400);
-        }
-        const { data, error } = await sb.from('alce_reviewers')
-          .insert({ user_id: userId, service_type: serviceType, is_active: true })
-          .select('id, user_id, service_type, is_active').single();
-        if (error) return jsonRes({ error: error.message }, 400);
-        return jsonRes({ reviewer: data }, 201);
-      }
-
-      if (method === 'DELETE' && (m = pathname.match(/^\/api\/alce\/reviewers\/(\d+)$/))) {
-        if (me.role !== 'admin') return jsonRes({ error: 'Доступ только для администратора' }, 403);
-        const { error } = await sb.from('alce_reviewers').delete().eq('id', Number(m[1]));
-        if (error) return jsonRes({ error: error.message }, 400);
-        return jsonRes({ ok: true });
-      }
-
-      if (method === 'GET' && pathname === '/api/alce/applications') {
-        let q = sb.from('alce_applications')
-          .select('id, tracking_code, applicant_id, service_type, form_data, attachment_paths, status, assigned_reviewer_id, public_message, created_at, updated_at')
-          .order('created_at', { ascending: false }).limit(50);
-        if (alceTypes.includes(String(query.type || ''))) q = q.eq('service_type', String(query.type));
-        const { data, error } = await q;
-        if (error) return jsonRes({ error: error.message }, 403);
-        return jsonRes({ applications: data || [] });
-      }
-
-      if (method === 'POST' && pathname === '/api/alce/applications') {
-        const serviceType = String(body.serviceType || '');
-        const formData = body.formData;
-        if (!alceTypes.includes(serviceType) || !formData || typeof formData !== 'object' || Array.isArray(formData)) {
-          return jsonRes({ error: 'Некорректный тип услуги или данные заявления' }, 400);
-        }
-        const jsonSize = new TextEncoder().encode(JSON.stringify(formData)).length;
-        if (jsonSize > 48_000) return jsonRes({ error: 'Слишком большой объём текстовых данных' }, 400);
-
-        const clean = {};
-        if (formData.consent !== 'yes') return jsonRes({ error: 'Подтвердите согласие на передачу учебных данных' }, 400);
-        clean.consent = true;
-        const textField = (key, max = 500) => {
-          const value = String(formData[key] || '').trim();
-          if (value.length > max) throw new Error('Поле «' + key + '» слишком длинное');
-          clean[key] = value;
-          return value;
-        };
-        try {
-          const passportCode = () => {
-            const value = textField('passportCode', 80);
-            if (value.length < 2) throw new Error('Укажите код паспорта гражданина 7 «Б» класса');
-            return value;
-          };
-
-          if (serviceType === 'passport') {
-            if (textField('fullName', 160).length < 3) throw new Error('Укажите имя и фамилию');
-            if (textField('pseudonym', 80).length < 2) throw new Error('Укажите псевдоним');
-            const birthDate = textField('birthDate', 10);
-            const parsedBirthDate = /^\d{4}-\d{2}-\d{2}$/.test(birthDate) ? new Date(birthDate + 'T00:00:00Z') : null;
-            if (!parsedBirthDate || Number.isNaN(parsedBirthDate.getTime()) || parsedBirthDate.toISOString().slice(0, 10) !== birthDate) throw new Error('Укажите корректную дату рождения');
-            if (textField('contact', 180).length < 3) throw new Error('Укажите способ связи и получения паспорта');
-            textField('signatureText', 500);
-          } else if (serviceType === 'legal_entity') {
-            passportCode();
-            if (textField('organizationName', 120).length < 2) throw new Error('Укажите название организации');
-            const category = textField('category', 8);
-            if (!alceLegalCategories.includes(category)) throw new Error('Выберите категорию организации');
-            const leaderCount = textField('leaderCount', 16);
-            if (!['one', 'multiple'].includes(leaderCount)) throw new Error('Укажите количество руководителей');
-            if (leaderCount === 'multiple' && textField('coLeaderPassportCodes', 600).length < 4) throw new Error('Укажите паспортные коды остальных руководителей');
-            if (leaderCount === 'one') clean.coLeaderPassportCodes = '';
-            const election = textField('leadershipElection', 8);
-            if (!['elected', 'not_elected'].includes(election)) throw new Error('Укажите порядок избрания руководства');
-          } else if (serviceType === 'employment') {
-            passportCode();
-            const services = Array.isArray(formData.services) ? [...new Set(formData.services.map(String))] : [];
-            if (!services.length || services.some((item) => !alceServiceOptions.includes(item))) throw new Error('Выберите хотя бы одно направление государственной службы');
-            clean.services = services;
-          } else if (serviceType === 'civil_status_recall') {
-            passportCode();
-            const acts = Array.isArray(formData.acts) ? [...new Set(formData.acts.map(String))] : [];
-            if (!acts.length || acts.some((item) => !alceActs.includes(item))) throw new Error('Выберите хотя бы один акт для отзыва');
-            clean.acts = acts;
-            if (textField('reason', 3000).length < 10) throw new Error('Подробно опишите причину отзыва');
-          }
-        } catch (validationError) {
-          return jsonRes({ error: validationError.message || 'Проверьте заполнение формы' }, 400);
-        }
-
-        const { data, error } = await sb.from('alce_applications').insert({
-          applicant_id: me.id,
-          service_type: serviceType,
-          form_data: clean,
-        }).select('id, tracking_code, service_type, status, created_at').single();
-        if (error) return jsonRes({ error: error.message || 'Не удалось отправить заявление' }, 400);
-        return jsonRes({ application: data }, 201);
-      }
-
-      if (method === 'GET' && (m = pathname.match(/^\/api\/alce\/applications\/([0-9a-f-]{36})\/events$/i))) {
-        const { data, error } = await sb.from('alce_application_events')
-          .select('id, event_type, from_status, to_status, message, created_at')
-          .eq('application_id', m[1]).order('created_at', { ascending: true });
-        if (error) return jsonRes({ error: error.message }, 403);
-        return jsonRes({ events: data || [] });
-      }
-
-      if (method === 'PATCH' && (m = pathname.match(/^\/api\/alce\/applications\/([0-9a-f-]{36})$/i))) {
-        const status = ['in_review','needs_info','approved','rejected','withdrawn'].includes(String(body.status || ''))
-          ? String(body.status)
-          : null;
-        const publicMessage = body.publicMessage !== undefined
-          ? String(body.publicMessage || '').trim().slice(0, 1000)
-          : null;
-
-        if (status === null && publicMessage === null) {
-          return jsonRes({ error: 'Нет допустимых полей для обработки заявления' }, 400);
-        }
-        // The database derives the reviewer from auth.uid(). The client never
-        // chooses or transfers assigned_reviewer_id.
-        if (body.assignedReviewerId && String(body.assignedReviewerId) !== String(me.id)) {
-          return jsonRes({ error: 'Нельзя назначить другого проверяющего' }, 403);
-        }
-
-        const { data, error } = await sb.rpc('alce_process_application', {
-          p_application_id: m[1],
-          p_status: status,
-          p_public_message: publicMessage,
-        });
-        if (error || !data) {
-          return jsonRes({ error: error?.message || 'Нет прав или заявление не найдено' }, 403);
-        }
-        return jsonRes({ application: data });
-      }
-
-      if (method === 'POST' && (m = pathname.match(/^\/api\/alce\/applications\/([0-9a-f-]{36})\/files$/i))) {
-        const file = init.body instanceof FormData ? init.body.get('file') : null;
-        const field = String(init.body instanceof FormData ? init.body.get('field') || '' : '');
-        const allowedFields = {
-          passport: ['photo','signature'],
-          legal_entity: ['logo','charter'],
-        };
-        const { data: appRow, error: appError } = await sb.from('alce_applications')
-          .select('id, applicant_id, service_type, status, attachment_paths')
-          .eq('id', m[1]).maybeSingle();
-        if (appError || !appRow || appRow.applicant_id !== me.id || !['submitted', 'needs_info'].includes(appRow.status)) {
-          return jsonRes({ error: 'Заявление недоступно для загрузки файлов' }, 403);
-        }
-        if (!(file instanceof File) || !allowedFields[appRow.service_type]?.includes(field)) {
-          return jsonRes({ error: 'Некорректный файл или поле' }, 400);
-        }
-        const maxBytes = field === 'charter' ? 50 * 1024 * 1024 : 10 * 1024 * 1024;
-        if (file.size <= 0 || file.size > maxBytes) return jsonRes({ error: 'Размер файла превышает допустимый лимит' }, 400);
-        const allowedImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/heic'];
-        if ((field === 'charter' && file.type !== 'application/pdf') || (field !== 'charter' && !allowedImageTypes.includes(file.type))) {
-          return jsonRes({ error: field === 'charter' ? 'Устав должен быть PDF' : 'Загрузите изображение' }, 400);
-        }
-        const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'bin';
-        const path = 'applications/' + appRow.id + '/' + me.id + '/' + field + '-' + crypto.randomUUID() + '.' + ext;
-        const { error: uploadError } = await sb.storage.from('alce-private').upload(path, file, {
-          upsert: false, contentType: file.type || 'application/octet-stream', cacheControl: '0',
-        });
-        if (uploadError) return jsonRes({ error: uploadError.message || 'Не удалось загрузить файл в закрытое хранилище' }, 400);
-        const nextPaths = [...(appRow.attachment_paths || []), path];
-        const { error: updateError } = await sb.from('alce_applications').update({ attachment_paths: nextPaths }).eq('id', appRow.id);
-        if (updateError) return jsonRes({ error: updateError.message || 'Файл загружен, но не прикреплён к заявлению' }, 400);
-        return jsonRes({ path, field, name: file.name, size: file.size });
-      }
-
-      if (method === 'GET' && (m = pathname.match(/^\/api\/alce\/applications\/([0-9a-f-]{36})\/files\/(\d+)$/i))) {
-        const { data: appRow, error } = await sb.from('alce_applications')
-          .select('id, attachment_paths').eq('id', m[1]).maybeSingle();
-        if (error || !appRow) return jsonRes({ error: 'Файл или заявление не найдены' }, 404);
-        const path = appRow.attachment_paths?.[Number(m[2])];
-        if (!path) return jsonRes({ error: 'Файл не найден' }, 404);
-        const { data: signed, error: signError } = await sb.storage.from('alce-private').createSignedUrl(path, 300);
-        if (signError || !signed?.signedUrl) return jsonRes({ error: signError?.message || 'Нет доступа к файлу' }, 403);
-        return jsonRes({ url: signed.signedUrl });
       }
 
       // ==================== CHATS & ADD GROUP MEMBERS ====================

@@ -15,7 +15,10 @@
   function timestamp(message) {
     const value = message?.createdAt ?? message?.created_at;
     if (value instanceof Date) return value.getTime();
-    if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) return NaN;
+      return Number.isInteger(value) && value >= 1e9 && value < 1e10 ? value * 1000 : value;
+    }
     if (typeof value === 'string' && /^\d{10,13}$/.test(value.trim())) {
       const numeric = Number(value.trim());
       return value.trim().length === 10 ? numeric * 1000 : numeric;
@@ -40,7 +43,7 @@
     if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return false;
     if (!sameLocalDay(a, b) || (b - a) > maxGapMs) return false;
     // Never visually merge a system/event row with ordinary chat messages.
-    if (previous.system || current.system || previous.msgType === 'system' || current.msgType === 'system') return false;
+    if (previous.system || current.system || (previous.msgType ?? previous.msg_type) === 'system' || (current.msgType ?? current.msg_type) === 'system') return false;
     return true;
   }
 

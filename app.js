@@ -53,15 +53,10 @@
     replyTo: null,
     editingMsg: null,
     activityMap: new Map(), // chatId -> Map<userId, {name, action, timer}>
-    drafts: loadDrafts(),
+    drafts: Object.create(null),
     schedule: [],
     selectedDay: (() => { const d = new Date().getDay(); return d >= 1 && d <= 6 ? d : 1; })(),
     homework: [],
-    alceApplications: [],
-    alceLoadedOnce: false,
-    alceReviewerServices: [],
-    alceReviewers: [],
-    alceActiveService: null,
     hwFilter: 'active',
     deferredInstallPrompt: null,
     mediaRecorder: null,
@@ -73,7 +68,7 @@
     pomoSeconds: 25 * 60,
     pomoIsBreak: false,
     pomoTimer: null,
-    grades: JSON.parse(localStorage.getItem('mb_grades') || '[]'),
+    grades: readStoredGrades(),
     searchMode: false,
     emojiCat: 'popular',
     mentionQuery: null,
@@ -96,10 +91,42 @@
   let liveMessageSyncTimer = null;
   let liveMessageSyncInFlight = false;
   let mobileChatHistoryActive = false;
+  let privateStateEpoch = 0;
+  let messageLoadGeneration = 0;
+  let pendingNotificationChatId = null;
 
   // ==================== HELPERS ====================
-  function loadDrafts() { try { return JSON.parse(localStorage.getItem('mb_drafts') || '{}'); } catch { return {}; } }
-  function saveDrafts() { try { localStorage.setItem('mb_drafts', JSON.stringify(state.drafts)); } catch {} }
+  function readStoredGrades() {
+    try {
+      const value = JSON.parse(localStorage.getItem('mb_grades') || '[]');
+      return Array.isArray(value) ? value.filter(grade => Number.isInteger(grade) && grade >= 1 && grade <= 5) : [];
+    } catch { return []; }
+  }
+  function draftKey(userId) { return userId ? 'mb_drafts:' + userId : null; }
+  function loadDrafts(userId) {
+    const drafts = Object.create(null);
+    const key = draftKey(userId);
+    if (!key) return drafts;
+    try {
+      const value = JSON.parse(localStorage.getItem(key) || '{}');
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        for (const [chatId, text] of Object.entries(value)) {
+          if (/^\d+$/.test(chatId) && typeof text === 'string') drafts[chatId] = text;
+        }
+      }
+    } catch {}
+    return drafts;
+  }
+  function saveDrafts() {
+    const key = draftKey(state.user?.id);
+    if (!key) return;
+    try { localStorage.setItem(key, JSON.stringify(state.drafts)); } catch {}
+  }
+  function capturePrivateState() {
+    const epoch = privateStateEpoch;
+    const userId = state.user?.id;
+    return () => Boolean(userId && !appLocked && state.user?.id === userId && privateStateEpoch === epoch);
+  }
 
   function closeMobileChatView() {
     saveCurrentDraft();
@@ -646,7 +673,13 @@
   function connectRealtime() {
     if (appLocked || !state.user) return;
     if (typeof window.__cloudConnectRealtime === 'function') {
-      window.__cloudConnectRealtime(handleRealtimeEvent, setConnectionBanner);
+      const userId = state.user.id;
+      window.__cloudConnectRealtime(handleRealtimeEvent, setConnectionBanner).catch(error => {
+        if (!appLocked && state.user?.id === userId) {
+          setConnectionBanner(true, 'Не удалось подключиться к облаку...');
+          console.warn('[Realtime] Ошибка подключения:', error?.message || error);
+        }
+      });
     }
   }
 
@@ -665,6 +698,7 @@
   }
 
   function handleRealtimeEvent(event, payload) {
+    if (!state.user || appLocked) return;
     switch (event) {
       case 'message:new': {
         const { chatId, message } = payload;
@@ -685,7 +719,7 @@
           loadChats();
         }
 
-        if (chatId === state.activeChatId) {
+        if (chatId === state.activeChatId && !state.searchMode) {
           const exists = state.messages.some((m) => m.id === message.id);
           const pendingIdx = state.messages.findIndex((m) => m.pending && m.senderId === message.senderId && m.content === message.content);
           if (pendingIdx !== -1) {
@@ -890,18 +924,24 @@
     state.chats.sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : (b.updatedAt || 0) - (a.updatedAt || 0)));
   }
   async function loadChats() {
+    const isCurrent = capturePrivateState();
     const data = await api('/api/chats');
+    if (!isCurrent()) return;
     state.chats = data.chats || [];
     sortChats(); renderChatList(); updateNavBadges();
   }
   async function loadUsers() {
+    const isCurrent = capturePrivateState();
     const data = await api('/api/users');
+    if (!isCurrent()) return;
     state.users = data.users || [];
     renderClassmates();
     if (state.user?.role === 'admin' || state.user?.role === 'teacher') { renderAdminUsers(); renderDedicatedAdminPanel(); }
   }
   async function loadFriends() {
+    const isCurrent = capturePrivateState();
     const data = await api('/api/friends');
+    if (!isCurrent()) return;
     state.friends = data.friends || [];
     state.incomingRequests = data.incoming || [];
     state.outgoingRequests = data.outgoing || [];
@@ -912,7 +952,9 @@
   }
   async function loadSchedule() {
     const qs = state.user?.role === 'admin' && state.selectedAcademicClassId ? `?classId=${state.selectedAcademicClassId}` : '';
+    const isCurrent = capturePrivateState();
     const data = await api(`/api/schedule${qs}`);
+    if (!isCurrent()) return;
     state.schedule = data.items || [];
     renderSchedule();
   }
@@ -934,19 +976,23 @@
 
   async function loadHomework() {
     const qs = state.user?.role === 'admin' && state.selectedAcademicClassId ? `?classId=${state.selectedAcademicClassId}` : '';
+    const isCurrent = capturePrivateState();
     const data = await api(`/api/homework${qs}`);
+    if (!isCurrent()) return;
     state.homework = (data.items || []).slice().sort(compareHomework);
     renderHomework(); updateNavBadges();
   }
   async function refreshAllData() {
     await Promise.all([loadChats(), loadUsers(), loadFriends(), loadSchedule(), loadHomework()]);
-    if (state.activeChatId) await loadMessages(state.activeChatId);
+    if (state.activeChatId && !state.searchMode) await loadMessages(state.activeChatId);
   }
 
   // Supabase Realtime remains the primary path. This 4-second fallback repairs
   // missed Postgres Changes/Presence events without requiring a page reload.
   async function pollUsersSnapshot() {
+    const isCurrent = capturePrivateState();
     const data = await api('/api/users');
+    if (!isCurrent()) return;
     const nextUsers = data.users || [];
     const previousById = new Map(state.users.map((user) => [user.id, user]));
     const usersChanged = nextUsers.length !== state.users.length || nextUsers.some((user) => {
@@ -994,7 +1040,9 @@
 
   async function pollChatSummaries() {
     const previousIds = new Map(state.chats.map((chat) => [Number(chat.id), chat.lastMessage ? chat.lastMessage.id : null]));
+    const isCurrent = capturePrivateState();
     const data = await api('/api/chats');
+    if (!isCurrent()) return;
     state.chats = data.chats || [];
     sortChats();
 
@@ -1032,6 +1080,8 @@
     const chatId = Number(state.activeChatId);
     if (!chatId || state.activeSection !== 'chats' || state.searchMode) return;
     const requestToken = state.chatOpenToken;
+    const isCurrent = capturePrivateState();
+    const generation = messageLoadGeneration;
     const scroll = $('#messages-scroll');
     const oldScrollTop = scroll ? scroll.scrollTop : 0;
     const nearBottom = scroll
@@ -1039,7 +1089,7 @@
       : true;
 
     const data = await api('/api/chats/' + chatId + '/messages?limit=40');
-    if (Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
+    if (!isCurrent() || state.searchMode || generation !== messageLoadGeneration || Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
 
     const incoming = data.messages || [];
     const knownIds = new Set(state.messages.map((message) => String(message.id)));
@@ -1074,6 +1124,8 @@
 
     const chatId = Number(state.activeChatId);
     const requestToken = state.chatOpenToken;
+    const isCurrent = capturePrivateState();
+    const generation = messageLoadGeneration;
     const highWaterId = state.messages.reduce((max, message) => {
       const id = Number(message.id);
       return Number.isSafeInteger(id) && id > max ? id : max;
@@ -1082,7 +1134,7 @@
     liveMessageSyncInFlight = true;
     try {
       const data = await api('/api/chats/' + chatId + '/messages?after=' + highWaterId + '&limit=30');
-      if (Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
+      if (!isCurrent() || state.searchMode || generation !== messageLoadGeneration || Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
       for (const message of (data.messages || [])) {
         if (!state.messages.some((item) => String(item.id) === String(message.id))) {
           handleRealtimeEvent('message:new', { chatId, message });
@@ -1091,23 +1143,23 @@
     } catch (error) {
       console.warn('[Live Sync] Не удалось получить новые сообщения:', error?.message || error);
     } finally {
-      liveMessageSyncInFlight = false;
+      if (isCurrent()) liveMessageSyncInFlight = false;
     }
   }
 
   async function pollLiveState() {
     if (!state.user || appLocked || liveSyncInFlight || !navigator.onLine || document.visibilityState !== 'visible') return;
     liveSyncInFlight = true;
+    const isCurrent = capturePrivateState();
     try {
       const tasks = [pollUsersSnapshot(), pollChatSummaries()];
       if (state.activeChatId && state.activeSection === 'chats') tasks.push(pollActiveChatChanges());
       if (state.activeSection === 'widgets') tasks.push(loadFriends());
       if (state.activeSection === 'schedule') tasks.push(loadSchedule());
       if (state.activeSection === 'homework') tasks.push(loadHomework());
-      if (state.activeSection === 'alce') tasks.push(loadAlceApplications());
       await Promise.allSettled(tasks);
     } finally {
-      liveSyncInFlight = false;
+      if (isCurrent()) liveSyncInFlight = false;
     }
   }
 
@@ -1160,7 +1212,9 @@
 
   // ==================== CHATS & ACTIVE CHAT ====================
   function renderChatList() {
-    const q = ($('#chat-search-input').value || '').trim().toLowerCase();
+    const searchInput = $('#chat-search-input');
+    const q = (searchInput.value || '').trim().toLowerCase();
+    $('#chat-search-clear')?.classList.toggle('hidden', !searchInput.value);
     const list = $('#chat-list');
     const filtered = state.chats.filter((c) => {
       if (state.activeFolder === 'dm' && c.type !== 'dm' && c.type !== 'saved') return false;
@@ -1171,11 +1225,12 @@
     });
 
     if (filtered.length === 0) {
-      list.innerHTML = '<div class="muted small" style="text-align:center;padding:24px">Чаты не найдены</div>';
+      const empty = q ? 'Ничего не найдено' : 'Здесь пока нет чатов';
+      updateChatListHtml(list, `<div class="chat-list-empty"><span>${ico('chats',24)}</span><strong>${empty}</strong><small>${q ? 'Попробуйте другой запрос.' : 'Выберите другую папку или создайте чат.'}</small></div>`);
       return;
     }
 
-    list.innerHTML = filtered.map((c) => {
+    const markup = filtered.map((c) => {
       const act = getActivityText(c.id);
       const draft = state.drafts[c.id];
       let previewHtml = '<span class="muted">Нет сообщений</span>';
@@ -1189,20 +1244,32 @@
         previewHtml = escapeHtml(c.lastMessage.content);
       }
       const avatarEntity = c.type === 'dm' && c.otherUser ? c.otherUser : { type: c.type, title: c.title, avatarColor: c.avatarColor, avatarUrl: c.avatarUrl };
-      return `<div class="chat-item ${c.id === state.activeChatId ? 'active' : ''}" data-chat-id="${c.id}">
-        ${renderAvatarHtml(avatarEntity)}
-        <div class="chat-item-body">
-          <div class="chat-item-top">
+      return `<button type="button" class="chat-item ${c.id === state.activeChatId ? 'active' : ''}${c.unreadCount > 0 ? ' has-unread' : ''}" data-chat-id="${Number(c.id)}" aria-current="${c.id === state.activeChatId ? 'true' : 'false'}">
+        ${renderAvatarHtml(avatarEntity).replace(/^<div /, '<span ').replace(/<\/div>$/, '</span>')}
+        <span class="chat-item-body">
+          <span class="chat-item-top">
             <span class="chat-item-title">${c.pinned ? ico('pin', 13) : ''}${escapeHtml(c.title)}${c.muted ? ico('bellOff', 13) : ''}</span>
             <span class="chat-item-time">${formatChatTime(c.lastMessage?.createdAt || c.updatedAt)}</span>
-          </div>
-          <div class="chat-item-bottom">
+          </span>
+          <span class="chat-item-bottom">
             <span class="chat-item-preview ${previewCls}">${previewHtml}</span>
             ${c.unreadCount > 0 ? `<span class="unread-pill ${c.muted ? 'muted-pill' : ''}">${c.unreadCount}</span>` : ''}
-          </div>
-        </div>
-      </div>`;
+          </span>
+        </span>
+      </button>`;
     }).join('');
+    updateChatListHtml(list, markup);
+  }
+
+  // Compare generated markup; browsers normalize SVG in innerHTML.
+  const chatListMarkup = new WeakMap();
+  function updateChatListHtml(list, markup) {
+    if (chatListMarkup.get(list) === markup) return;
+    const focusedId = document.activeElement?.closest?.('[data-chat-id]')?.dataset.chatId;
+    const restoreFocus = list.contains(document.activeElement) && /^\d+$/.test(focusedId || '');
+    list.innerHTML = markup;
+    chatListMarkup.set(list, markup);
+    if (restoreFocus) list.querySelector('[data-chat-id="' + focusedId + '"]')?.focus({ preventScroll: true });
   }
 
   let chatListRenderQueued = false;
@@ -1225,7 +1292,7 @@
   }
 
   function saveCurrentDraft() {
-    if (!state.activeChatId || state.editingMsg) return;
+    if (!state.activeChatId || !state.user || appLocked || state.editingMsg) return;
     const t = $('#message-input').value.trim();
     if (t) state.drafts[state.activeChatId] = t;
     else delete state.drafts[state.activeChatId];
@@ -1242,7 +1309,7 @@
   }
 
   async function openChat(chatId) {
-    if (!Number.isFinite(Number(chatId))) return;
+    if (appLocked || !state.user || !Number.isSafeInteger(Number(chatId)) || Number(chatId) <= 0 || !state.chats.some(c => Number(c.id) === Number(chatId))) return;
     saveCurrentDraft();
     const token = ++state.chatOpenToken;
     try { navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_CHAT_NOTIFICATION', chatId: String(chatId) }); } catch {}
@@ -1365,20 +1432,24 @@
     }
   });
 
-  async function loadMessages(chatId, { before = null, q = '', requestToken = null } = {}) {
+  async function loadMessages(chatId, { before = null, q = '', requestToken = state.chatOpenToken } = {}) {
+    const generation = before ? messageLoadGeneration : ++messageLoadGeneration;
+    const isCurrent = capturePrivateState();
     const params = new URLSearchParams({ limit: '40' });
     if (before) params.set('before', String(before));
     if (q) params.set('q', q);
     const data = await api(`/api/chats/${chatId}/messages?${params.toString()}`);
-    if (chatId !== state.activeChatId || (requestToken !== null && requestToken !== state.chatOpenToken)) return;
+    if (!isCurrent() || Number(chatId) !== Number(state.activeChatId) || requestToken !== state.chatOpenToken || generation !== messageLoadGeneration || Boolean(q) !== state.searchMode) return;
     if (before) {
       const sc = $('#messages-scroll'), prevH = sc.scrollHeight;
-      state.messages = [...data.messages, ...state.messages];
+      const knownIds = new Set(state.messages.map(message => String(message.id)));
+      state.messages = [...(data.messages || []).filter(message => !knownIds.has(String(message.id))), ...state.messages];
       state.hasMoreMessages = data.hasMore;
       renderMessages(false);
       sc.scrollTop = sc.scrollHeight - prevH;
     } else {
-      state.messages = data.messages || [];
+      const pending = q ? [] : state.messages.filter(message => message.pending);
+      state.messages = [...(data.messages || []), ...pending];
       state.hasMoreMessages = Boolean(data.hasMore);
       state.chatMessagesReady = true;
       renderMessages(true);
@@ -1388,7 +1459,7 @@
 
   function renderMessages(scrollToBottom) {
     const list = $('#messages-list'), chat = getActiveChat();
-    if (state.activeChatId && state.messageCache instanceof Map) {
+    if (!state.searchMode && state.activeChatId && state.messageCache instanceof Map) {
       state.messageCache.set(state.activeChatId, { messages: state.messages.slice(), hasMore: Boolean(state.hasMoreMessages) });
       while (state.messageCache.size > 12) state.messageCache.delete(state.messageCache.keys().next().value);
     }
@@ -1561,7 +1632,8 @@
 
   async function sendCurrentMessage() {
     const chatId = state.activeChatId;
-    if (!chatId) return;
+    if (!chatId || !state.user || appLocked) return;
+    if (state.searchMode) { toast('Закройте поиск сообщений перед отправкой.', 'info'); return; }
     const input = $('#message-input');
     const content = input.value.trim();
     if (!content) return;
@@ -1570,6 +1642,7 @@
     closeMentionPopover();
     broadcastActivity('stop');
 
+    const isCurrent = capturePrivateState();
     if (state.editingMsg) {
       const editTarget = state.editingMsg;
       const oldContent = editTarget.content;
@@ -1582,6 +1655,7 @@
       try {
         await api(`/api/messages/${editTarget.id}`, { method: 'PATCH', body: { content } });
       } catch (err) {
+        if (!isCurrent()) return;
         editTarget.content = oldContent;
         renderMessages(false);
         toast(err.message, 'error');
@@ -1642,6 +1716,12 @@
         method: 'POST',
         body: { content, replyToId: replySnapshot?.id || null },
       });
+      if (!isCurrent()) return;
+      if (state.activeChatId !== chatId || state.searchMode) {
+        const cached = state.messageCache.get(chatId);
+        if (cached) cached.messages = cached.messages.map(message => message.id === tempId && res.message ? res.message : message);
+        return;
+      }
       const idx = state.messages.findIndex((m) => m.id === tempId);
       if (idx !== -1 && res.message) {
         if (state.messages.some((m) => m.id === res.message.id)) {
@@ -1652,6 +1732,15 @@
         renderMessages(false);
       }
     } catch (err) {
+      if (!isCurrent()) return;
+      if (state.activeChatId !== chatId || state.searchMode) {
+        if (!state.drafts[chatId]) { state.drafts[chatId] = content; saveDrafts(); }
+        const cached = state.messageCache.get(chatId);
+        if (cached) cached.messages = cached.messages.filter(message => message.id !== tempId);
+        renderChatList();
+        toast('Сообщение не отправлено. Проверьте черновик чата.', 'error');
+        return;
+      }
       state.messages = state.messages.filter((m) => m.id !== tempId);
       if (state.activeChatId === chatId && !input.value.trim()) {
         input.value = content;
@@ -2464,7 +2553,7 @@
     $('#pomo-start').textContent = state.pomoTimer ? 'Пауза' : 'Старт';
   }
   function renderGrades() {
-    localStorage.setItem('mb_grades', JSON.stringify(state.grades));
+    try { localStorage.setItem('mb_grades', JSON.stringify(state.grades)); } catch {}
     $('#grade-list-view').innerHTML = state.grades.map((g, i) => `<span class="grade-chip" data-rm-grade="${i}">${g}</span>`).join('');
     if (state.grades.length === 0) { $('#grade-avg-badge').textContent = '—'; $('#grade-advice').textContent = 'Добавьте оценки для прогноза.'; return; }
     const sum = state.grades.reduce((a, b) => a + b, 0), avg = sum / state.grades.length;
@@ -2496,277 +2585,6 @@
         </div>` : '<span class="tag">Вы</span>'}
       </div>`;
     }).join('');
-  }
-
-  // ==================== ALCE APPLICATIONS ====================
-  const ALCE_SERVICE_LABELS = {
-    passport: 'Внутренний паспорт',
-    legal_entity: 'Оформление юридического лица',
-    employment: 'Трудоустройство в государственных службах',
-    civil_status_recall: 'Отзыв актов гражданского состояния',
-  };
-  const ALCE_STATUS_LABELS = {
-    submitted: 'Подано', in_review: 'На рассмотрении', needs_info: 'Нужны сведения',
-    approved: 'Одобрено', rejected: 'Отклонено', withdrawn: 'Отозвано',
-  };
-  const ALCE_SERVICE_OPTIONS = [
-    'Аппарат Президента', 'Аппарат государственного секретаря',
-    'Департамент цифрового развития', 'Департамент внутренних дел',
-    'Департамент образования', 'Дипломатическая служба',
-    'Военная служба', 'Модерация',
-  ];
-  const ALCE_ACT_OPTIONS = ['Гражданство', 'Юридическое лицо', 'Служебный статус'];
-  const ALCE_CATEGORY_OPTIONS = [
-    ['OG', 'Группа организаций (OG) **'], ['PP', 'Политическая партия (PP)'],
-    ['PM', 'Политическое движение (PM)'], ['CA', 'Конкурсная ассоциация (CA)'],
-    ['SA,SC', 'Спортивная ассоциация / Спортивный комитет (SA, SC) *'],
-    ['COI', 'Сообщество по интересам (COI)'], ['MG,BU', 'Медиа-группа / Вещательный союз (MG, BU) *'],
-    ['RC', 'Религиозное сообщество (RC)'],
-  ];
-
-  async function loadAlceApplications() {
-    const data = await api('/api/alce/applications');
-    const next = data.applications || [];
-    if (state.alceLoadedOnce) {
-      const previous = new Map(state.alceApplications.map((item) => [item.id, item]));
-      for (const item of next) {
-        const old = previous.get(item.id);
-        if (!old && state.alceReviewerServices.includes(item.service_type)) {
-          toast('Поступило новое заявление ' + item.tracking_code, 'info');
-          continue;
-        }
-        if (!old || old.applicant_id !== state.user?.id) continue;
-        if (old.status !== item.status) {
-          toast('Статус ' + item.tracking_code + ': ' + (ALCE_STATUS_LABELS[item.status] || item.status), 'success');
-        } else if (old.public_message !== item.public_message && item.public_message) {
-          toast('Новое сообщение по заявлению ' + item.tracking_code, 'info');
-        }
-      }
-    }
-    state.alceApplications = next;
-    state.alceLoadedOnce = true;
-    renderAlceApplications();
-  }
-
-  async function loadAlceReviewerScope() {
-    try {
-      const data = await api('/api/alce/reviewer-scope');
-      state.alceReviewerServices = data.services || [];
-    } catch { state.alceReviewerServices = []; }
-    if (state.user?.role === 'admin') {
-      try { const data = await api('/api/alce/reviewers'); state.alceReviewers = data.reviewers || []; }
-      catch { state.alceReviewers = []; }
-      renderAlceReviewerAdmin();
-    }
-  }
-
-  function renderAlceReviewerAdmin() {
-    const el = $('#alce-reviewer-admin');
-    if (!el || state.user?.role !== 'admin') return;
-    const assignedReviewerIds = new Set(state.alceReviewers.map((reviewer) => reviewer.user_id));
-    const people = state.users.filter((user) => user.id !== state.user.id && !assignedReviewerIds.has(user.id));
-    el.innerHTML = `<div class="settings-card alce-reviewer-admin-card">
-      <div class="alce-applications-head"><div><h3>Уполномоченные проверяющие</h3><p class="muted small">Назначайте сотрудников по направлениям. Доступ к заявлениям появится только после назначения.</p></div></div>
-      <form id="alce-reviewer-form" class="alce-reviewer-form">
-        <label class="field"><span>Пользователь</span><select name="userId" class="select-input" required><option value="">Выберите пользователя</option>${people.map((user) => `<option value="${escapeHtml(user.id)}">${escapeHtml(user.displayName)} (@${escapeHtml(user.username)})</option>`).join('')}</select></label>
-        <label class="field"><span>Направление</span><select name="serviceType" class="select-input" required><option value="">Выберите одно направление</option>${Object.entries(ALCE_SERVICE_LABELS).map(([key,label]) => `<option value="${key}">${escapeHtml(label)}</option>`).join('')}</select></label>
-        <button type="submit" class="btn btn-primary">Назначить</button>
-      </form>
-      <div class="alce-reviewer-list">${state.alceReviewers.map((reviewer) => `<div class="alce-reviewer-row"><span>${escapeHtml(reviewer.profiles?.display_name || reviewer.user_id)} <small class="muted">${escapeHtml(reviewer.profiles?.username ? '@' + reviewer.profiles.username : '')}</small></span><span class="tag">${escapeHtml(ALCE_SERVICE_LABELS[reviewer.service_type] || reviewer.service_type)}</span><button type="button" class="btn btn-xs btn-danger" data-alce-remove-reviewer="${reviewer.id}">Убрать</button></div>`).join('') || '<span class="muted small">Проверяющие пока не назначены.</span>'}</div>
-    </div>`;
-  }
-
-  function renderAlceApplications() {
-    const list = $('#alce-applications-list');
-    if (!list) return;
-    if (!state.alceApplications.length) {
-      list.innerHTML = '<div class="muted small">Заявлений пока нет. Выберите услугу выше, чтобы подать первое обращение.</div>';
-      return;
-    }
-    list.innerHTML = state.alceApplications.map((app) => {
-      const form = app.form_data || {};
-      const detail = app.service_type === 'legal_entity' ? form.organizationName
-        : app.service_type === 'passport' ? form.fullName
-        : app.service_type === 'employment' ? (Array.isArray(form.services) ? form.services.join(', ') : '')
-        : (Array.isArray(form.acts) ? form.acts.join(', ') : '');
-      const status = ALCE_STATUS_LABELS[app.status] || app.status;
-      const attachments = (app.attachment_paths || []).map((path, index) => `<button type="button" class="btn btn-xs btn-ghost" data-alce-file="${escapeHtml(app.id)}" data-alce-file-index="${index}">Документ ${index + 1}</button>`).join('');
-      const uploadChoices = app.service_type === 'passport' ? [['photo','Фото паспорта','image/*'],['signature','Подпись','image/*']]
-        : app.service_type === 'legal_entity' ? [['logo','Логотип организации','image/*'],['charter','Устав (PDF)','application/pdf']]
-        : [];
-      const canUploadFiles = app.applicant_id === state.user?.id && ['submitted','needs_info'].includes(app.status) && uploadChoices.length > 0;
-      const uploadPanel = canUploadFiles ? `<div class="alce-file-upload-area hidden" id="alce-upload-${escapeHtml(app.id)}">
-        <label class="field"><span>Какой документ прикрепить?</span><select class="select-input" data-alce-upload-field>${uploadChoices.map(([value,label]) => `<option value="${value}">${escapeHtml(label)}</option>`).join('')}</select></label>
-        <label class="field"><span>Выберите файл</span><input type="file" data-alce-upload-input accept="${uploadChoices[0][2]}"></label>
-        <button type="button" class="btn btn-primary btn-sm" data-alce-upload-submit="${escapeHtml(app.id)}">Загрузить документ</button>
-      </div>` : '';
-      const reviewer = state.alceReviewerServices.includes(app.service_type);
-      const isAssigned = !app.assigned_reviewer_id || app.assigned_reviewer_id === state.user?.id;
-      return `<article class="alce-application-card">
-        <div class="alce-application-top"><div><div class="alce-tracking">${escapeHtml(app.tracking_code)}</div><strong>${escapeHtml(ALCE_SERVICE_LABELS[app.service_type] || app.service_type)}</strong></div>
-          <span class="alce-status alce-status-${escapeHtml(app.status)}">${escapeHtml(status)}</span></div>
-        <p class="muted small">${escapeHtml(detail || 'Заявление отправлено')} · ${escapeHtml(formatShortDateTime(toMsSafe(app.created_at)))}</p>
-        ${app.public_message ? `<div class="alce-public-message">${escapeHtml(app.public_message)}</div>` : ''}
-        <div class="inline-actions"><button type="button" class="btn btn-sm btn-ghost" data-alce-events="${escapeHtml(app.id)}">История обработки</button>${attachments}
-        ${canUploadFiles ? `<button type="button" class="btn btn-sm btn-ghost" data-alce-upload-toggle="${escapeHtml(app.id)}">Добавить документ</button>` : ''}
-        ${reviewer && isAssigned && state.alceReviewerServices.length ? `<button type="button" class="btn btn-sm btn-primary" data-alce-review="${escapeHtml(app.id)}">Обработать</button>` : ''}</div>
-        ${uploadPanel}
-        <div class="alce-events hidden" id="alce-events-${escapeHtml(app.id)}"></div>
-        <div class="alce-review-panel hidden" id="alce-review-${escapeHtml(app.id)}">
-          <label class="field"><span>Новый статус</span><select class="select-input" data-alce-status><option value="in_review">На рассмотрении</option><option value="needs_info">Запросить сведения</option><option value="approved">Одобрить</option><option value="rejected">Отклонить</option><option value="withdrawn">Отозвать</option></select></label>
-          <label class="field"><span>Сообщение заявителю</span><textarea rows="2" data-alce-public-message maxlength="1000" placeholder="Комментарий или перечень недостающих сведений"></textarea></label>
-          <button type="button" class="btn btn-primary btn-sm" data-alce-save-review="${escapeHtml(app.id)}">Сохранить решение</button>
-        </div>
-      </article>`;
-    }).join('');
-  }
-
-  function toMsSafe(value) {
-    const stamp = value ? new Date(value).getTime() : Date.now();
-    return Number.isFinite(stamp) ? stamp : Date.now();
-  }
-
-  function renderAlceForm(serviceType) {
-    const container = $('#alce-form-container');
-    if (!container) return;
-    state.alceActiveService = serviceType;
-    const passportField = `<label class="field"><span>Код паспорта гражданина 7 «Б» класса *</span><input type="text" name="passportCode" maxlength="80" required placeholder="Код из внутреннего паспорта"></label>`;
-    let fields = '';
-    if (serviceType === 'passport') {
-      fields = `<div class="form-grid-2"><label class="field"><span>Имя и фамилия *</span><input name="fullName" type="text" maxlength="160" required autocomplete="name"></label>
-        <label class="field"><span>Псевдоним *</span><input name="pseudonym" type="text" maxlength="80" required></label></div>
-        <div class="form-grid-2"><label class="field"><span>Дата рождения *</span><input name="birthDate" type="date" required></label>
-        <label class="field"><span>Как вы хотите получить паспорт? *</span><input name="contact" type="text" maxlength="180" required placeholder="Укажите способ связи и как передать PNG-файл"></label></div>
-        <label class="field"><span>Фото для паспорта *</span><input name="photo" type="file" accept="image/*" data-alce-file="photo" required><small class="muted">Квадратное фото 1:1, до 10 МБ.</small></label>
-        <label class="field"><span>Подпись (изображение, необязательно)</span><input name="signature" type="file" accept="image/*" data-alce-file="signature"><small class="muted">Можно приложить изображение подписи.</small></label>
-        <label class="field"><span>Подпись текстом (необязательно)</span><input name="signatureText" type="text" maxlength="500" placeholder="Введите подпись текстом"></label>`;
-    } else if (serviceType === 'legal_entity') {
-      fields = `${passportField}<label class="field"><span>Название организации *</span><input name="organizationName" type="text" maxlength="120" required></label>
-        <label class="field"><span>Категория организации *</span><select class="select-input" name="category" required><option value="">Выберите категорию</option>${ALCE_CATEGORY_OPTIONS.map(([code,label]) => `<option value="${escapeHtml(code)}">${escapeHtml(label)}</option>`).join('')}</select><small class="muted">* — указать в уставе организации (так как есть выбор идентификатора); ** — холдинг (материнская компания).</small></label>
-        <label class="field"><span>Сколько допускается руководителей? *</span><select class="select-input" name="leaderCount" required><option value="">Выберите вариант</option><option value="one">Один руководитель (только я)</option><option value="multiple">Несколько руководителей (я и другие)</option></select></label>
-        <label class="field" id="alce-col-leaders-wrap"><span>Коды паспортов остальных руководителей</span><textarea name="coLeaderPassportCodes" rows="2" maxlength="600" placeholder="Укажите коды, если руководителей несколько"></textarea></label>
-        <label class="field"><span>Право избрания руководства *</span><select class="select-input" name="leadershipElection" required><option value="">Выберите вариант</option><option value="elected">Руководство в организации избирается</option><option value="not_elected">Руководство к организации не избирается</option></select></label>
-        <label class="field"><span>Логотип организации *</span><input name="logo" type="file" accept="image/*" data-alce-file="logo" required><small class="muted">Изображение 1:1, до 10 МБ.</small></label>
-        <label class="field"><span>Устав организации (PDF) *</span><input name="charter" type="file" accept="application/pdf,.pdf" data-alce-file="charter" required><small class="muted">Подробно опишите деятельность, символику и внутреннее устройство. До 50 МБ на текущем тарифе Supabase Free.</small></label>`;
-    } else if (serviceType === 'employment') {
-      fields = `${passportField}<fieldset class="alce-checks"><legend>Интересующие виды государственной службы *</legend>${ALCE_SERVICE_OPTIONS.map((item, index) => `<label><input type="checkbox" name="services" value="${escapeHtml(item)}"><span>${escapeHtml(item)}</span></label>`).join('')}</fieldset>`;
-    } else {
-      fields = `${passportField}<fieldset class="alce-checks"><legend>Какие акты хотите отозвать? *</legend>${ALCE_ACT_OPTIONS.map((item) => `<label><input type="checkbox" name="acts" value="${escapeHtml(item)}"><span>${escapeHtml(item)}</span></label>`).join('')}</fieldset>
-        <label class="field"><span>Причина отзыва *</span><textarea name="reason" rows="4" maxlength="3000" required placeholder="Подробно опишите причину отзыва актов"></textarea></label>`;
-    }
-    container.innerHTML = `<form id="alce-application-form" class="settings-card alce-form" data-service-type="${serviceType}">
-      <div class="alce-form-head"><div><span class="muted small">Новое заявление</span><h3>${escapeHtml(ALCE_SERVICE_LABELS[serviceType])}</h3></div><button type="button" class="icon-btn" data-alce-close title="Закрыть">${ico('close',18)}</button></div>
-      ${fields}<div class="alce-form-actions"><button type="button" class="btn btn-ghost" data-alce-close>Отмена</button><button type="submit" class="btn btn-primary">Отправить заявление</button></div>
-      <label class="alce-consent"><input type="checkbox" name="consent" value="yes" required><span>Подтверждаю, что передаю сведения для учебного проекта и имею необходимое разрешение на передачу персональных данных и изображений.</span></label>
-      <p class="muted small">Не прикрепляйте реальные государственные документы, данные банковских карт, пароли или сведения, не относящиеся к проекту. После регистрации обращения появится номер и история статусов.</p></form>`;
-    container.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
-
-  async function submitAlceApplication(form) {
-    const serviceType = form.dataset.serviceType;
-    const formData = new FormData(form);
-    const values = {};
-    for (const [key, value] of formData.entries()) {
-      if (value instanceof File) continue;
-      if (key === 'services' || key === 'acts') { (values[key] ||= []).push(String(value)); }
-      else values[key] = String(value).trim();
-    }
-    const requiredFiles = Array.from(form.querySelectorAll('input[data-alce-file][required]'));
-    for (const input of requiredFiles) {
-      if (!input.files || !input.files[0]) { toast('Прикрепите файл: ' + input.name, 'error'); input.focus(); return; }
-    }
-    const submit = form.querySelector('button[type="submit"]');
-    submit.disabled = true; submit.textContent = 'Отправка…';
-    try {
-      const result = await api('/api/alce/applications', { method: 'POST', body: { serviceType, formData: values } });
-      let filesFailed = false;
-      for (const input of form.querySelectorAll('input[data-alce-file]')) {
-        const file = input.files?.[0];
-        if (!file) continue;
-        const fd = new FormData(); fd.append('field', input.dataset.alceFile); fd.append('file', file, file.name);
-        try { await api('/api/alce/applications/' + result.application.id + '/files', { method: 'POST', body: fd }); }
-        catch (error) { filesFailed = true; toast('Заявление создано, но файл «' + input.name + '» не загрузился: ' + error.message, 'error'); }
-      }
-      $('#alce-form-container').innerHTML = ''; state.alceActiveService = null;
-      toast(filesFailed ? 'Заявление зарегистрировано. Проверьте раздел вложений и отправьте недостающие файлы.' : 'Заявление зарегистрировано: ' + result.application.tracking_code, 'success');
-      await loadAlceApplications();
-    } catch (error) {
-      toast(error.message || 'Не удалось отправить заявление', 'error');
-      submit.disabled = false; submit.textContent = 'Отправить заявление';
-    }
-  }
-
-  async function uploadAlceAttachment(applicationId, panel) {
-    const field = panel.querySelector('[data-alce-upload-field]')?.value || '';
-    const input = panel.querySelector('[data-alce-upload-input]');
-    const file = input?.files?.[0];
-    if (!field || !file) { toast('Выберите документ для загрузки', 'error'); return; }
-    const fd = new FormData();
-    fd.append('field', field);
-    fd.append('file', file, file.name);
-    const button = panel.querySelector('[data-alce-upload-submit]');
-    if (button) { button.disabled = true; button.textContent = 'Загрузка…'; }
-    try {
-      await api('/api/alce/applications/' + applicationId + '/files', { method: 'POST', body: fd });
-      toast('Документ прикреплён к заявлению', 'success');
-      await loadAlceApplications();
-    } catch (error) {
-      toast(error.message || 'Не удалось загрузить документ', 'error');
-      if (button) { button.disabled = false; button.textContent = 'Загрузить документ'; }
-    }
-  }
-
-  async function showAlceEvents(applicationId) {
-    const box = $('#alce-events-' + applicationId);
-    if (!box) return;
-    if (!box.classList.contains('hidden')) { box.classList.add('hidden'); return; }
-    box.classList.remove('hidden'); box.innerHTML = '<span class="muted small">Загрузка истории…</span>';
-    try {
-      const data = await api('/api/alce/applications/' + applicationId + '/events');
-      box.innerHTML = (data.events || []).map((event) => `<div class="alce-event"><span class="alce-event-dot"></span><div><strong>${escapeHtml(event.message)}</strong><small>${escapeHtml(formatShortDateTime(toMsSafe(event.created_at)))}</small></div></div>`).join('') || '<span class="muted small">История пока пуста.</span>';
-    } catch (error) { box.innerHTML = `<span class="form-error">${escapeHtml(error.message)}</span>`; }
-  }
-
-  async function saveAlceReview(applicationId) {
-    const panel = $('#alce-review-' + applicationId);
-    if (!panel) return;
-    const status = panel.querySelector('[data-alce-status]').value;
-    const publicMessage = panel.querySelector('[data-alce-public-message]').value;
-    try {
-      await api('/api/alce/applications/' + applicationId, { method: 'PATCH', body: { status, publicMessage, assignedReviewerId: state.user.id } });
-      toast('Статус заявления обновлён', 'success');
-      await loadAlceApplications();
-    } catch (error) { toast(error.message || 'Не удалось обработать заявление', 'error'); }
-  }
-
-  async function openAlceSection() {
-    $('#alce-form-container').innerHTML = '';
-    await Promise.all([loadAlceReviewerScope(), loadAlceApplications()]);
-  }
-
-  async function saveAlceReviewer(event) {
-    event.preventDefault();
-    const form = event.target;
-    const userId = form.elements.userId.value;
-    const serviceType = form.elements.serviceType.value;
-    if (!userId || !ALCE_SERVICE_LABELS[serviceType]) {
-      toast('Выберите пользователя и ровно одно направление', 'error');
-      return;
-    }
-    try {
-      await api('/api/alce/reviewers', { method: 'POST', body: { userId, serviceType } });
-      toast('Проверяющий назначен', 'success');
-      await loadAlceReviewerScope();
-      await loadAlceApplications();
-    } catch (error) { toast(error.message || 'Не удалось назначить проверяющего', 'error'); }
-  }
-
-  async function removeAlceReviewer(id) {
-    try {
-      await api('/api/alce/reviewers/' + id, { method: 'DELETE' });
-      toast('Доступ проверяющего отозван', 'success');
-      await loadAlceReviewerScope();
-    } catch (error) { toast(error.message || 'Не удалось отозвать доступ', 'error'); }
   }
 
   // ==================== SETTINGS & ADMIN ====================
@@ -3013,31 +2831,41 @@
 
   // ==================== NAVIGATION & BOOT ====================
   function switchSection(section) {
+    if (!['chats','announcements','schedule','homework','widgets','admin','settings'].includes(section)) return;
     if (section === 'announcements') {
       switchSection('chats');
       const ann = state.chats.find((c) => c.type === 'announcements') || state.chats.find((c) => c.type === 'school_announcements');
       if (ann) openChat(ann.id);
-      $$('.rail-btn, .mnav-btn').forEach((b) => b.classList.toggle('active', b.dataset.section === 'announcements'));
+      $$('.rail-btn[data-section], .mnav-btn[data-section]').forEach((b) => { const active = b.dataset.section === 'announcements'; b.classList.toggle('active', active); b.setAttribute('aria-current', active ? 'page' : 'false'); });
       return;
     }
     state.activeSection = section;
     if (section !== 'chats') $('#app-shell')?.classList.remove('in-mobile-chat');
     $$('.section-view').forEach((v) => v.classList.toggle('active', v.id === `section-${section}`));
-    $$('.rail-btn, .mnav-btn').forEach((b) => b.classList.toggle('active', b.dataset.section === section));
+    $$('.rail-btn[data-section], .mnav-btn[data-section]').forEach((b) => { const active = b.dataset.section === section; b.classList.toggle('active', active); b.setAttribute('aria-current', active ? 'page' : 'false'); });
     if (section === 'admin') loadDedicatedAdminPanel();
     else if (section === 'settings') { hydrateSettingsUI(); }
     else if (section === 'schedule') renderSchedule();
     else if (section === 'homework') renderHomework();
     else if (section === 'widgets') { loadFriends(); renderClassmates(); }
-    else if (section === 'alce') { openAlceSection().catch((err) => toast(err.message, 'error')); }
   }
 
   function clearPrivateAppState() {
+    ++privateStateEpoch;
+    ++state.chatOpenToken;
+    ++messageLoadGeneration;
     stopLiveSync();
-    state.alceApplications = [];
-    state.alceLoadedOnce = false;
-    state.alceReviewerServices = [];
-    state.alceReviewers = [];
+    state.replyTo = null;
+    state.editingMsg = null;
+    state.searchMode = false;
+    state.drafts = Object.create(null);
+    $('#message-input').value = '';
+    $('#in-chat-search-input').value = '';
+    updateComposerContext();
+    closeMentionPopover();
+    state.schedule = [];
+    state.homework = [];
+    state.lastFriendSearchUser = null;
     handledLiveMessageIds.clear();
     notifiedMessageIds.clear();
     state.chatMessagesReady = false;
@@ -3051,6 +2879,7 @@
     state.outgoingRequests = [];
     state.messageCache.clear();
     state.chatMembersCache.clear();
+    for (const activity of state.activityMap.values()) for (const entry of activity.values()) clearTimeout(entry.timer);
     state.activityMap.clear();
     renderChatList();
     renderMessages(false);
@@ -3082,7 +2911,8 @@
             updateNotifPromptUI();
           });
       }
-      const requestedChatId = Number(new URLSearchParams(location.search).get('openChat'));
+      const requestedChatId = pendingNotificationChatId || Number(new URLSearchParams(location.search).get('openChat'));
+      pendingNotificationChatId = null;
       const requestedChat = requestedChatId ? state.chats.find((c) => Number(c.id) === requestedChatId) : null;
       const general = state.chats.find((c) => c.type === 'class' && c.classId === state.user.classId) || state.chats.find((c) => c.type === 'class') || state.chats[0];
       if (requestedChat) {
@@ -3097,7 +2927,9 @@
 
   async function enterApp(meData, options = {}) {
     if (passwordRecoveryPending && options.allowRecovery !== true) return;
+    if (state.user?.id !== meData.user.id) ++privateStateEpoch;
     state.user = meData.user;
+    state.drafts = loadDrafts(state.user.id);
     state.classes = meData.classes || state.classes;
     state.className = meData.user.className || meData.defaultClass || '7Б';
     state.selectedAcademicClassId = meData.user.classId || state.classes[0]?.id || null;
@@ -3107,7 +2939,7 @@
 
     $('#sidebar-class-title').textContent = `Класс ${state.className}`;
     $('#auth-view').classList.add('hidden');
-    const needsPin = Boolean(state.settings?.hasAppLockPin) && sessionStorage.getItem('mb_pin_unlocked') !== '1';
+    const needsPin = Boolean(state.settings?.hasAppLockPin) && sessionStorage.getItem('mb_pin_unlocked') !== String(state.user.id);
     appLocked = needsPin;
     if (needsPin) {
       $('#app-shell').classList.add('hidden');
@@ -3288,8 +3120,9 @@
     try {
       const res = await api('/api/settings/verify-pin', { method: 'POST', body: { pin: $('#pin-unlock-input').value.trim() } });
       if (res.valid) {
-        sessionStorage.setItem('mb_pin_unlocked', '1');
+        sessionStorage.setItem('mb_pin_unlocked', String(state.user.id));
         appLocked = false;
+        state.drafts = loadDrafts(state.user?.id);
         $('#pin-lock-screen').classList.add('hidden');
         $('#pin-unlock-input').value = '';
         await initializeAuthenticatedApp();
@@ -3306,6 +3139,7 @@
   });
   $('#quick-lock-btn').addEventListener('click', async () => {
     if (!state.settings?.hasAppLockPin) return;
+    saveCurrentDraft();
     sessionStorage.removeItem('mb_pin_unlocked');
     appLocked = true;
     initializedAppUserId = null;
@@ -3314,8 +3148,9 @@
     $('#pin-lock-screen').classList.remove('hidden');
     $('#pin-unlock-error').classList.add('hidden');
     $('#pin-unlock-input').value = '';
-    await window.__cloudDisconnectRealtime?.();
+    const disconnect = window.__cloudDisconnectRealtime?.();
     clearPrivateAppState();
+    await disconnect;
     setTimeout(() => $('#pin-unlock-input')?.focus(), 0);
   });
 
@@ -3325,6 +3160,17 @@
   $('#mobile-theme-btn')?.addEventListener('click', () => $('#quick-theme-btn').click());
 
   $('#chat-search-input').addEventListener('input', renderChatList);
+  $('#chat-search-clear').addEventListener('click', () => {
+    const input = $('#chat-search-input'); input.value = ''; renderChatList(); input.focus();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (!state.user || appLocked || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
+    event.preventDefault();
+    if (state.activeSection !== 'chats') switchSection('chats');
+    if ($('#app-shell').classList.contains('in-mobile-chat') && window.innerWidth <= 820) closeMobileChatView();
+    const search = $('#chat-search-input');
+    search.focus({ preventScroll: true });
+  });
   $('#chat-folders').addEventListener('click', (e) => {
     const b = e.target.closest('.folder-pill'); if (!b) return;
     state.activeFolder = b.dataset.folder; $$('.folder-pill').forEach((p) => p.classList.toggle('active', p === b)); renderChatList();
@@ -3337,9 +3183,9 @@
   $('#chat-header-info').addEventListener('click', openChatInfoModal);
   $('#btn-chat-mute').addEventListener('click', () => { const c = getActiveChat(); if (!c || state.pendingChatFlags.has(`${c.id}:muted`)) return; void saveChatFlag(c.id, 'muted', !c.muted); });
   $('#btn-chat-search').addEventListener('click', () => { $('#in-chat-search-bar').classList.toggle('hidden'); $('#in-chat-search-input').focus(); });
-  $('#in-chat-search-go').addEventListener('click', () => { const q = $('#in-chat-search-input').value.trim(); state.searchMode = Boolean(q); loadMessages(state.activeChatId, { q }); });
+  $('#in-chat-search-go').addEventListener('click', () => { const q = $('#in-chat-search-input').value.trim(); state.searchMode = Boolean(q); loadMessages(state.activeChatId, { q }).catch(err => toast(err.message, 'error')); });
   $('#in-chat-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#in-chat-search-go').click(); });
-  $('#in-chat-search-close').addEventListener('click', () => { $('#in-chat-search-bar').classList.add('hidden'); $('#in-chat-search-input').value = ''; if (state.searchMode) { state.searchMode = false; loadMessages(state.activeChatId); } });
+  $('#in-chat-search-close').addEventListener('click', () => { $('#in-chat-search-bar').classList.add('hidden'); $('#in-chat-search-input').value = ''; if (state.searchMode) { state.searchMode = false; loadMessages(state.activeChatId).catch(err => toast(err.message, 'error')); } });
 
   $('#pinned-bar-jump').addEventListener('click', () => { const c = getActiveChat(); if (c?.pinnedMessage) jumpToMessage(c.pinnedMessage.id); });
   $('#pinned-bar-unpin').addEventListener('click', async () => { if (state.activeChatId) await api(`/api/chats/${state.activeChatId}/pin`, { method: 'POST', body: { messageId: null } }).catch((err) => toast(err.message, 'error')); });
@@ -3520,6 +3366,7 @@
   const msgInput = $('#message-input');
   msgInput.addEventListener('input', () => { autoResizeTextarea(msgInput); toggleSendVoiceButton(); saveCurrentDraft(); notifyTyping(); updateMentionPopover(); });
   msgInput.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     const pop = $('#mention-popover');
     if (pop && !pop.classList.contains('hidden')) {
       const items = $$('#mention-popover .mention-item');
@@ -3554,56 +3401,6 @@
   $('#btn-voice-send').addEventListener('click', () => stopVoiceRecording(true));
   $('#btn-create-poll').addEventListener('click', openPollModal);
 
-  // Alce forms and application review UI
-  $('#section-alce')?.addEventListener('click', async (e) => {
-    const start = e.target.closest('[data-alce-start]');
-    if (start) { renderAlceForm(start.dataset.alceStart); return; }
-    if (e.target.closest('[data-alce-close]')) { $('#alce-form-container').innerHTML = ''; state.alceActiveService = null; return; }
-    if (e.target.closest('#alce-refresh')) { await loadAlceApplications().catch((err) => toast(err.message, 'error')); return; }
-    const events = e.target.closest('[data-alce-events]');
-    if (events) { await showAlceEvents(events.dataset.alceEvents); return; }
-    const uploadToggle = e.target.closest('[data-alce-upload-toggle]');
-    if (uploadToggle) { $('#alce-upload-' + uploadToggle.dataset.alceUploadToggle)?.classList.toggle('hidden'); return; }
-    const uploadSubmit = e.target.closest('[data-alce-upload-submit]');
-    if (uploadSubmit) { await uploadAlceAttachment(uploadSubmit.dataset.alceUploadSubmit, $('#alce-upload-' + uploadSubmit.dataset.alceUploadSubmit)); return; }
-    const fileButton = e.target.closest('[data-alce-file]');
-    if (fileButton) {
-      const fileTab = window.open('about:blank', '_blank');
-      if (fileTab) fileTab.opener = null;
-      try {
-        const result = await api('/api/alce/applications/' + fileButton.dataset.alceFile + '/files/' + fileButton.dataset.alceFileIndex);
-        if (fileTab) fileTab.location.href = result.url;
-        else toast('Разрешите всплывающие окна, чтобы открыть приватный документ', 'info');
-      } catch (error) {
-        try { fileTab?.close(); } catch {}
-        toast(error.message || 'Не удалось открыть документ', 'error');
-      }
-      return;
-    }
-    const review = e.target.closest('[data-alce-review]');
-    if (review) { $('#alce-review-' + review.dataset.alceReview)?.classList.toggle('hidden'); return; }
-    const save = e.target.closest('[data-alce-save-review]');
-    if (save) { await saveAlceReview(save.dataset.alceSaveReview); return; }
-    const removeReviewer = e.target.closest('[data-alce-remove-reviewer]');
-    if (removeReviewer) { await removeAlceReviewer(removeReviewer.dataset.alceRemoveReviewer); return; }
-  });
-  $('#section-alce')?.addEventListener('change', (e) => {
-    if (e.target.matches('[data-alce-upload-field]')) {
-      const panel = e.target.closest('.alce-file-upload-area');
-      const file = panel?.querySelector('[data-alce-upload-input]');
-      const option = e.target.selectedOptions?.[0];
-      if (file && option) { file.accept = e.target.value === 'charter' ? 'application/pdf,.pdf' : 'image/jpeg,image/png,image/webp,image/heic'; file.value = ''; }
-    }
-    if (e.target.name === 'leaderCount') {
-      const wrap = $('#alce-col-leaders-wrap');
-      if (wrap) { wrap.classList.toggle('hidden', e.target.value !== 'multiple'); const area = wrap.querySelector('textarea'); if (area) area.required = e.target.value === 'multiple'; }
-    }
-  });
-  $('#section-alce')?.addEventListener('submit', async (e) => {
-    if (e.target.id === 'alce-reviewer-form') { await saveAlceReviewer(e); return; }
-    if (e.target.id !== 'alce-application-form') return;
-    e.preventDefault(); await submitAlceApplication(e.target);
-  });
   // Friends (Discord-style) events
   $('#friend-search-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -3815,10 +3612,14 @@
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('message', (ev) => {
       if (ev.data?.type === 'OPEN_CHAT' && ev.data.chatId) {
-        switchSection('chats'); openChat(Number(ev.data.chatId));
+        const chatId = Number(ev.data.chatId);
+        if (!Number.isSafeInteger(chatId) || chatId <= 0) return;
+        if (appLocked || !state.user || !initializedAppUserId) { pendingNotificationChatId = chatId; return; }
+        if (state.chats.some(chat => Number(chat.id) === chatId)) { switchSection('chats'); openChat(chatId); }
         return;
       }
       if (ev.data?.type === 'PUSH_FOREGROUND' && ev.data.payload) {
+        if (appLocked || !state.user) return;
         const payload = ev.data.payload;
         const notificationKey = payload.eventId || (payload.messageId ? `message:${payload.messageId}` : null);
         if (!markMessageNotified(notificationKey)) return;
