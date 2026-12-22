@@ -21,9 +21,9 @@ const fixture = [
   'function message(id,content,sender=peer,chatId=1){return {id,chatId,senderId:sender.id,sender,content,msgType:"text",createdAt:Date.now(),reactions:[],isRead:false,deleted:false,pending:false};}',
   'const stress=new URLSearchParams(location.search).has("stress");',
   'let messages=stress?Array.from({length:125},(_,i)=>message(i+1,"История "+(i+1),i%2?user:peer)): [message(1,"Тестовое сообщение")], next=stress?126:2;',
-  'let listener=null, plans=[], stats={posts:0,reads:[],after:[],before:[],reactions:0,edits:0,deletes:0};',
+  'let listener=null, plans=[], reactionGate=null, releaseReaction=null, stats={posts:0,reads:[],after:[],before:[],reactions:0,edits:0,deletes:0};',
   'function deliver(item){listener?.("message:new",{chatId:item.chatId,message:structuredClone(item)});}',
-  'window.__fixture={stats,plan:(...items)=>plans.push(...items),append:(count)=>{const added=Array.from({length:count},(_,i)=>message(next++,"Пропущенное "+(i+1)));messages.push(...added);deliver(added.at(-1));return added.map(x=>x.id);},emit:id=>{const m=messages.find(x=>x.id===id);if(m)deliver(m);},removeChat:id=>{chats=chats.filter(x=>x.id!==id);},offline:value=>{Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>!value});window.dispatchEvent(new Event(value?"offline":"online"));}};',
+  'window.__fixture={stats,holdReaction:()=>{reactionGate=new Promise(r=>releaseReaction=r);},releaseReaction:()=>{releaseReaction?.();reactionGate=null;releaseReaction=null;},plan:(...items)=>plans.push(...items),append:(count)=>{const added=Array.from({length:count},(_,i)=>message(next++,"Пропущенное "+(i+1)));messages.push(...added);deliver(added.at(-1));return added.map(x=>x.id);},emit:id=>{const m=messages.find(x=>x.id===id);if(m)deliver(m);},removeChat:id=>{chats=chats.filter(x=>x.id!==id);},offline:value=>{Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>!value});window.dispatchEvent(new Event(value?"offline":"online"));}};',
   'const native=window.fetch.bind(window);',
   'window.__cloudConnectRealtime=async(onEvent,onBanner)=>{listener=onEvent;onBanner(false);};',
   'window.__cloudDisconnectRealtime=async()=>{listener=null;};',
@@ -54,7 +54,7 @@ const fixture = [
   '  if(url.searchParams.has("q"))rows=rows.filter(m=>m.content.includes(url.searchParams.get("q")));',
   '  return out({messages:rows.slice(-limit),hasMore:!url.searchParams.has("q")&&rows.length>limit});',
   ' }',
-  ' if(/^\\/api\\/messages\\/\\d+\\/reactions$/.test(path)&&method==="POST"){stats.reactions++;const id=Number(path.split("/")[3]),item=messages.find(m=>m.id===id);if(!item)return out({error:"Not found"},404);const index=item.reactions.findIndex(r=>r.emoji===body.emoji);if(index>=0)item.reactions.splice(index,1);else item.reactions.push({emoji:body.emoji,count:1,reactedByMe:true});await new Promise(r=>setTimeout(r,150));listener?.("message:reaction",{chatId:item.chatId,messageId:item.id,reactions:structuredClone(item.reactions)});return out({ok:true});}',
+  ' if(/^\\/api\\/messages\\/\\d+\\/reactions$/.test(path)&&method==="POST"){stats.reactions++;const id=Number(path.split("/")[3]),item=messages.find(m=>m.id===id);if(!item)return out({error:"Not found"},404);const index=item.reactions.findIndex(r=>r.emoji===body.emoji);if(index>=0)item.reactions.splice(index,1);else item.reactions.push({emoji:body.emoji,count:1,reactedByMe:true});if(reactionGate)await reactionGate;listener?.("message:reaction",{chatId:item.chatId,messageId:item.id,reactions:structuredClone(item.reactions)});return out({ok:true});}',
   ' if(/^\\/api\\/messages\\/\\d+$/.test(path)){const item=messages.find(m=>m.id===Number(path.split("/")[3]));if(!item)return out({error:"Not found"},404);if(method==="PATCH"){stats.edits++;item.content=body.content;item.editedAt=Date.now();listener?.("message:updated",{chatId:item.chatId,message:structuredClone(item)});return out({message:item});}if(method==="DELETE"){stats.deletes++;item.content="";item.deleted=true;listener?.("message:deleted",{chatId:item.chatId,messageId:item.id});return out({ok:true});}}',
   ' if(path.startsWith("/api/push/"))return out({enabled:false,subscriptions:0});',
   ' return out({error:"Fixture route not implemented: "+path},404);',
@@ -237,12 +237,14 @@ try{
   await fill('#message-input','Исправленный ответ');await click('#btn-send-msg');
   await wait('document.querySelector("[data-msg-id=\\"203\\"] .msg-text").textContent==="Исправленный ответ"&&window.__fixture.stats.edits===1','edited message confirmed');
   await check('document.querySelector("#message-input").value==="Черновик перед правкой"','editing restores unrelated draft');
+  await ev('window.__fixture.holdReaction();true');
   await click('[data-open-ctx="200"]');
   await ev('document.querySelector("[data-ctx-react]").click();true');
   await wait('document.querySelector("[data-react-msg=\\"200\\"]")','reaction appears');
   await ev('document.querySelector("[data-react-msg=\\"200\\"]").click();true');
-  await sleep(220);
-  await check('window.__fixture.stats.reactions===1&&document.querySelector("[data-react-msg=\\"200\\"]")','rapid second reaction does not race first write');
+  await check('window.__fixture.stats.reactions===1&&Boolean(document.querySelector("[data-react-msg=\\"200\\"]"))','rapid second reaction does not race first write');
+  await ev('window.__fixture.releaseReaction();true');
+  await sleep(100);
   await click('[data-react-msg="200"]');
   await wait('window.__fixture.stats.reactions===2&&!document.querySelector("[data-react-msg=\\"200\\"]")','reaction removed');
   await click('[data-open-ctx="203"]');await click('[data-ctx-act="delete"]');
