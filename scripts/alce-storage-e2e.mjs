@@ -8,6 +8,13 @@ if (!base || !anonKey || !serviceKey) {
   throw new Error('API_URL, ANON_KEY and SERVICE_ROLE_KEY are required; values are never logged');
 }
 
+// This harness creates users, rows and objects. Refuse remote endpoints before
+// any request, even if a production service-role key was mistakenly supplied.
+if (process.env.ALCE_SYNTHETIC_ONLY !== '1' ||
+    !['http://127.0.0.1:54321', 'http://localhost:54321'].includes(base)) {
+  throw new Error('ALCE_SYNTHETIC_ONLY=1 and a disposable loopback Supabase API are required');
+}
+
 const bucket = 'alce-private';
 const password = 'Local-Alce-E2E-' + randomUUID() + '!';
 let assertionCount = 0;
@@ -56,7 +63,10 @@ function checkHttp(label, result, predicate, expected) {
 }
 
 async function request(path, { token = serviceKey, key = serviceKey, method = 'GET', body, headers = {} } = {}) {
-  const response = await fetch(new URL(path, base), {
+  const url = new URL(path, base);
+  if (url.origin !== new URL(base).origin) throw new Error('Non-local request blocked');
+  const response = await fetch(url, {
+    redirect: 'error',
     method,
     headers: {
       apikey: key,
@@ -176,7 +186,7 @@ async function signedFetch(result) {
 
   let response;
   try {
-    response = await fetch(url);
+    response = await fetch(url, { redirect: 'error' });
   } catch {
     throw new Error('Signed URL download request failed; request URL redacted');
   }

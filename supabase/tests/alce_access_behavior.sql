@@ -106,11 +106,13 @@ select extensions.is((select count(*)::integer from public.alce_application_even
 select extensions.throws_ok(
   $$select public.alce_process_application('a2000000-0000-4000-8000-000000000011', 'approved', null)$$,
   '42501',
+  null::text,
   'Applicant cannot approve or process their own application'
 );
 select extensions.throws_ok(
   $$update public.alce_applications set status = 'approved' where id = 'a2000000-0000-4000-8000-000000000011'$$,
   '42501',
+  null::text,
   'Applicant cannot bypass the reviewer RPC through direct REST column updates'
 );
 
@@ -140,6 +142,7 @@ select extensions.is(
 select extensions.throws_ok(
   $$select public.alce_process_application('a2000000-0000-4000-8000-000000000012', 'in_review', null)$$,
   '42501',
+  null::text,
   'A different same-direction reviewer cannot process an assigned application'
 );
 
@@ -189,16 +192,19 @@ set local "request.jwt.claim.sub" = 'a1000000-0000-4000-8000-000000000012';
 select extensions.throws_ok(
   $$update public.alce_applications set assigned_reviewer_id = null where id = 'a2000000-0000-4000-8000-000000000011'$$,
   '42501',
+  null::text,
   'Reviewer cannot bypass the workflow RPC to unassign an application'
 );
 select extensions.throws_ok(
   $$update public.alce_applications set status = 'approved' where id = 'a2000000-0000-4000-8000-000000000011'$$,
   '42501',
+  null::text,
   'Reviewer cannot bypass the workflow RPC to change status directly'
 );
 select extensions.throws_ok(
   $$update public.alce_applications set public_message = 'Direct REST message' where id = 'a2000000-0000-4000-8000-000000000011'$$,
   '42501',
+  null::text,
   'Reviewer cannot bypass the workflow RPC to change public_message directly'
 );
 
@@ -211,6 +217,7 @@ select extensions.is((select count(*)::integer from public.alce_applications), 1
 select extensions.throws_ok(
   $$select public.alce_process_application('a2000000-0000-4000-8000-000000000013', 'in_review', null)$$,
   '42501',
+  null::text,
   'Employment reviewer cannot process a passport application'
 );
 
@@ -223,6 +230,7 @@ select extensions.is((select count(*)::integer from public.alce_applications), 0
 select extensions.throws_ok(
   $$select public.alce_process_application('a2000000-0000-4000-8000-000000000013', 'in_review', null)$$,
   '42501',
+  null::text,
   'Inactive reviewer cannot process an application'
 );
 
@@ -236,6 +244,7 @@ select extensions.is((select count(*)::integer from public.alce_application_even
 select extensions.throws_ok(
   $$select public.alce_process_application('a2000000-0000-4000-8000-000000000013', 'in_review', null)$$,
   '42501',
+  null::text,
   'Unrelated user cannot process an application'
 );
 
@@ -273,6 +282,7 @@ select extensions.throws_ok(
   $$insert into public.alce_reviewers (user_id, service_type, is_active)
     values ('a1000000-0000-4000-8000-000000000017', 'passport', true)$$,
   '42501',
+  null::text,
   'Admin cannot assign reviewer scope to their own account through direct REST'
 );
 
@@ -285,6 +295,7 @@ select extensions.lives_ok(
 select extensions.throws_ok(
   $$select public.alce_process_application('a2000000-0000-4000-8000-000000000013', 'in_review', null)$$,
   '42501',
+  null::text,
   'Admin cannot process applications merely because their profile role is admin'
 );
 
@@ -292,6 +303,7 @@ select extensions.throws_ok(
   $$insert into public.alce_reviewers (user_id, service_type, is_active)
     values ('a1000000-0000-4000-8000-000000000012', 'employment', true)$$,
   '23505',
+  null::text,
   'One profile cannot receive a second reviewer direction'
 );
 
@@ -299,6 +311,7 @@ select extensions.throws_ok(
   $$insert into public.alce_reviewers (user_id, service_type, is_active)
     values ('a1000000-0000-4000-8000-000000000011', 'not_a_service', true)$$,
   '23514',
+  null::text,
   'Reviewer service_type rejects values outside the four directions'
 );
 
@@ -306,6 +319,7 @@ select extensions.throws_ok(
   $$insert into public.alce_reviewers (user_id, service_type, is_active)
     values ('a1000000-0000-4000-8000-000000000011', null, true)$$,
   '23502',
+  null::text,
   'Reviewer service_type cannot be NULL or act as a global scope'
 );
 

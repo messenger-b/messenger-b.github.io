@@ -1,0 +1,37 @@
+name: Alce disposable synthetic SQL and HTTP
+
+on:
+  pull_request:
+    branches:
+      - main
+      - fix/alce-al001-event-log-access-tests-20261201
+
+permissions:
+  contents: read
+
+jobs:
+  alce-synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ALCE_SYNTHETIC_ONLY: "1"
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 20
+      - name: Install pinned Supabase CLI
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13
+        with:
+          version: 3.5.0
+      - name: Check test inventory and runner syntax
+        run: |
+          bash -n scripts/run-alce-synthetic.sh
+          node --check scripts/alce-storage-e2e.mjs
+          python3 .github/scripts/alce-test-inventory.py
+      - name: Run disposable synthetic SQL and HTTP
+        run: bash scripts/run-alce-synthetic.sh
