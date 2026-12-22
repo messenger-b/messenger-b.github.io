@@ -36,9 +36,11 @@ test('saving a password offers a separate explicit continue action', () => {
   assert.match(continueHandler, /enterApp[\s\S]*passwordRecoveryPending = false;[\s\S]*window\.__MB_PASSWORD_RECOVERY_PENDING__ = false;/);
 });
 
-test('all app-shell assets and the worker use cache version 17', () => {
+test('all app-shell assets and the worker use the same release version', () => {
   const versions = [...html.matchAll(/\?v=([0-9.]+)/g)].map((match) => match[1]);
   assert.equal(versions.length, 8);
-  assert.ok(versions.every((version) => version === '20261201.17'));
-  assert.match(sw, /const CACHE_NAME = 'messenger-b-shell-20261201-17';/);
+  const version = versions[0];
+  assert.ok(versions.every((item) => item === version));
+  assert.ok(sw.includes("const ASSET_VERSION = '" + version + "';"));
+  assert.ok(sw.includes("const CACHE_NAME = 'messenger-b-shell-" + version.replace('.', '-') + "';"));
 });

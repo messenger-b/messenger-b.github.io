@@ -1,18 +1,19 @@
 'use strict';
 
 // Change this value when any app-shell asset changes.
-const CACHE_NAME = 'messenger-b-shell-20261201-17';
+const CACHE_NAME = 'messenger-b-shell-20261223-1';
+const ASSET_VERSION = '20261223.1';
 const APP_SHELL = [
   '/',
   '/index.html',
-  '/styles.css',
-  '/icons.js',
-  '/config.js',
-  '/fcm-bridge.js',
-  '/supabase-bridge.js',
-  '/homework-date.js',
-  '/message-grouping.js',
-  '/app.js',
+  '/styles.css?v=' + ASSET_VERSION,
+  '/icons.js?v=' + ASSET_VERSION,
+  '/config.js?v=' + ASSET_VERSION,
+  '/fcm-bridge.js?v=' + ASSET_VERSION,
+  '/supabase-bridge.js?v=' + ASSET_VERSION,
+  '/homework-date.js?v=' + ASSET_VERSION,
+  '/message-grouping.js?v=' + ASSET_VERSION,
+  '/app.js?v=' + ASSET_VERSION,
   '/manifest.webmanifest',
   '/icons/icon.svg',
 ];
@@ -36,40 +37,47 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
+// Cache only the precached, versioned shell. OAuth, auth callbacks and other
+// routes must never populate the app shell or get its offline fallback.
+const SHELL_ASSETS = new Map(APP_SHELL
+  .filter((path) => path !== '/' && path !== '/index.html')
+  .map((path) => [path.split('?')[0], path]));
+
+function isShellNavigation(url) {
+  if (url.pathname !== '/' && url.pathname !== '/index.html') return false;
+  return [...url.searchParams.keys()].every((key) => key === 'openChat')
+    && url.searchParams.getAll('openChat').length <= 1;
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
-
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) return;
 
   if (request.mode === 'navigate') {
+    if (!isShellNavigation(url)) return;
     event.respondWith((async () => {
       try {
-        const response = await fetch(request);
-        if (response && response.ok) {
-          const cache = await caches.open(CACHE_NAME);
-          await cache.put('/index.html', response.clone());
-        }
-        return response;
+        return await fetch(request);
       } catch {
-        return (await caches.match('/index.html')) || Response.error();
+        const cache = await caches.open(CACHE_NAME);
+        return (await cache.match('/index.html')) || Response.error();
       }
     })());
     return;
   }
 
+  const cachedPath = SHELL_ASSETS.get(url.pathname);
+  if (!cachedPath) return;
+  // Never serve an older cached bundle for a different version or query.
+  if (url.search && url.pathname + url.search !== cachedPath) return;
   event.respondWith((async () => {
     try {
-      const response = await fetch(request);
-      if (response && response.ok && response.type === 'basic') {
-        const cache = await caches.open(CACHE_NAME);
-        await cache.put(request, response.clone());
-      }
-      return response;
+      return await fetch(request);
     } catch {
-      return (await caches.match(request, { ignoreSearch: true })) || Response.error();
+      const cache = await caches.open(CACHE_NAME);
+      return (await cache.match(cachedPath)) || Response.error();
     }
   })());
 });
@@ -82,6 +90,8 @@ self.addEventListener('push', (event) => {
     } catch {
       payload = { body: event.data?.text?.() || 'Новое сообщение' };
     }
+
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) payload = {};
 
     const messageId = payload.messageId == null ? null : String(payload.messageId);
     const eventId = payload.eventId == null
