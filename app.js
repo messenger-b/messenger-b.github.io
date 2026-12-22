@@ -383,6 +383,14 @@
     const fields = ['content','editedAt','deleted','isRead','reactions','poll','attachment'];
     return fields.some(field => JSON.stringify(current[field] ?? null) !== JSON.stringify(next[field] ?? null)) ? next : current;
   }
+  function mergeHistorySnapshot(retained, incoming, reactionPending) {
+    const byId = new Map(retained.map(row => [String(row.id), row]));
+    const repaired = incoming.map(fresh => {
+      const current = byId.get(String(fresh.id));
+      return current ? reconcileSnapshotMessage(current, fresh, reactionPending.has(String(fresh.id))) : fresh;
+    });
+    return mergeMessageRows(retained, repaired);
+  }
   function isNewerPreview(current, incoming) {
     if (!current) return true;
     const a = serverMessageId(current.id), b = serverMessageId(incoming.id);
@@ -796,6 +804,28 @@
     state.messages = mergeMessageRows(state.messages, messages);
   }
 
+  function applyMessageMutation(chatId, messageId, mutate) {
+    let activeChanged = false;
+    const apply = rows => {
+      let changed = false;
+      const next = rows.map(row => {
+        if (String(row.id) !== String(messageId)) return row;
+        const updated = mutate(row);
+        if (updated !== row) changed = true;
+        return updated;
+      });
+      return changed ? next : rows;
+    };
+    const cache = state.messageCache.get(Number(chatId));
+    if (cache) cache.messages = apply(cache.messages);
+    if (Number(chatId) === Number(state.activeChatId)) {
+      const next = apply(state.messages);
+      activeChanged = next !== state.messages;
+      state.messages = next;
+    }
+    if (activeChanged) renderMessages(false);
+  }
+
   function handleRealtimeEvent(event, payload) {
     if (!state.user || appLocked) return;
     switch (event) {
@@ -867,28 +897,24 @@
       }
 
       case 'message:updated': {
-        if (payload.chatId === state.activeChatId) {
-          const idx = state.messages.findIndex((m) => m.id === payload.message.id);
-          if (idx !== -1) { state.messages[idx] = payload.message; renderMessages(false); }
-        }
-        loadChats();
+        applyMessageMutation(payload.chatId, payload.message.id, row =>
+          reconcileSnapshotMessage(row, payload.message, state.reactionPending.has(String(row.id))));
+        loadChats().catch(error => console.warn('[Live Sync]', error.message));
         break;
       }
 
       case 'message:deleted': {
-        if (payload.chatId === state.activeChatId) {
-          const m = state.messages.find((x) => x.id === payload.messageId);
-          if (m) { m.deleted = true; m.content = ''; m.attachment = null; m.poll = null; renderMessages(false); }
-        }
-        loadChats();
+        applyMessageMutation(payload.chatId, payload.messageId, row => row.deleted ? row : {
+          ...row, deleted: true, content: '', attachment: null, poll: null, replyTo: null, forwardedFrom: null, reactions: [],
+        });
+        loadChats().catch(error => console.warn('[Live Sync]', error.message));
         break;
       }
 
       case 'message:reaction': {
-        if (payload.chatId === state.activeChatId) {
-          const m = state.messages.find((x) => x.id === payload.messageId);
-          if (m) { m.reactions = payload.reactions; renderMessages(false); }
-        }
+        applyMessageMutation(payload.chatId, payload.messageId, row =>
+          row.deleted || JSON.stringify(row.reactions || []) === JSON.stringify(payload.reactions || [])
+            ? row : { ...row, reactions: payload.reactions || [] });
         break;
       }
 
@@ -1602,7 +1628,7 @@
       } else {
         const cache = state.messageCache?.get(Number(chatId));
         const retained = cache?.messages || [];
-        state.messages = mergeMessageRows(retained, rows);
+        state.messages = mergeHistorySnapshot(retained, rows, state.reactionPending);
         // Only a first successful history snapshot initializes the cursor.
         // Realtime and latest-page repair may be ahead of it, but never advance it.
         state.syncCursor = cache?.syncCursor ?? state.syncCursor ?? newestServerId(rows);

@@ -47,8 +47,10 @@ async function handlePair(req,res,url){
     const limit=Math.max(1,Math.min(100,Number(url.searchParams.get('limit'))||40));
     let rows=pairMessages.slice();
     if(url.searchParams.has('after')){
-      const after=Number(url.searchParams.get('after'));pairTrace.push({actor,op:'after',after});
-      return send({messages:rows.filter(m=>m.id>after).slice(0,limit).map(expose),hasMore:false});
+      const after=Number(url.searchParams.get('after'));
+      const page=rows.filter(m=>m.id>after).slice(0,limit).map(expose);
+      pairTrace.push({actor,op:'after',after,ids:page.map(m=>m.id)});
+      return send({messages:page,hasMore:false});
     }
     if(url.searchParams.has('before'))rows=rows.filter(m=>m.id<Number(url.searchParams.get('before')));
     if(url.searchParams.has('q'))rows=rows.filter(m=>m.content.includes(url.searchParams.get('q')));
@@ -380,7 +382,7 @@ try{
   await wait('document.querySelector(".msg-row[data-msg-id=\\\"4\\\"]")&&!document.querySelector(".msg-row.pending")','third shared server write');
   await call2('Page.bringToFront');
   await wait2('document.querySelector(".msg-row[data-msg-id=\\\"4\\\"] .msg-text")?.textContent==="Восстановление без Realtime"','Bob recovers message via HTTP poll');
-  assert.ok(pairTrace.some(e=>e.actor==='bob'&&e.op==='after'&&e.after<4),'Bob must use incremental HTTP endpoint');
+  await until(()=>pairTrace.some(e=>e.actor==='bob'&&e.op==='after'&&e.ids?.includes(4)),'Bob incremental HTTP response actually includes message 4');
   assert.equal(await ev2('document.querySelectorAll(".msg-row").length===4&&new Set(Array.from(document.querySelectorAll(".msg-row"),m=>m.dataset.msgId)).size===4'),true);
   console.log('BROWSER_PASS second browser recovers dropped realtime through shared HTTP backend');
   await fill2('#message-input','Черновик только Бориса');
@@ -390,7 +392,7 @@ try{
   assert.deepEqual(pairTrace.filter(e=>e.op==='send').map(e=>[e.actor,e.id]),[['alice',2],['bob',3],['alice',4]]);
   assert.equal(pairMessages.length,4);
   console.log('BROWSER_PASS shared backend contains exactly three submitted messages and one seed');
-  await call2('Page.close');ws2.close();ws2=null;
+  await call('Target.closeTarget',{targetId:second.targetId});ws2.close();ws2=null;
   assert.deepEqual(exceptions,[],'Unexpected browser JavaScript exceptions');
   console.log('BROWSER_SMOKE_RESULT=PASS');
 }finally{

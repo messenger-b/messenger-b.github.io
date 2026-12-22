@@ -267,3 +267,31 @@ test('batch merge of 1000 shuffled messages preserves every ID and pending row',
   assert.equal(merged.length,1001);assert.equal(merged[999].id,1000);assert.equal(merged[1000].id,'tmp_x');
   assert.equal(Array.from(merged.slice(0,1000),m=>m.id).every((id,i)=>id===i+1),true);
 });
+
+test('inactive chat cache receives mutations without touching the active conversation',()=>{
+  const start=app.indexOf('  function applyMessageMutation('),end=app.indexOf('  function handleRealtimeEvent(',start);
+  let renders=0;
+  const c={state:{activeChatId:1,messages:[{id:1,content:'active'}],messageCache:new Map([[2,{messages:[{id:20,content:'old'}]}]])},renderMessages:()=>renders++};
+  vm.runInNewContext(app.slice(start,end),c);
+  c.applyMessageMutation(2,20,row=>({...row,content:'updated'}));
+  assert.equal(c.state.messageCache.get(2).messages[0].content,'updated');
+  assert.equal(c.state.messages[0].content,'active');
+  assert.equal(renders,0);
+});
+test('mutation in search updates both result and independently cached normal history',()=>{
+  const start=app.indexOf('  function applyMessageMutation('),end=app.indexOf('  function handleRealtimeEvent(',start);
+  let renders=0;
+  const c={state:{activeChatId:2,searchMode:true,messages:[{id:20,content:'old'}],messageCache:new Map([[2,{messages:[{id:19,content:'previous'},{id:20,content:'old'}]}]])},renderMessages:()=>renders++};
+  vm.runInNewContext(app.slice(start,end),c);
+  c.applyMessageMutation(2,20,row=>({...row,deleted:true,content:''}));
+  assert.equal(c.state.messages[0].deleted,true);
+  assert.equal(c.state.messageCache.get(2).messages[1].deleted,true);
+  assert.equal(c.state.messageCache.get(2).messages[0].content,'previous');
+  assert.equal(renders,1);
+});
+test('reopened history snapshot cannot revive a deleted cache row or regress a confirmed edit',()=>{
+  const c=syncFixture(),cached=[{id:1,content:'',deleted:true},{id:2,content:'new',editedAt:200}];
+  const rows=c.mergeHistorySnapshot(cached,[{id:1,content:'old',deleted:false},{id:2,content:'old',editedAt:100},{id:3,content:'fresh'}],new Set());
+  assert.equal(rows[0].deleted,true);assert.equal(rows[0].content,'');
+  assert.equal(rows[1].content,'new');assert.equal(rows[2].id,3);
+});
