@@ -2836,13 +2836,13 @@
       switchSection('chats');
       const ann = state.chats.find((c) => c.type === 'announcements') || state.chats.find((c) => c.type === 'school_announcements');
       if (ann) openChat(ann.id);
-      $('.rail-btn[data-section], .mnav-btn[data-section]').forEach((b) => { const active = b.dataset.section === 'announcements'; b.classList.toggle('active', active); b.setAttribute('aria-current', active ? 'page' : 'false'); });
+      $$('.rail-btn[data-section], .mnav-btn[data-section]').forEach((b) => { const active = b.dataset.section === 'announcements'; b.classList.toggle('active', active); b.setAttribute('aria-current', active ? 'page' : 'false'); });
       return;
     }
     state.activeSection = section;
     if (section !== 'chats') $('#app-shell')?.classList.remove('in-mobile-chat');
     $$('.section-view').forEach((v) => v.classList.toggle('active', v.id === `section-${section}`));
-    $('.rail-btn[data-section], .mnav-btn[data-section]').forEach((b) => { const active = b.dataset.section === section; b.classList.toggle('active', active); b.setAttribute('aria-current', active ? 'page' : 'false'); });
+    $$('.rail-btn[data-section], .mnav-btn[data-section]').forEach((b) => { const active = b.dataset.section === section; b.classList.toggle('active', active); b.setAttribute('aria-current', active ? 'page' : 'false'); });
     if (section === 'admin') loadDedicatedAdminPanel();
     else if (section === 'settings') { hydrateSettingsUI(); }
     else if (section === 'schedule') renderSchedule();
