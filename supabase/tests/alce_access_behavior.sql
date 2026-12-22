@@ -344,7 +344,7 @@ select extensions.is(
 );
 
 select extensions.is(
-  (select is_nullable
+  (select is_nullable::text
    from information_schema.columns
    where table_schema = 'public'
      and table_name = 'alce_reviewers'
