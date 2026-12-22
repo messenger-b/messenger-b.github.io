@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261223.2" />
+  <link rel="stylesheet" href="/styles.css?v=20261223.3" />
 </head>
 <body>
   <div id="connection-banner" class="connection-banner hidden">
@@ -128,13 +128,12 @@
         </div>
       </div>
       <nav class="mobile-nav" id="mobile-nav" aria-label="Мобильная навигация">
-        <button class="mnav-btn active" data-section="chats"><span data-ico="chats" data-ico-size="18"></span><span>Чаты</span><span id="mbadge-chats" class="mbadge hidden">0</span></button>
+        <button class="mnav-btn active" data-section="chats" aria-current="page"><span data-ico="chats" data-ico-size="18"></span><span>Чаты</span><span id="mbadge-chats" class="mbadge hidden">0</span></button>
         <button class="mnav-btn" data-section="announcements"><span data-ico="megaphone" data-ico-size="18"></span><span>Объявл.</span><span id="mbadge-ann" class="mbadge hidden">0</span></button>
         <button class="mnav-btn" data-section="schedule"><span data-ico="calendar" data-ico-size="18"></span><span>Уроки</span></button>
         <button class="mnav-btn" data-section="homework"><span data-ico="book" data-ico-size="18"></span><span>ДЗ</span><span id="mbadge-hw" class="mbadge warn hidden">0</span></button>
         <button class="mnav-btn" data-section="widgets"><span data-ico="users" data-ico-size="18"></span><span>Друзья</span><span id="mbadge-friends" class="mbadge hidden">0</span></button>
         <button class="mnav-btn manager-only hidden" data-section="admin"><span data-ico="shield" data-ico-size="18"></span><span>Админ</span><span id="mbadge-online" class="mbadge ok hidden">0</span></button>
-        <button class="mnav-btn" data-section="alce"><span data-ico="school" data-ico-size="18"></span><span>Alce</span></button>
         <button class="mnav-btn" data-section="settings"><span data-ico="settings" data-ico-size="18"></span><span>Настр.</span></button>
       </nav>
     </header>
@@ -143,7 +142,7 @@
     <nav class="nav-rail" aria-label="Основная навигация">
       <div class="rail-brand" title="Мессенджер Б">Б</div>
       <div class="rail-items">
-        <button class="rail-btn active" data-section="chats" title="Чаты">
+        <button class="rail-btn active" data-section="chats" aria-current="page" title="Чаты">
           <span class="rail-icon" data-ico="chats" data-ico-size="21"></span>
           <span class="rail-label">Чаты</span>
           <span id="badge-chats" class="badge hidden">0</span>
@@ -171,10 +170,6 @@
           <span class="rail-icon" data-ico="shield" data-ico-size="21"></span>
           <span class="rail-label" id="rail-admin-label">Админ</span>
           <span id="badge-online" class="badge badge-ok hidden">0</span>
-        </button>
-        <button class="rail-btn" data-section="alce" title="Alce — услуги и заявления">
-          <span class="rail-icon" data-ico="school" data-ico-size="21"></span>
-          <span class="rail-label">Alce</span>
         </button>
         <button class="rail-btn" data-section="settings" title="Настройки, персонализация, конфиденциальность">
           <span class="rail-icon" data-ico="settings" data-ico-size="21"></span>
@@ -206,7 +201,8 @@
             </div>
             <div class="search-box">
               <span class="search-icon" data-ico="search" data-ico-size="16"></span>
-              <input type="text" id="chat-search-input" placeholder="Поиск чатов..." />
+              <input type="search" id="chat-search-input" placeholder="Поиск чатов…" aria-label="Поиск чатов" autocomplete="off" />
+              <button type="button" id="chat-search-clear" class="icon-btn tiny hidden" aria-label="Очистить поиск" title="Очистить поиск"><span data-ico="close" data-ico-size="15"></span></button>
             </div>
             <div class="chat-folders" id="chat-folders">
               <button class="folder-pill active" data-folder="all">Все</button>
@@ -254,7 +250,7 @@
             </header>
 
             <div id="in-chat-search-bar" class="in-chat-search-bar hidden">
-              <input type="text" id="in-chat-search-input" placeholder="Найти сообщения в этом чате..." />
+              <input type="search" id="in-chat-search-input" placeholder="Найти сообщения в этом чате…" aria-label="Поиск сообщений" />
               <button id="in-chat-search-go" class="btn btn-sm btn-primary">Найти</button>
               <button id="in-chat-search-close" class="icon-btn"><span data-ico="close" data-ico-size="16"></span></button>
             </div>
@@ -325,7 +321,7 @@
                   <button id="btn-attach-media" class="icon-btn" title="Открыть галерею фото и видео"><span data-ico="gallery" data-ico-size="20"></span></button>
                   <button id="btn-attach-file" class="icon-btn" title="Прикрепить документ"><span data-ico="file" data-ico-size="20"></span></button>
                   <button id="btn-create-poll" class="icon-btn" title="Создать опрос"><span data-ico="poll" data-ico-size="20"></span></button>
-                  <textarea id="message-input" rows="1" placeholder="Сообщение... (введите @ чтобы упомянуть)"></textarea>
+                  <textarea id="message-input" rows="1" aria-label="Текст сообщения" placeholder="Сообщение… (введите @ чтобы упомянуть)"></textarea>
                   <button id="btn-voice-record" class="icon-btn" title="Записать голосовое сообщение"><span data-ico="mic" data-ico-size="20"></span></button>
                   <button id="btn-send-msg" class="btn-send hidden" title="Отправить"><span data-ico="send" data-ico-size="18"></span></button>
                 </div>
@@ -511,65 +507,6 @@
         </div>
       </section>
 
-      <!-- ALCE PUBLIC SERVICES -->
-      <section id="section-alce" class="section-view">
-        <div class="page-container alce-page">
-          <div class="page-header">
-            <div>
-              <h2>Alce — государственные услуги 7 «Б»</h2>
-              <p class="muted">Automated Legal & Class Ecosystem · единая система заявлений</p>
-            </div>
-            <span class="tag">Департамент цифрового развития</span>
-          </div>
-          <div class="alce-intro settings-card">
-            <div class="alce-logo-mark"><span data-ico="school" data-ico-size="26"></span></div>
-            <div>
-              <h3>Добро пожаловать в Alce</h3>
-              <p class="muted">Подавайте заявления на оформление документов, регистрацию организаций, трудоустройство и отзыв актов. Каждому обращению присваивается номер, а его статус и история обработки доступны в этом разделе.</p>
-            </div>
-          </div>
-          <div class="alce-disclaimer">
-            <strong>Важно: Alce — учебный сервис 7 «Б», а не государственный портал.</strong>
-            <span>Он не связан с государственными органами и не выдаёт юридически действительных документов. Используйте только вымышленные учебные данные и материалы, на передачу которых у вас есть разрешение. Не загружайте настоящие паспорта, государственные документы, банковские данные, пароли или чужие фотографии и подписи.</span>
-          </div>
-          <h3 class="alce-section-title">Выберите услугу</h3>
-          <div id="alce-services-grid" class="alce-services-grid">
-            <button type="button" class="alce-service-card" data-alce-start="passport">
-              <span class="alce-service-icon"><span data-ico="file" data-ico-size="24"></span></span>
-              <span class="alce-service-copy"><strong>Внутренний паспорт</strong><small>Оформление основного документа гражданина класса</small></span>
-              <span data-ico="chevronDown" data-ico-size="18"></span>
-            </button>
-            <button type="button" class="alce-service-card" data-alce-start="legal_entity">
-              <span class="alce-service-icon"><span data-ico="grid" data-ico-size="24"></span></span>
-              <span class="alce-service-copy"><strong>Юридическое лицо</strong><small>Регистрация организации, устав и руководство</small></span>
-              <span data-ico="chevronDown" data-ico-size="18"></span>
-            </button>
-            <button type="button" class="alce-service-card" data-alce-start="employment">
-              <span class="alce-service-icon"><span data-ico="userPlus" data-ico-size="24"></span></span>
-              <span class="alce-service-copy"><strong>Государственная служба</strong><small>Заявление на трудоустройство в ведомствах</small></span>
-              <span data-ico="chevronDown" data-ico-size="18"></span>
-            </button>
-            <button type="button" class="alce-service-card" data-alce-start="civil_status_recall">
-              <span class="alce-service-icon"><span data-ico="ban" data-ico-size="24"></span></span>
-              <span class="alce-service-copy"><strong>Отзыв актов</strong><small>Отзыв гражданства, юридического лица или статуса</small></span>
-              <span data-ico="chevronDown" data-ico-size="18"></span>
-            </button>
-          </div>
-          <div id="alce-form-container"></div>
-          <div class="alce-applications-head">
-            <div>
-              <h3 class="alce-section-title">Мои заявления</h3>
-              <p class="muted small">Следите за обработкой и ответами по каждому обращению.</p>
-            </div>
-            <button type="button" id="alce-refresh" class="btn btn-sm btn-ghost"><span data-ico="refresh" data-ico-size="15"></span> Обновить</button>
-          </div>
-          <div id="alce-applications-list" class="cards-stack">
-            <div class="muted small">Загрузка заявлений…</div>
-          </div>
-          <div id="alce-reviewer-admin"></div>
-          <p class="alce-privacy-note">Не отправляйте пароли, данные банковских карт или документы, не относящиеся к заявлению. Доступ к заявлениям и прикреплённым файлам предоставляется заявителю и уполномоченным проверяющим.</p>
-        </div>
-      </section>
       <!-- SETTINGS SECTION -->
       <section id="section-settings" class="section-view">
         <div class="page-container">
@@ -849,12 +786,12 @@
   <div id="msg-context-menu" class="context-menu hidden"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="/icons.js?v=20261223.2"></script>
-  <script src="/config.js?v=20261223.2"></script>
-  <script src="/fcm-bridge.js?v=20261223.2"></script>
-  <script src="/supabase-bridge.js?v=20261223.2"></script>
-  <script src="/homework-date.js?v=20261223.2"></script>
-  <script src="/message-grouping.js?v=20261223.2"></script>
-  <script src="/app.js?v=20261223.2"></script>
+  <script src="/icons.js?v=20261223.3"></script>
+  <script src="/config.js?v=20261223.3"></script>
+  <script src="/fcm-bridge.js?v=20261223.3"></script>
+  <script src="/supabase-bridge.js?v=20261223.3"></script>
+  <script src="/homework-date.js?v=20261223.3"></script>
+  <script src="/message-grouping.js?v=20261223.3"></script>
+  <script src="/app.js?v=20261223.3"></script>
 </body>
 </html>

@@ -58,7 +58,7 @@ function worker({ offline = false, previous = [], visible = null } = {}) {
   };
   vm.runInNewContext(read('sw.js'), {
     self, URL, Response,
-    caches: { open: async () => cached, keys: async () => ['other-cache','messenger-b-shell-old','messenger-b-shell-20261223-2'], delete: async key => calls.deleted.push(key) },
+    caches: { open: async () => cached, keys: async () => ['other-cache','messenger-b-shell-old','messenger-b-shell-20261223-3'], delete: async key => calls.deleted.push(key) },
     fetch: async req => { if (offline) throw Error('offline'); return { url: req.url, ok: true }; },
   });
   const request = (path, mode = 'navigate', method = 'GET') => {
@@ -76,7 +76,7 @@ function worker({ offline = false, previous = [], visible = null } = {}) {
 test('worker precaches versioned shell and deletes only old Messenger B caches', async () => {
   const w = worker();
   await w.fire('install');
-  assert.ok(w.calls.added.includes('/app.js?v=20261223.2'));
+  assert.ok(w.calls.added.includes('/app.js?v=20261223.3'));
   assert.ok(w.calls.added.includes('/index.html'));
   await w.fire('activate');
   assert.deepEqual(w.calls.deleted, ['messenger-b-shell-old']);
@@ -93,10 +93,10 @@ test('worker does not intercept OAuth, authentication, API or unknown navigation
 test('worker offline fallback uses exact current cache keys only', async () => {
   const w = worker({ offline: true });
   assert.equal((await w.request('/?openChat=1')).cached, '/index.html');
-  assert.equal((await w.request('/app.js?v=20261223.2','cors')).cached, '/app.js?v=20261223.2');
+  assert.equal((await w.request('/app.js?v=20261223.3','cors')).cached, '/app.js?v=20261223.3');
   assert.equal(w.request('/app.js?v=old','cors'), undefined);
   assert.equal(w.request('/app.js?token=test','cors'), undefined);
-  assert.deepEqual(w.calls.matches, ['/index.html','/app.js?v=20261223.2']);
+  assert.deepEqual(w.calls.matches, ['/index.html','/app.js?v=20261223.3']);
 });
 test('worker online navigation never overwrites the precached shell', async () => {
   const w = worker();
@@ -121,8 +121,23 @@ test('worker de-duplicates event IDs rather than parent message IDs', async () =
 });
 test('visible clients receive foreground events instead of OS notifications', async () => {
   const posted = [];
-  const w = worker({ visible: { visibilityState: 'visible', postMessage: value => posted.push(value) } });
+  const w = worker({ visible: { url: 'https://messenger-b.github.io/', visibilityState: 'visible', postMessage: value => posted.push(value) } });
   await w.fire('push', { data: { json: () => ({ messageId: 1 }) } });
   assert.equal(posted[0].type, 'PUSH_FOREGROUND');
   assert.equal(w.calls.notifications.length, 0);
+});
+
+test('OAuth windows do not intercept foreground push intended for Messenger B', async () => {
+  const w = worker({ visible: { url: 'https://messenger-b.github.io/oauth/consent.html', visibilityState: 'visible', postMessage: () => assert.fail('OAuth must not receive chat push') } });
+  await w.fire('push', { data: { json: () => ({ messageId: 1, chatId: 4 }) } });
+  assert.equal(w.calls.notifications.length, 1);
+});
+test('opening a chat clears only its notification group', async () => {
+  let closed = 0;
+  const w = worker({ previous: [{ close: () => { closed++; } }] });
+  await w.fire('message', { source: { url: 'https://messenger-b.github.io/' }, data: { type: 'CLEAR_CHAT_NOTIFICATION', chatId: '4' } });
+  assert.equal(closed, 1);
+  await w.fire('message', { source: { url: 'https://messenger-b.github.io/oauth/consent.html' }, data: { type: 'CLEAR_CHAT_NOTIFICATION', chatId: '4' } });
+  await w.fire('message', { source: { url: 'https://messenger-b.github.io/' }, data: { type: 'CLEAR_CHAT_NOTIFICATION', chatId: 'bad' } });
+  assert.equal(closed, 1);
 });

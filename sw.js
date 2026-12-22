@@ -1,8 +1,8 @@
 'use strict';
 
 // Change this value when any app-shell asset changes.
-const CACHE_NAME = 'messenger-b-shell-20261223-2';
-const ASSET_VERSION = '20261223.2';
+const CACHE_NAME = 'messenger-b-shell-20261223-3';
+const ASSET_VERSION = '20261223.3';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -82,6 +82,22 @@ self.addEventListener('fetch', (event) => {
   })());
 });
 
+function isMessengerWindow(client) {
+  try {
+    const url = new URL(client.url);
+    return url.origin === self.location.origin && isShellNavigation(url);
+  } catch { return false; }
+}
+
+self.addEventListener('message', (event) => {
+  const chatId = String(event.data?.chatId || '');
+  if (event.data?.type !== 'CLEAR_CHAT_NOTIFICATION' || !/^\d+$/.test(chatId) || !isMessengerWindow(event.source)) return;
+  event.waitUntil((async () => {
+    const notifications = await self.registration.getNotifications({ tag: 'mb-chat-' + chatId });
+    notifications.forEach(notification => notification.close());
+  })());
+});
+
 self.addEventListener('push', (event) => {
   event.waitUntil((async () => {
     let payload = {};
@@ -103,7 +119,7 @@ self.addEventListener('push', (event) => {
     // show an in-app toast. This prevents a second OS notification over an open chat.
     if (!payload.test) {
       const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      const visibleClient = clients.find((client) => client.visibilityState === 'visible' || client.focused);
+      const visibleClient = clients.find(client => isMessengerWindow(client) && (client.visibilityState === 'visible' || client.focused));
       if (visibleClient) {
         visibleClient.postMessage({ type: 'PUSH_FOREGROUND', payload });
         return;
@@ -165,7 +181,7 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil((async () => {
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of clients) {
-      if (typeof client.focus === 'function') {
+      if (isMessengerWindow(client) && typeof client.focus === 'function') {
         await client.focus();
         if (chatId) client.postMessage({ type: 'OPEN_CHAT', chatId });
         return;
