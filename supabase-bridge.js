@@ -217,9 +217,11 @@
 
   async function getCurrentProfile(force = false) {
     const epochBeforeSession = sessionEpoch;
+    const identityBeforeSession = sessionIdentity;
     const { data: { session } } = await sb.auth.getSession();
-    if (epochBeforeSession !== sessionEpoch) return null;
     const user = session?.user || null;
+    // The initial auth event may be delivered while getSession is pending.
+    if (epochBeforeSession !== sessionEpoch && !(identityBeforeSession === undefined && sessionIdentity === (user?.id || null))) return null;
     if (observeSessionIdentity(user?.id || null) || !user) return null;
     const epoch = sessionEpoch;
     if (!force && cachedProfile?.id === user.id && Date.now() - cachedProfileAt < 25_000) return cachedProfile;

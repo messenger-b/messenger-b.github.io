@@ -93,6 +93,7 @@
   let mobileChatHistoryActive = false;
   let privateStateEpoch = 0;
   let messageLoadGeneration = 0;
+  let chatSummariesGeneration = 0;
   let pendingNotificationChatId = null;
 
   // ==================== HELPERS ====================
@@ -208,8 +209,8 @@
       result += escapeHtml(source.slice(offset, token.index));
       const raw = token[0];
       if (token[1] !== undefined) result += '<code>' + escapeHtml(token[1]) + '</code>';
-      else if (token[2] !== undefined) result += '<strong>' + escapeHtml(token[2]) + '</strong>';
-      else if (token[3] !== undefined) result += '<em>' + escapeHtml(token[3]) + '</em>';
+      else if (token[2] !== undefined) result += '<strong>' + formatMessageHtml(token[2]) + '</strong>';
+      else if (token[3] !== undefined) result += '<em>' + formatMessageHtml(token[3]) + '</em>';
       else if (token[5] !== undefined) result += escapeHtml(token[4]) + '<span class="mention" data-mention="' + token[5] + '">@' + token[5] + '</span>';
       else {
         const link = raw.replace(/[.,!?;:]+$/, '');
@@ -723,7 +724,7 @@
   }
 
   function isViewingChat(chatId) {
-    return Boolean(state.user && !appLocked && !state.searchMode && !document.hidden &&
+    return Boolean(state.user && !appLocked && !state.searchMode && !$('#app-shell').inert && !document.hidden &&
       document.hasFocus() && state.activeSection === 'chats' &&
       Number(chatId) === Number(state.activeChatId) &&
       (!window.matchMedia('(max-width: 820px)').matches || $('#app-shell').classList.contains('in-mobile-chat')));
@@ -960,11 +961,44 @@
   function sortChats() {
     state.chats.sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : (b.updatedAt || 0) - (a.updatedAt || 0)));
   }
+  function replaceChatSummaries(chats) {
+    state.chats = chats;
+    const allowed = new Set(chats.map(chat => Number(chat.id)));
+    for (const id of state.messageCache.keys()) if (!allowed.has(Number(id))) state.messageCache.delete(id);
+    for (const id of state.chatMembersCache.keys()) if (!allowed.has(Number(id))) state.chatMembersCache.delete(id);
+    if (!state.activeChatId || allowed.has(Number(state.activeChatId))) return;
+    // Membership may have been revoked while the chat was open.
+    ++state.chatOpenToken;
+    ++messageLoadGeneration;
+    state.activeChatId = null;
+    state.activeChatMembers = [];
+    state.messages = [];
+    state.chatMessagesReady = false;
+    state.hasMoreMessages = false;
+    state.replyTo = null;
+    state.editingMsg = null;
+    state.searchMode = false;
+    $('#message-input').value = '';
+    $('#in-chat-search-input').value = '';
+    $('#in-chat-search-bar').classList.add('hidden');
+    $('#chat-active-container').classList.add('hidden');
+    $('#chat-empty-state').classList.remove('hidden');
+    $('#section-chats').classList.remove('mobile-chat-open');
+    $('#app-shell').classList.remove('in-mobile-chat');
+    closeModal();
+    $('#lightbox').classList.add('hidden');
+    $('#lightbox-img').removeAttribute('src');
+    updateComposerContext();
+    closeMentionPopover();
+    renderMessages(false);
+  }
+
   async function loadChats() {
+    const generation = ++chatSummariesGeneration;
     const isCurrent = capturePrivateState();
     const data = await api('/api/chats');
-    if (!isCurrent()) return;
-    state.chats = data.chats || [];
+    if (!isCurrent() || generation !== chatSummariesGeneration) return;
+    replaceChatSummaries(data.chats || []);
     sortChats(); renderChatList(); updateNavBadges();
   }
   async function loadUsers() {
@@ -1077,10 +1111,11 @@
 
   async function pollChatSummaries() {
     const previousIds = new Map(state.chats.map((chat) => [Number(chat.id), chat.lastMessage ? chat.lastMessage.id : null]));
+    const generation = ++chatSummariesGeneration;
     const isCurrent = capturePrivateState();
     const data = await api('/api/chats');
-    if (!isCurrent()) return;
-    state.chats = data.chats || [];
+    if (!isCurrent() || generation !== chatSummariesGeneration) return;
+    replaceChatSummaries(data.chats || []);
     sortChats();
 
     for (const chat of state.chats) {
@@ -3092,6 +3127,15 @@
   }
 
   const activatePasswordRecovery = () => {
+    if (state.user) {
+      saveCurrentDraft();
+      appLocked = true;
+      initializedAppUserId = null;
+      appInitPromise = null;
+      clearPrivateAppState();
+      state.user = null;
+      setTimeout(() => { void window.__cloudDisconnectRealtime?.(); }, 0);
+    }
     passwordRecoveryPending = true;
     window.__MB_PASSWORD_RECOVERY_PENDING__ = true;
     $('#app-shell').classList.add('hidden');

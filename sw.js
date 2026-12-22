@@ -1,8 +1,8 @@
 'use strict';
 
 // Change this value when any app-shell asset changes.
-const CACHE_NAME = 'messenger-b-shell-20261223-11';
-const ASSET_VERSION = '20261223.11';
+const CACHE_NAME = 'messenger-b-shell-20261223-12';
+const ASSET_VERSION = '20261223.12';
 const APP_SHELL = [
   '/',
   '/index.html',
