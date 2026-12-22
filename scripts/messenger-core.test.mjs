@@ -209,3 +209,41 @@ test('signed URL response from a previous session is discarded and cannot repopu
   release({data:[{path:'chat_1/file',signedUrl:'old-session-url'}]});
   assert.equal((await response).size,0);assert.equal(c.signedStorageUrlCache.size,0);
 });
+
+const syncStart=app.indexOf('  function serverMessageId('),syncEnd=app.indexOf('  function markLiveMessageHandled(',syncStart);
+function syncFixture(){const c={};vm.runInNewContext(app.slice(syncStart,syncEnd),c);return c;}
+test('out-of-order deliveries merge in server ID order without duplicates',()=>{
+  const c=syncFixture(),rows=c.mergeMessageRows([{id:9},{id:2},{id:'tmp_1',createdAt:100}],[{id:5},{id:'9',content:'updated'}]);
+  assert.equal(Array.from(rows,r=>String(r.id)).join(','),'2,5,9,tmp_1');
+  assert.equal(rows[2].content,'updated');
+});
+test('exact acknowledgement preserves a different pending send with identical text',()=>{
+  const c=syncFixture(),rows=c.acknowledgeMessage([{id:'tmp_a',content:'same'},{id:'tmp_b',content:'same'},{id:20,content:'same'}],'tmp_b',{id:20,content:'same'});
+  assert.equal(Array.from(rows,r=>String(r.id)).join(','),'20,tmp_a');
+});
+test('late event cannot replace a newer chat preview',()=>{
+  const c=syncFixture();
+  assert.equal(c.isNewerPreview({id:42},{id:41}),false);
+  assert.equal(c.isNewerPreview({id:42},{id:43}),true);
+  assert.equal(c.isNewerPreview({id:'tmp_a',createdAt:100},{id:43,createdAt:90}),false);
+});
+test('merge invariant across 100 deterministic shuffled streams and repeated deliveries',()=>{
+  const c=syncFixture();
+  for(let seed=1;seed<=100;seed++){
+    let random=seed,rows=[],input=Array.from({length:80},(_,i)=>({id:i+1}));
+    for(let i=input.length-1;i>0;i--){random=(random*1664525+1013904223)>>>0;const j=random%(i+1);[input[i],input[j]]=[input[j],input[i]];}
+    for(let i=0;i<input.length;i+=7)rows=c.mergeMessageRows(rows,input.slice(i,i+7).concat(input.slice(Math.max(0,i-2),i)));
+    assert.equal(Array.from(rows,r=>r.id).join(','),Array.from({length:80},(_,i)=>i+1).join(','));
+  }
+});
+test('incremental recovery advances only the server response cursor, not the largest realtime ID',async()=>{
+  const c=syncFixture(),start=app.indexOf('  async function pollNewChatMessages('),end=app.indexOf('  async function pollLiveState(',start);
+  Object.assign(c,{state:{user:{id:'u'},chatMessagesReady:true,activeChatId:2,activeSection:'chats',searchMode:false,chatOpenToken:1,syncCursor:10,messages:[{id:10},{id:100}],messageCache:new Map()},appLocked:false,liveMessageSyncInFlight:false,navigator:{onLine:true},document:{visibilityState:'visible'},capturePrivateState:()=>()=>true,messageLoadGeneration:1,isViewingChat:()=>false,isNearChatBottom:()=>false,renderChatList(){},updateNavBadges(){},renderMessages(){},console});
+  let url;c.api=async u=>{url=u;return{messages:[{id:11},{id:12}]};};
+  c.handleRealtimeEvent=(_,p)=>{c.state.messages=c.mergeMessageRows(c.state.messages,[p.message]);};
+  vm.runInNewContext(app.slice(start,end),c);
+  await c.pollNewChatMessages();
+  assert.match(url,/after=10&limit=30/);
+  assert.equal(c.state.syncCursor,12);
+  assert.equal(Array.from(c.state.messages,r=>r.id).join(','),'10,11,12,100');
+});
