@@ -227,8 +227,10 @@
   function formatProfile(p, cmap = null, canSeeLastSeen = false) {
     if (!p) return null;
     const lastSeenVisible = Boolean(canSeeLastSeen || p.id === cachedProfile?.id);
-    const stamp = lastSeenVisible ? toMs(p.last_seen) : null;
-    const recentlySeen = Boolean(stamp && (Date.now() - stamp) < 18_000);
+    const rawStamp = lastSeenVisible && p.last_seen != null ? toMs(p.last_seen) : null;
+    const stamp = Number.isFinite(rawStamp) && rawStamp > 0 ? rawStamp : null;
+    const age = stamp === null ? Infinity : Date.now() - stamp;
+    const recentlySeen = age >= 0 && age < 18_000;
     const isOnlineNow = lastSeenVisible && (
       onlinePresenceIds.has(p.id)
       || (!offlinePresenceIds.has(p.id) && recentlySeen)
@@ -1372,12 +1374,15 @@
         } else {
           q = q.order('id', { ascending: false }).limit(limit + 1);
           if (query.before) q = q.lt('id', Number(query.before));
-          if (query.q) q = q.is('deleted_at', null).ilike('content', '%' + query.q + '%');
+          if (query.q) {
+            const literal = String(query.q).slice(0, 256).replace(/[\\%_]/g, '\\$&');
+            q = q.is('deleted_at', null).ilike('content', '%' + literal + '%');
+          }
           const { data, error } = await q;
           if (error) return jsonRes({ error: error.message }, 403);
           rows = data || [];
           hasMore = !query.q && rows.length > limit;
-          rows = (hasMore ? rows.slice(0, limit) : rows).reverse();
+          rows = rows.slice(0, limit).reverse();
         }
 
         return jsonRes({ messages: await enrichMessages(rows, me.id), hasMore });

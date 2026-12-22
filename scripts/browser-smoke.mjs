@@ -149,6 +149,12 @@ try{
   await wait('document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")&&!document.querySelector("#messages-list").textContent.includes("Проверка отправки")','message search');
   await click('#in-chat-search-close');
   await wait('document.querySelector("#messages-list").textContent.includes("Проверка отправки")','restore message history');
+  await click('#btn-new-chat');
+  await wait('!document.querySelector("#modal-overlay").classList.contains("hidden")','open chat dialog');
+  await check('document.querySelector("#modal-card").getAttribute("role")==="dialog"&&document.querySelector("#app-shell").inert&&document.activeElement.id==="modal-close"','dialog focus and isolation');
+  await call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});
+  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});
+  await wait('document.querySelector("#modal-overlay").classList.contains("hidden")&&!document.querySelector("#app-shell").inert','escape closes dialog');
   await click('.rail-btn[data-section=homework]');
   await check('document.querySelector("#section-homework").classList.contains("active")&&document.querySelector("#homework-list").textContent.includes("Решить пример")','homework navigation');
   await click('.rail-btn[data-section=schedule]');

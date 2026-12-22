@@ -58,7 +58,7 @@ function worker({ offline = false, previous = [], visible = null } = {}) {
   };
   vm.runInNewContext(read('sw.js'), {
     self, URL, Response,
-    caches: { open: async () => cached, keys: async () => ['other-cache','messenger-b-shell-old','messenger-b-shell-20261223-9'], delete: async key => calls.deleted.push(key) },
+    caches: { open: async () => cached, keys: async () => ['other-cache','messenger-b-shell-old','messenger-b-shell-20261223-10'], delete: async key => calls.deleted.push(key) },
     fetch: async req => { if (offline) throw Error('offline'); return { url: req.url, ok: true }; },
   });
   const request = (path, mode = 'navigate', method = 'GET') => {
@@ -76,7 +76,7 @@ function worker({ offline = false, previous = [], visible = null } = {}) {
 test('worker precaches versioned shell and deletes only old Messenger B caches', async () => {
   const w = worker();
   await w.fire('install');
-  assert.ok(w.calls.added.includes('/app.js?v=20261223.9'));
+  assert.ok(w.calls.added.includes('/app.js?v=20261223.10'));
   assert.ok(w.calls.added.includes('/index.html'));
   await w.fire('activate');
   assert.deepEqual(w.calls.deleted, ['messenger-b-shell-old']);
@@ -93,10 +93,10 @@ test('worker does not intercept OAuth, authentication, API or unknown navigation
 test('worker offline fallback uses exact current cache keys only', async () => {
   const w = worker({ offline: true });
   assert.equal((await w.request('/?openChat=1')).cached, '/index.html');
-  assert.equal((await w.request('/app.js?v=20261223.9','cors')).cached, '/app.js?v=20261223.9');
+  assert.equal((await w.request('/app.js?v=20261223.10','cors')).cached, '/app.js?v=20261223.10');
   assert.equal(w.request('/app.js?v=old','cors'), undefined);
   assert.equal(w.request('/app.js?token=test','cors'), undefined);
-  assert.deepEqual(w.calls.matches, ['/index.html','/app.js?v=20261223.9']);
+  assert.deepEqual(w.calls.matches, ['/index.html','/app.js?v=20261223.10']);
 });
 test('worker online navigation never overwrites the precached shell', async () => {
   const w = worker();

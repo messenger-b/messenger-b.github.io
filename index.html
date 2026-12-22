@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261223.9" />
+  <link rel="stylesheet" href="/styles.css?v=20261223.10" />
 </head>
 <body>
   <div id="connection-banner" class="connection-banner hidden">
@@ -20,7 +20,7 @@
   </div>
 
   <!-- Top-center Toasts & In-App Push Notifications -->
-  <div id="toast-container" class="toast-container"></div>
+  <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
 
   <!-- PIN Lock Screen -->
   <div id="pin-lock-screen" class="pin-lock-screen hidden">
@@ -250,7 +250,7 @@
             </header>
 
             <div id="in-chat-search-bar" class="in-chat-search-bar hidden">
-              <input type="search" id="in-chat-search-input" placeholder="Найти сообщения в этом чате…" aria-label="Поиск сообщений" />
+              <input type="search" maxlength="256" id="in-chat-search-input" placeholder="Найти сообщения в этом чате…" aria-label="Поиск сообщений" />
               <button id="in-chat-search-go" class="btn btn-sm btn-primary">Найти</button>
               <button id="in-chat-search-close" class="icon-btn"><span data-ico="close" data-ico-size="16"></span></button>
             </div>
@@ -767,10 +767,10 @@
 
   <!-- Modal Overlay -->
   <div id="modal-overlay" class="modal-overlay hidden">
-    <div class="modal-card" id="modal-card">
+    <div class="modal-card" id="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div class="modal-header">
         <h3 id="modal-title"></h3>
-        <button id="modal-close" class="icon-btn"><span data-ico="close" data-ico-size="18"></span></button>
+        <button id="modal-close" class="icon-btn" type="button" aria-label="Закрыть диалог"><span data-ico="close" data-ico-size="18"></span></button>
       </div>
       <div id="modal-body" class="modal-body"></div>
     </div>
@@ -786,12 +786,12 @@
   <div id="msg-context-menu" class="context-menu hidden"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="/icons.js?v=20261223.9"></script>
-  <script src="/config.js?v=20261223.9"></script>
-  <script src="/fcm-bridge.js?v=20261223.9"></script>
-  <script src="/supabase-bridge.js?v=20261223.9"></script>
-  <script src="/homework-date.js?v=20261223.9"></script>
-  <script src="/message-grouping.js?v=20261223.9"></script>
-  <script src="/app.js?v=20261223.9"></script>
+  <script src="/icons.js?v=20261223.10"></script>
+  <script src="/config.js?v=20261223.10"></script>
+  <script src="/fcm-bridge.js?v=20261223.10"></script>
+  <script src="/supabase-bridge.js?v=20261223.10"></script>
+  <script src="/homework-date.js?v=20261223.10"></script>
+  <script src="/message-grouping.js?v=20261223.10"></script>
+  <script src="/app.js?v=20261223.10"></script>
 </body>
 </html>

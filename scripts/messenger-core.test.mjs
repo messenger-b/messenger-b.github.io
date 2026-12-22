@@ -96,3 +96,50 @@ test('presence lookup overlaps signed avatar resolution and only DM peers are fo
   assert.match(bridge,/dmIds\.has\(Number\(x\.chat_id\)\)/);
   assert.match(bridge,/if \(membershipsRes\.error\) throw new Error/);
 });
+
+test('message formatting tokenizes raw input once and escapes HTML and URL attributes', () => {
+  const start=app.indexOf('  function escapeHtml('),end=app.indexOf('  function getInitials(',start);
+  const c={URL};
+  vm.runInNewContext(app.slice(start,end),c);
+  assert.equal(c.formatMessageHtml('**bold** *em* '+String.fromCharCode(96)+'@alice https://example.invalid'+String.fromCharCode(96)), '<strong>bold</strong> <em>em</em> <code>@alice https://example.invalid</code>');
+  assert.equal(c.formatMessageHtml('<img src=x onerror=alert(1)>'),'&lt;img src=x onerror=alert(1)&gt;');
+  const link=c.formatMessageHtml('https://example.invalid/?a=1&b=2.');
+  assert.match(link,/href="https:\/\/example\.invalid\/\?a=1&amp;b=2"/);
+  assert.match(link,/<\/a>\.$/);
+  assert.equal(c.formatMessageHtml('@alice'),'<span class="mention" data-mention="alice">@alice</span>');
+  assert.equal(c.safeAvatarColor('red;background:url(https://example.invalid)'), '#2AABEE');
+  assert.equal(c.safeAvatarColor('#aabbcc'),'#aabbcc');
+});
+test('notification keys deduplicate realtime and web push but preserve reaction event identity', () => {
+  const start=app.indexOf('  function notificationEventKey('),end=app.indexOf('  function showInAppPush(',start);
+  const c={notifiedMessageIds:new Set()};
+  vm.runInNewContext(app.slice(start,end),c);
+  assert.equal(c.markMessageNotified(42),true);
+  assert.equal(c.markMessageNotified('message:42'),false);
+  assert.equal(c.markMessageNotified('reaction:42:1'),true);
+  assert.equal(c.markMessageNotified('reaction:42:2'),true);
+});
+test('mobile list, hidden tab, search and lock never count as viewing a chat', () => {
+  const start=app.indexOf('  function isViewingChat('),end=app.indexOf('  function handleRealtimeEvent(',start);
+  let mobile=true,open=true,focused=true;
+  const c={state:{user:{id:'u'},searchMode:false,activeSection:'chats',activeChatId:2},appLocked:false,document:{hidden:false,hasFocus:()=>focused},window:{matchMedia:()=>({matches:mobile})},$:()=>({classList:{contains:()=>open}})};
+  vm.runInNewContext(app.slice(start,end),c);
+  assert.equal(c.isViewingChat(2),true);
+  open=false;assert.equal(c.isViewingChat(2),false);
+  mobile=false;assert.equal(c.isViewingChat(2),true);
+  focused=false;assert.equal(c.isViewingChat(2),false);
+  focused=true;c.state.searchMode=true;assert.equal(c.isViewingChat(2),false);
+  c.state.searchMode=false;c.appLocked=true;assert.equal(c.isViewingChat(2),false);
+});
+test('missing, malformed and future presence timestamps do not imply online', () => {
+  const bridge=read('supabase-bridge.js'),start=bridge.indexOf('  function formatProfile('),end=bridge.indexOf('  async function formatProfiles(',start);
+  const c={cachedProfile:null,onlinePresenceIds:new Set(),offlinePresenceIds:new Set(),cachedFriendships:new Map(),cachedFriendIds:new Set(),toMs:v=>v?new Date(v).getTime():Date.now()};
+  vm.runInNewContext(bridge.slice(start,end),c);
+  for(const stamp of [null,undefined,'invalid',Date.now()+10000]){
+    const p=c.formatProfile({id:'u',last_seen:stamp},null,true);
+    assert.equal(p.isOnline,false);
+  }
+  assert.equal(c.formatProfile({id:'u',last_seen:null},null,true).lastSeen,null);
+  c.onlinePresenceIds.add('u');assert.equal(c.formatProfile({id:'u'},null,true).isOnline,true);
+  assert.equal(c.formatProfile({id:'u'},null,false).isOnline,false);
+});
