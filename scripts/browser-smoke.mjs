@@ -11,10 +11,57 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const staticFiles=new Set(['index.html','styles.css','icons.js','fcm-bridge.js','homework-date.js','message-grouping.js','app.js','sw.js','manifest.webmanifest','icons/icon.svg']);
 const mime={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',svg:'image/svg+xml',webmanifest:'application/manifest+json'};
+const pairUsers={
+  alice:{id:'synthetic-alice',username:'alice',displayName:'Алиса Тест',role:'student',classId:1,className:'7Б',avatarColor:'#2AABEE',isOnline:true,canSeeLastSeen:true},
+  bob:{id:'synthetic-bob',username:'bob',displayName:'Борис Тест',role:'student',classId:1,className:'7Б',avatarColor:'#805ad5',isOnline:true,canSeeLastSeen:true},
+};
+const pairMessages=[{id:1,chatId:1,senderId:pairUsers.bob.id,sender:pairUsers.bob,content:'Начало парной переписки',msgType:'text',createdAt:Date.now(),reactions:[],deleted:false,pending:false}];
+const pairReads={alice:0,bob:0};
+let pairNext=2;
+const pairTrace=[];
+async function handlePair(req,res,url){
+  const actor=url.searchParams.get('actor'), user=pairUsers[actor];
+  const send=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
+  if(!user)return send({error:'Unknown fixture actor'},403);
+  const peer=actor==='alice'?'bob':'alice';
+  const expose=m=>({...m,isRead:m.senderId===user.id&&pairReads[peer]>=m.id});
+  const route=url.pathname.slice('/__fixture_pair'.length);
+  let body={};
+  if(req.method==='POST'){let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>10000)return send({error:'Fixture body limit'},413);}body=JSON.parse(raw||'{}');}
+  if(route==='/chats')return send({chats:[{id:1,title:'Общий чат',type:'class',classId:1,canPost:true,canPin:true,memberCount:2,avatarColor:'#2AABEE',unreadCount:pairMessages.filter(m=>m.senderId!==user.id&&m.id>pairReads[actor]).length,updatedAt:pairMessages.at(-1).createdAt,lastMessage:expose(pairMessages.at(-1))}]});
+  if(route==='/chats/1/read'&&req.method==='POST'){
+    const id=Number(body.messageId);
+    if(pairMessages.some(m=>m.id===id)){pairReads[actor]=Math.max(pairReads[actor],id);pairTrace.push({actor,op:'read',id});}
+    return send({ok:true});
+  }
+  if(route==='/chats/1/messages'){
+    if(req.method==='POST'){
+      const content=String(body.content||'').trim();
+      if(!content)return send({error:'Empty message'},400);
+      const item={id:pairNext++,chatId:1,senderId:user.id,sender:user,content,msgType:'text',createdAt:Date.now(),reactions:[],deleted:false,pending:false};
+      const reply=pairMessages.find(m=>m.id===body.replyToId);
+      if(reply)item.replyTo={id:reply.id,senderName:reply.sender.displayName,content:reply.content,msgType:reply.msgType};
+      pairMessages.push(item);pairTrace.push({actor,op:'send',id:item.id});
+      await sleep(60);return send({message:expose(item)},201);
+    }
+    const limit=Math.max(1,Math.min(100,Number(url.searchParams.get('limit'))||40));
+    let rows=pairMessages.slice();
+    if(url.searchParams.has('after')){
+      const after=Number(url.searchParams.get('after'));pairTrace.push({actor,op:'after',after});
+      return send({messages:rows.filter(m=>m.id>after).slice(0,limit).map(expose),hasMore:false});
+    }
+    if(url.searchParams.has('before'))rows=rows.filter(m=>m.id<Number(url.searchParams.get('before')));
+    if(url.searchParams.has('q'))rows=rows.filter(m=>m.content.includes(url.searchParams.get('q')));
+    return send({messages:rows.slice(-limit).map(expose),hasMore:rows.length>limit&&!url.searchParams.has('q')});
+  }
+  return send({error:'Unknown pair route'},404);
+}
 const fixture = [
   '(() => {',
-  'const user={id:"synthetic-alice",email:"alice@example.invalid",username:"alice",displayName:"Алиса Тест",role:"student",classId:1,className:"7Б",avatarColor:"#2AABEE",isOnline:true};',
-  'const peer={id:"synthetic-bob",username:"bob",displayName:"Борис Тест",role:"student",classId:1,className:"7Б",avatarColor:"#805ad5",isOnline:true,canSeeLastSeen:true};',
+  'const alice={id:"synthetic-alice",email:"alice@example.invalid",username:"alice",displayName:"Алиса Тест",role:"student",classId:1,className:"7Б",avatarColor:"#2AABEE",isOnline:true};',
+  'const bob={id:"synthetic-bob",username:"bob",displayName:"Борис Тест",role:"student",classId:1,className:"7Б",avatarColor:"#805ad5",isOnline:true,canSeeLastSeen:true};',
+  'const pair=new URLSearchParams(location.search).get("pair");',
+  'const user=pair==="bob"?bob:alice, peer=pair==="bob"?alice:bob;',
   'const classes=[{id:1,name:"7Б"}];',
   'let settings={theme:"dark",accent:"blue",wallpaper:"tg-dots",fontSize:15,bubbleRadius:18,bubbleStyle:"classic",animationsEnabled:false,largeEmojis:true,compactMode:false,sendOnEnter:true,soundEnabled:false,desktopNotifications:false,hideNotifPreview:true,showLastSeen:"all",showTyping:true,allowDm:"all",allowGroupAdd:"class_friends",allowFriendRequests:"all",showReadReceipts:true,hasAppLockPin:new URLSearchParams(location.search).has("pin")};',
   'let chats=[{id:1,title:"Общий чат",type:"class",classId:1,canPost:true,canPin:true,memberCount:2,avatarColor:"#2AABEE",unreadCount:0,updatedAt:Date.now(),lastMessage:{id:1,content:"Тестовое сообщение",senderId:peer.id,createdAt:Date.now()}},{id:2,title:"Борис Тест",type:"dm",canPost:true,canPin:true,memberCount:2,otherUser:peer,unreadCount:2,updatedAt:Date.now()-1000}];',
@@ -25,6 +72,12 @@ const fixture = [
   'function deliver(item){listener?.("message:new",{chatId:item.chatId,message:structuredClone(item)});}',
   'window.__fixture={stats,holdReaction:()=>{reactionGate=new Promise(r=>releaseReaction=r);},releaseReaction:()=>{releaseReaction?.();reactionGate=null;releaseReaction=null;},plan:(...items)=>plans.push(...items),append:(count)=>{const added=Array.from({length:count},(_,i)=>message(next++,"Пропущенное "+(i+1)));messages.push(...added);deliver(added.at(-1));return added.map(x=>x.id);},emit:id=>{const m=messages.find(x=>x.id===id);if(m)deliver(m);},removeChat:id=>{chats=chats.filter(x=>x.id!==id);},offline:value=>{Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>!value});window.dispatchEvent(new Event(value?"offline":"online"));}};',
   'const native=window.fetch.bind(window);',
+  'const pairChannel=pair?new BroadcastChannel("mb-fixture-pair"):null;',
+  'let dropRealtime=false;',
+  'window.__fixture.actor=user.id;window.__fixture.dropRealtime=value=>{dropRealtime=value;};',
+  'if(pairChannel)pairChannel.onmessage=event=>{if(!dropRealtime&&event.data?.message)deliver(event.data.message);};',
+  'async function pairRequest(url,opts,method){const target=new URL("/__fixture_pair"+url.pathname.slice(4),location.origin);target.search=url.search;target.searchParams.set("actor",pair);const response=await native(target.href,opts);if(method==="POST"&&url.pathname.endsWith("/messages")&&response.ok){const data=await response.clone().json();pairChannel.postMessage({message:data.message});}return response;}',
+
   'window.__cloudConnectRealtime=async(onEvent,onBanner)=>{listener=onEvent;onBanner(false);};',
   'window.__cloudDisconnectRealtime=async()=>{listener=null;};',
   'window.__cloudSendActivity=()=>{};',
@@ -36,6 +89,7 @@ const fixture = [
   ' const out=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json"}});',
   ' if(path==="/api/config")return out({classes,defaultClass:"7Б",defaultClassId:1});',
   ' if(path==="/api/auth/me")return out({user,classes,defaultClass:"7Б",settings,blockedIds:[]});',
+  ' if(pair&&(path==="/api/chats"||path==="/api/chats/1/messages"||path==="/api/chats/1/read"))return pairRequest(url,opts,method);',
   ' if(path==="/api/chats")return out({chats});',
   ' if(path==="/api/users")return out({users:[user,peer]});',
   ' if(path==="/api/friends")return out({friends:[],incoming:[],outgoing:[]});',
@@ -64,6 +118,7 @@ const fixture = [
 const server=createServer(async(req,res)=>{
   try{
     const url=new URL(req.url,'http://127.0.0.1');
+    if(url.pathname.startsWith('/__fixture_pair/'))return await handlePair(req,res,url);
     const path=url.pathname==='/'?'index.html':url.pathname.slice(1);
     let data;
     if(path==='config.js')data='window.MESSENGER_B_CONFIG = {};';
@@ -79,7 +134,7 @@ const server=createServer(async(req,res)=>{
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const origin='http://127.0.0.1:'+server.address().port;
 const temp=await mkdtemp(join(tmpdir(),'mb-chrome-'));
-let chrome,ws;
+let chrome,ws,ws2;
 const exceptions=[];
 async function until(fn,label,ms=12000){
   const end=Date.now()+ms; let last;
@@ -277,9 +332,69 @@ try{
     await sleep(60);
     await check('document.documentElement.scrollWidth<=document.documentElement.clientWidth+1','no horizontal page overflow at '+width+'px');
   }
+  // Two actual browser pages with distinct app accounts, a single local HTTP
+  // backend, and a synthetic broadcast transport. No production credentials.
+  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+  await call('Page.navigate',{url:origin+'/?pair=alice'});
+  await wait('document.querySelector("#messages-list").textContent.includes("Начало парной переписки")','pair Alice ready');
+  const second=await call('Target.createTarget',{url:'about:blank'});
+  const tab2=await until(async()=>(await (await fetch('http://127.0.0.1:'+port+'/json/list')).json()).find(x=>x.id===second.targetId),'pair Bob DevTools target');
+  ws2=new WebSocket(tab2.webSocketDebuggerUrl);
+  await new Promise((resolve,reject)=>{ws2.addEventListener('open',resolve,{once:true});ws2.addEventListener('error',reject,{once:true});});
+  let seq2=0;const pending2=new Map();
+  ws2.addEventListener('message',event=>{
+    const data=JSON.parse(event.data);
+    if(data.method==='Runtime.exceptionThrown')exceptions.push('Bob: '+(data.params.exceptionDetails.exception?.description||data.params.exceptionDetails.text));
+    if(data.id&&pending2.has(data.id)){const {resolve,reject}=pending2.get(data.id);pending2.delete(data.id);if(data.error)reject(Error(data.error.message));else resolve(data.result);}
+  });
+  const call2=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq2;pending2.set(id,{resolve,reject});ws2.send(JSON.stringify({id,method,params}));});
+  const ev2=async expression=>{const result=await call2('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);return result.result.value;};
+  const wait2=(expression,label)=>until(()=>ev2(expression),label);
+  const click2=selector=>ev2('document.querySelector('+JSON.stringify(selector)+').click();true');
+  const fill2=(selector,value)=>ev2('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');el.value='+JSON.stringify(value)+';el.dispatchEvent(new Event("input",{bubbles:true}));return true;})()');
+  await call2('Runtime.enable');await call2('Page.enable');
+  await call2('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await call2('Page.bringToFront');
+  await call2('Emulation.setFocusEmulationEnabled',{enabled:true});
+  await call2('Page.navigate',{url:origin+'/?pair=bob'});
+  await wait2('document.querySelector(".chat-item[data-chat-id=\\\"1\\\"]")','pair Bob ready');
+  await click2('.chat-item[data-chat-id="1"]');
+  await wait2('document.querySelector("#messages-list").textContent.includes("Начало парной переписки")','pair shared history');
+  assert.equal(await ev('window.__fixture.actor'),'synthetic-alice');
+  assert.equal(await ev2('window.__fixture.actor'),'synthetic-bob');
+  console.log('BROWSER_PASS two independent desktop/mobile app accounts share HTTP history');
+  await call('Page.bringToFront');
+  await fill('#message-input','Алиса отправила Борису');await click('#btn-send-msg');
+  await wait('document.querySelector(".msg-row[data-msg-id=\\\"2\\\"]")&&!document.querySelector(".msg-row.pending")','Alice server acknowledgement');
+  await wait2('document.querySelector(".msg-row[data-msg-id=\\\"2\\\"] .msg-text")?.textContent==="Алиса отправила Борису"','Bob receives Alice message');
+  assert.equal(await ev2('document.querySelector(".msg-row[data-msg-id=\\\"2\\\"]").classList.contains("in")'),true);
+  console.log('BROWSER_PASS Alice to Bob delivery with correct incoming direction');
+  await call2('Page.bringToFront');
+  await click2('[data-quick-reply="2"]');await fill2('#message-input','Борис отвечает Алисе');await click2('#btn-send-msg');
+  await wait2('document.querySelector(".msg-row[data-msg-id=\\\"3\\\"]")&&!document.querySelector(".msg-row.pending")','Bob server acknowledgement');
+  await wait('document.querySelector(".msg-row[data-msg-id=\\\"3\\\"] .msg-text")?.textContent==="Борис отвечает Алисе"','Alice receives Bob reply');
+  await check('document.querySelector(".msg-row[data-msg-id=\\\"3\\\"] .msg-reply-text").textContent==="Алиса отправила Борису"','Bob to Alice reply references shared server message');
+  await ev2('window.__fixture.dropRealtime(true);true');
+  await call('Page.bringToFront');
+  await fill('#message-input','Восстановление без Realtime');await click('#btn-send-msg');
+  await wait('document.querySelector(".msg-row[data-msg-id=\\\"4\\\"]")&&!document.querySelector(".msg-row.pending")','third shared server write');
+  await call2('Page.bringToFront');
+  await wait2('document.querySelector(".msg-row[data-msg-id=\\\"4\\\"] .msg-text")?.textContent==="Восстановление без Realtime"','Bob recovers message via HTTP poll');
+  assert.ok(pairTrace.some(e=>e.actor==='bob'&&e.op==='after'&&e.after<4),'Bob must use incremental HTTP endpoint');
+  assert.equal(await ev2('document.querySelectorAll(".msg-row").length===4&&new Set(Array.from(document.querySelectorAll(".msg-row"),m=>m.dataset.msgId)).size===4'),true);
+  console.log('BROWSER_PASS second browser recovers dropped realtime through shared HTTP backend');
+  await fill2('#message-input','Черновик только Бориса');
+  await call('Page.bringToFront');
+  await fill('#message-input','Черновик только Алисы');
+  await check('JSON.parse(localStorage.getItem("mb_drafts:synthetic-alice"))["1"]==="Черновик только Алисы"&&JSON.parse(localStorage.getItem("mb_drafts:synthetic-bob"))["1"]==="Черновик только Бориса"','two real browser accounts isolate drafts even on shared origin');
+  assert.deepEqual(pairTrace.filter(e=>e.op==='send').map(e=>[e.actor,e.id]),[['alice',2],['bob',3],['alice',4]]);
+  assert.equal(pairMessages.length,4);
+  console.log('BROWSER_PASS shared backend contains exactly three submitted messages and one seed');
+  await call2('Page.close');ws2.close();ws2=null;
   assert.deepEqual(exceptions,[],'Unexpected browser JavaScript exceptions');
   console.log('BROWSER_SMOKE_RESULT=PASS');
 }finally{
+  ws2?.close();
   ws?.close();
   if(chrome&&!chrome.killed){chrome.kill();await sleep(300);}
   await new Promise(resolve=>server.close(resolve));
