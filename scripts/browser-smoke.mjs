@@ -21,7 +21,7 @@ const fixture = [
   'function message(id,content,sender=peer,chatId=1){return {id,chatId,senderId:sender.id,sender,content,msgType:"text",createdAt:Date.now(),reactions:[],isRead:false,deleted:false,pending:false};}',
   'const stress=new URLSearchParams(location.search).has("stress");',
   'let messages=stress?Array.from({length:125},(_,i)=>message(i+1,"История "+(i+1),i%2?user:peer)): [message(1,"Тестовое сообщение")], next=stress?126:2;',
-  'let listener=null, plans=[], stats={posts:0,reads:[],after:[],before:[]};',
+  'let listener=null, plans=[], stats={posts:0,reads:[],after:[],before:[],reactions:0,edits:0,deletes:0};',
   'function deliver(item){listener?.("message:new",{chatId:item.chatId,message:structuredClone(item)});}',
   'window.__fixture={stats,plan:(...items)=>plans.push(...items),append:(count)=>{const added=Array.from({length:count},(_,i)=>message(next++,"Пропущенное "+(i+1)));messages.push(...added);deliver(added.at(-1));return added.map(x=>x.id);},emit:id=>{const m=messages.find(x=>x.id===id);if(m)deliver(m);},removeChat:id=>{chats=chats.filter(x=>x.id!==id);},offline:value=>{Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>!value});window.dispatchEvent(new Event(value?"offline":"online"));}};',
   'const native=window.fetch.bind(window);',
@@ -47,13 +47,15 @@ const fixture = [
   ' if(/^\\/api\\/chats\\/\\d+\\/read$/.test(path)){stats.reads.push({chatId:Number(path.split("/")[3]),messageId:body.messageId});return out({ok:true});}',
   ' if(/^\\/api\\/chats\\/\\d+\\/messages$/.test(path)){',
   '  const id=Number(path.split("/")[3]);',
-  '  if(method==="POST"){stats.posts++;const plan=plans.shift()||{};if(plan.fail){await new Promise(r=>setTimeout(r,plan.delay||0));return out({error:"Синтетический отказ сети"},503);}const item=message(next++,body.content,user,id);messages.push(item);if(plan.emit)deliver(item);await new Promise(r=>setTimeout(r,plan.delay||0));return out({message:item},201);}',
+  '  if(method==="POST"){stats.posts++;const plan=plans.shift()||{};if(plan.fail){await new Promise(r=>setTimeout(r,plan.delay||0));return out({error:"Синтетический отказ сети"},503);}const item=message(next++,body.content,user,id);if(body.replyToId){const reply=messages.find(x=>x.id===body.replyToId);if(reply)item.replyTo={id:reply.id,senderName:reply.sender.displayName,content:reply.content,msgType:reply.msgType};}messages.push(item);if(plan.emit)deliver(item);await new Promise(r=>setTimeout(r,plan.delay||0));return out({message:item},201);}',
   '  const limit=Number(url.searchParams.get("limit"))||40;let rows=messages.filter(m=>m.chatId===id).sort((a,b)=>a.id-b.id);',
   '  if(url.searchParams.has("after")){const after=Number(url.searchParams.get("after"));stats.after.push(after);rows=rows.filter(m=>m.id>after);return out({messages:rows.slice(0,limit),hasMore:false});}',
   '  if(url.searchParams.has("before")){const before=Number(url.searchParams.get("before"));stats.before.push(before);rows=rows.filter(m=>m.id<before);}',
   '  if(url.searchParams.has("q"))rows=rows.filter(m=>m.content.includes(url.searchParams.get("q")));',
   '  return out({messages:rows.slice(-limit),hasMore:!url.searchParams.has("q")&&rows.length>limit});',
   ' }',
+  ' if(/^\\/api\\/messages\\/\\d+\\/reactions$/.test(path)&&method==="POST"){stats.reactions++;const id=Number(path.split("/")[3]),item=messages.find(m=>m.id===id);if(!item)return out({error:"Not found"},404);const index=item.reactions.findIndex(r=>r.emoji===body.emoji);if(index>=0)item.reactions.splice(index,1);else item.reactions.push({emoji:body.emoji,count:1,reactedByMe:true});await new Promise(r=>setTimeout(r,150));listener?.("message:reaction",{chatId:item.chatId,messageId:item.id,reactions:structuredClone(item.reactions)});return out({ok:true});}',
+  ' if(/^\\/api\\/messages\\/\\d+$/.test(path)){const item=messages.find(m=>m.id===Number(path.split("/")[3]));if(!item)return out({error:"Not found"},404);if(method==="PATCH"){stats.edits++;item.content=body.content;item.editedAt=Date.now();listener?.("message:updated",{chatId:item.chatId,message:structuredClone(item)});return out({message:item});}if(method==="DELETE"){stats.deletes++;item.content="";item.deleted=true;listener?.("message:deleted",{chatId:item.chatId,messageId:item.id});return out({ok:true});}}',
   ' if(path.startsWith("/api/push/"))return out({enabled:false,subscriptions:0});',
   ' return out({error:"Fixture route not implemented: "+path},404);',
   '};})();',
@@ -212,6 +214,9 @@ try{
   await check('Array.from(document.querySelectorAll(".msg-row"),n=>Number(n.dataset.msgId)).every((id,i)=>id===i+1)','75 missed messages recovered without gaps');
   await check('window.__stableRow===document.querySelector("[data-msg-id=\\\"80\\\"]")','unrelated row retained during burst');
   await check('document.querySelector("#messages-scroll").scrollTop<document.querySelector("#messages-scroll").scrollHeight-document.querySelector("#messages-scroll").clientHeight-140','burst does not jump to bottom while reading history');
+  await check('document.querySelector("#new-below-badge").textContent==="75"&&!document.querySelector("#new-below-badge").classList.contains("hidden")','new message count while reading history');
+  await click('#btn-scroll-bottom');
+  await wait('document.querySelector("#new-below-badge").classList.contains("hidden")','new message count clears at bottom');
   await ev('window.__fixture.emit(126);window.__fixture.emit(200);true');
   await check('document.querySelectorAll(".msg-row").length===200','duplicate and late events do not duplicate rows');
   await ev('window.__fixture.plan({delay:450,emit:true},{delay:40,emit:true});true');
@@ -221,6 +226,28 @@ try{
   await click('#btn-send-msg');
   await wait('document.querySelectorAll(".msg-row.pending").length===0&&Array.from(document.querySelectorAll(".msg-text")).filter(n=>n.textContent==="Два одинаковых").length===2','two identical sends with reversed acknowledgements');
   await check('document.querySelectorAll(".msg-row").length===202','exact acknowledgement of two identical messages');
+  await click('[data-quick-reply="200"]');
+  await check('!document.querySelector("#composer-context-bar").classList.contains("hidden")','reply context opens');
+  await fill('#message-input','Ответ на сообщение');await click('#btn-send-msg');
+  await wait('document.querySelector("[data-msg-id=\\"203\\"] .msg-reply-box")','reply persisted in server response');
+  await check('document.querySelector("[data-msg-id=\\"203\\"] .msg-reply-text").textContent.includes("Пропущенное 75")','reply references correct original');
+  await fill('#message-input','Черновик перед правкой');
+  await click('[data-open-ctx="203"]');await click('[data-ctx-act="edit"]');
+  await check('document.querySelector("#message-input").value==="Ответ на сообщение"','edit composer opens with original');
+  await fill('#message-input','Исправленный ответ');await click('#btn-send-msg');
+  await wait('document.querySelector("[data-msg-id=\\"203\\"] .msg-text").textContent==="Исправленный ответ"&&window.__fixture.stats.edits===1','edited message confirmed');
+  await check('document.querySelector("#message-input").value==="Черновик перед правкой"','editing restores unrelated draft');
+  await click('[data-open-ctx="200"]');
+  await ev('document.querySelector("[data-ctx-react]").click();true');
+  await wait('document.querySelector("[data-react-msg=\\"200\\"]")','reaction appears');
+  await ev('document.querySelector("[data-react-msg=\\"200\\"]").click();true');
+  await sleep(220);
+  await check('window.__fixture.stats.reactions===1&&document.querySelector("[data-react-msg=\\"200\\"]")','rapid second reaction does not race first write');
+  await click('[data-react-msg="200"]');
+  await wait('window.__fixture.stats.reactions===2&&!document.querySelector("[data-react-msg=\\"200\\"]")','reaction removed');
+  await click('[data-open-ctx="203"]');await click('[data-ctx-act="delete"]');
+  await wait('document.querySelector("[data-msg-id=\\"203\\"] .msg-bubble").classList.contains("deleted")&&window.__fixture.stats.deletes===1','delete reflected in history');
+  await check('!document.querySelector("[data-msg-id=\\"203\\"] .msg-reply-box")','deleted message removes reply and content');
   await ev('window.__fixture.plan({delay:300,fail:true});true');
   await fill('#message-input','Неотправленный текст');
   await click('#btn-send-msg');

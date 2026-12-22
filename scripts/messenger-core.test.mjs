@@ -240,10 +240,30 @@ test('incremental recovery advances only the server response cursor, not the lar
   const c=syncFixture(),start=app.indexOf('  async function pollNewChatMessages('),end=app.indexOf('  async function pollLiveState(',start);
   Object.assign(c,{state:{user:{id:'u'},chatMessagesReady:true,activeChatId:2,activeSection:'chats',searchMode:false,chatOpenToken:1,syncCursor:10,messages:[{id:10},{id:100}],messageCache:new Map()},appLocked:false,liveMessageSyncInFlight:false,navigator:{onLine:true},document:{visibilityState:'visible'},capturePrivateState:()=>()=>true,messageLoadGeneration:1,isViewingChat:()=>false,isNearChatBottom:()=>false,renderChatList(){},updateNavBadges(){},renderMessages(){},console});
   let url;c.api=async u=>{url=u;return{messages:[{id:11},{id:12}]};};
-  c.handleRealtimeEvent=(_,p)=>{c.state.messages=c.mergeMessageRows(c.state.messages,[p.message]);};
+  c.applyIncomingBatch=(_,rows)=>{c.state.messages=c.mergeMessageRows(c.state.messages,rows);};
   vm.runInNewContext(app.slice(start,end),c);
   await c.pollNewChatMessages();
   assert.match(url,/after=10&limit=30/);
   assert.equal(c.state.syncCursor,12);
   assert.equal(Array.from(c.state.messages,r=>r.id).join(','),'10,11,12,100');
+});
+
+test('stale snapshots cannot revert newer edits or resurrect deleted messages',()=>{
+  const c=syncFixture();
+  const edited={id:1,content:'new',editedAt:200};
+  assert.equal(c.reconcileSnapshotMessage(edited,{id:1,content:'old',editedAt:100}),edited);
+  const deleted={id:1,content:'',deleted:true};
+  assert.equal(c.reconcileSnapshotMessage(deleted,{id:1,content:'old',deleted:false}),deleted);
+  assert.equal(c.reconcileSnapshotMessage(edited,{id:1,content:'',deleted:true}).deleted,true);
+});
+test('pending optimistic reaction survives a stale snapshot until its request completes',()=>{
+  const c=syncFixture(),current={id:1,reactions:[{emoji:'👍',count:1}]};
+  assert.equal(c.reconcileSnapshotMessage(current,{id:1,reactions:[]},true),current);
+  assert.equal(c.reconcileSnapshotMessage(current,{id:1,reactions:[]},false).reactions.length,0);
+});
+test('batch merge of 1000 shuffled messages preserves every ID and pending row',()=>{
+  const c=syncFixture(),incoming=Array.from({length:1000},(_,i)=>({id:1000-i}));
+  const merged=c.mergeMessageRows([{id:500},{id:'tmp_x',createdAt:1}],incoming);
+  assert.equal(merged.length,1001);assert.equal(merged[999].id,1000);assert.equal(merged[1000].id,'tmp_x');
+  assert.equal(Array.from(merged.slice(0,1000),m=>m.id).every((id,i)=>id===i+1),true);
 });
