@@ -120,7 +120,14 @@ try{
   await wait('document.querySelector("#app-shell")&&!document.querySelector("#app-shell").classList.contains("hidden")&&document.querySelectorAll(".chat-item").length===2','desktop boot and chat list');
   await wait('document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")','desktop message history');
   await check('!document.querySelector("[data-section=alce],#section-alce")&&document.querySelector(".chat-item").tagName==="BUTTON"','desktop navigation without retired module');
-  await ev('document.dispatchEvent(new KeyboardEvent("keydown",{key:"k",ctrlKey:true,bubbles:true,cancelable:true}));true');
+  const shortcutHandled = await ev('!document.dispatchEvent(new KeyboardEvent("keydown",{key:"k",ctrlKey:true,bubbles:true,cancelable:true}))');
+  assert.equal(shortcutHandled,true,'Keyboard shortcut must consume Ctrl+K');
+  try {
+    await wait('document.activeElement.id==="chat-search-input"','keyboard chat search shortcut');
+  } catch (error) {
+    console.error('Shortcut diagnostics',await ev('JSON.stringify({active:document.activeElement.id,width:innerWidth,sidebar:getComputedStyle(document.querySelector("#chat-sidebar")).display,section:document.querySelector("#section-chats").className,app:document.querySelector("#app-shell").className,search:document.querySelector("#chat-search-input").getBoundingClientRect().toJSON()})'));
+    throw error;
+  }
   await check('document.activeElement.id==="chat-search-input"','keyboard chat search shortcut');
   await fill('#chat-search-input','Борис');
   await check('document.querySelectorAll(".chat-item").length===1&&!document.querySelector("#chat-search-clear").classList.contains("hidden")','chat search filter');

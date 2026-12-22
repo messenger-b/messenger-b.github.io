@@ -3168,7 +3168,7 @@
     event.preventDefault();
     switchSection('chats');
     if ($('#app-shell').classList.contains('in-mobile-chat') && window.innerWidth <= 820) closeMobileChatView();
-    $('#chat-search-input').focus();
+    requestAnimationFrame(() => { if (!appLocked && state.user) $('#chat-search-input').focus({ preventScroll: true }); });
   });
   $('#chat-folders').addEventListener('click', (e) => {
     const b = e.target.closest('.folder-pill'); if (!b) return;
