@@ -53,7 +53,7 @@
     replyTo: null,
     editingMsg: null,
     activityMap: new Map(), // chatId -> Map<userId, {name, action, timer}>
-    drafts: loadDrafts(),
+    drafts: Object.create(null),
     schedule: [],
     selectedDay: (() => { const d = new Date().getDay(); return d >= 1 && d <= 6 ? d : 1; })(),
     homework: [],
@@ -68,7 +68,7 @@
     pomoSeconds: 25 * 60,
     pomoIsBreak: false,
     pomoTimer: null,
-    grades: JSON.parse(localStorage.getItem('mb_grades') || '[]'),
+    grades: readStoredGrades(),
     searchMode: false,
     emojiCat: 'popular',
     mentionQuery: null,
@@ -91,10 +91,42 @@
   let liveMessageSyncTimer = null;
   let liveMessageSyncInFlight = false;
   let mobileChatHistoryActive = false;
+  let privateStateEpoch = 0;
+  let messageLoadGeneration = 0;
+  let pendingNotificationChatId = null;
 
   // ==================== HELPERS ====================
-  function loadDrafts() { try { return JSON.parse(localStorage.getItem('mb_drafts') || '{}'); } catch { return {}; } }
-  function saveDrafts() { try { localStorage.setItem('mb_drafts', JSON.stringify(state.drafts)); } catch {} }
+  function readStoredGrades() {
+    try {
+      const value = JSON.parse(localStorage.getItem('mb_grades') || '[]');
+      return Array.isArray(value) ? value.filter(grade => Number.isInteger(grade) && grade >= 1 && grade <= 5) : [];
+    } catch { return []; }
+  }
+  function draftKey(userId) { return userId ? 'mb_drafts:' + userId : null; }
+  function loadDrafts(userId) {
+    const drafts = Object.create(null);
+    const key = draftKey(userId);
+    if (!key) return drafts;
+    try {
+      const value = JSON.parse(localStorage.getItem(key) || '{}');
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        for (const [chatId, text] of Object.entries(value)) {
+          if (/^\d+$/.test(chatId) && typeof text === 'string') drafts[chatId] = text;
+        }
+      }
+    } catch {}
+    return drafts;
+  }
+  function saveDrafts() {
+    const key = draftKey(state.user?.id);
+    if (!key) return;
+    try { localStorage.setItem(key, JSON.stringify(state.drafts)); } catch {}
+  }
+  function capturePrivateState() {
+    const epoch = privateStateEpoch;
+    const userId = state.user?.id;
+    return () => Boolean(userId && !appLocked && state.user?.id === userId && privateStateEpoch === epoch);
+  }
 
   function closeMobileChatView() {
     saveCurrentDraft();
@@ -666,6 +698,7 @@
   }
 
   function handleRealtimeEvent(event, payload) {
+    if (!state.user || appLocked) return;
     switch (event) {
       case 'message:new': {
         const { chatId, message } = payload;
@@ -686,7 +719,7 @@
           loadChats();
         }
 
-        if (chatId === state.activeChatId) {
+        if (chatId === state.activeChatId && !state.searchMode) {
           const exists = state.messages.some((m) => m.id === message.id);
           const pendingIdx = state.messages.findIndex((m) => m.pending && m.senderId === message.senderId && m.content === message.content);
           if (pendingIdx !== -1) {
@@ -891,18 +924,24 @@
     state.chats.sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : (b.updatedAt || 0) - (a.updatedAt || 0)));
   }
   async function loadChats() {
+    const isCurrent = capturePrivateState();
     const data = await api('/api/chats');
+    if (!isCurrent()) return;
     state.chats = data.chats || [];
     sortChats(); renderChatList(); updateNavBadges();
   }
   async function loadUsers() {
+    const isCurrent = capturePrivateState();
     const data = await api('/api/users');
+    if (!isCurrent()) return;
     state.users = data.users || [];
     renderClassmates();
     if (state.user?.role === 'admin' || state.user?.role === 'teacher') { renderAdminUsers(); renderDedicatedAdminPanel(); }
   }
   async function loadFriends() {
+    const isCurrent = capturePrivateState();
     const data = await api('/api/friends');
+    if (!isCurrent()) return;
     state.friends = data.friends || [];
     state.incomingRequests = data.incoming || [];
     state.outgoingRequests = data.outgoing || [];
@@ -913,7 +952,9 @@
   }
   async function loadSchedule() {
     const qs = state.user?.role === 'admin' && state.selectedAcademicClassId ? `?classId=${state.selectedAcademicClassId}` : '';
+    const isCurrent = capturePrivateState();
     const data = await api(`/api/schedule${qs}`);
+    if (!isCurrent()) return;
     state.schedule = data.items || [];
     renderSchedule();
   }
@@ -935,19 +976,23 @@
 
   async function loadHomework() {
     const qs = state.user?.role === 'admin' && state.selectedAcademicClassId ? `?classId=${state.selectedAcademicClassId}` : '';
+    const isCurrent = capturePrivateState();
     const data = await api(`/api/homework${qs}`);
+    if (!isCurrent()) return;
     state.homework = (data.items || []).slice().sort(compareHomework);
     renderHomework(); updateNavBadges();
   }
   async function refreshAllData() {
     await Promise.all([loadChats(), loadUsers(), loadFriends(), loadSchedule(), loadHomework()]);
-    if (state.activeChatId) await loadMessages(state.activeChatId);
+    if (state.activeChatId && !state.searchMode) await loadMessages(state.activeChatId);
   }
 
   // Supabase Realtime remains the primary path. This 4-second fallback repairs
   // missed Postgres Changes/Presence events without requiring a page reload.
   async function pollUsersSnapshot() {
+    const isCurrent = capturePrivateState();
     const data = await api('/api/users');
+    if (!isCurrent()) return;
     const nextUsers = data.users || [];
     const previousById = new Map(state.users.map((user) => [user.id, user]));
     const usersChanged = nextUsers.length !== state.users.length || nextUsers.some((user) => {
@@ -995,7 +1040,9 @@
 
   async function pollChatSummaries() {
     const previousIds = new Map(state.chats.map((chat) => [Number(chat.id), chat.lastMessage ? chat.lastMessage.id : null]));
+    const isCurrent = capturePrivateState();
     const data = await api('/api/chats');
+    if (!isCurrent()) return;
     state.chats = data.chats || [];
     sortChats();
 
@@ -1033,6 +1080,8 @@
     const chatId = Number(state.activeChatId);
     if (!chatId || state.activeSection !== 'chats' || state.searchMode) return;
     const requestToken = state.chatOpenToken;
+    const isCurrent = capturePrivateState();
+    const generation = messageLoadGeneration;
     const scroll = $('#messages-scroll');
     const oldScrollTop = scroll ? scroll.scrollTop : 0;
     const nearBottom = scroll
@@ -1040,7 +1089,7 @@
       : true;
 
     const data = await api('/api/chats/' + chatId + '/messages?limit=40');
-    if (Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
+    if (!isCurrent() || state.searchMode || generation !== messageLoadGeneration || Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
 
     const incoming = data.messages || [];
     const knownIds = new Set(state.messages.map((message) => String(message.id)));
@@ -1075,6 +1124,8 @@
 
     const chatId = Number(state.activeChatId);
     const requestToken = state.chatOpenToken;
+    const isCurrent = capturePrivateState();
+    const generation = messageLoadGeneration;
     const highWaterId = state.messages.reduce((max, message) => {
       const id = Number(message.id);
       return Number.isSafeInteger(id) && id > max ? id : max;
@@ -1083,7 +1134,7 @@
     liveMessageSyncInFlight = true;
     try {
       const data = await api('/api/chats/' + chatId + '/messages?after=' + highWaterId + '&limit=30');
-      if (Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
+      if (!isCurrent() || state.searchMode || generation !== messageLoadGeneration || Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
       for (const message of (data.messages || [])) {
         if (!state.messages.some((item) => String(item.id) === String(message.id))) {
           handleRealtimeEvent('message:new', { chatId, message });
@@ -1092,13 +1143,14 @@
     } catch (error) {
       console.warn('[Live Sync] Не удалось получить новые сообщения:', error?.message || error);
     } finally {
-      liveMessageSyncInFlight = false;
+      if (isCurrent()) liveMessageSyncInFlight = false;
     }
   }
 
   async function pollLiveState() {
     if (!state.user || appLocked || liveSyncInFlight || !navigator.onLine || document.visibilityState !== 'visible') return;
     liveSyncInFlight = true;
+    const isCurrent = capturePrivateState();
     try {
       const tasks = [pollUsersSnapshot(), pollChatSummaries()];
       if (state.activeChatId && state.activeSection === 'chats') tasks.push(pollActiveChatChanges());
@@ -1107,7 +1159,7 @@
       if (state.activeSection === 'homework') tasks.push(loadHomework());
       await Promise.allSettled(tasks);
     } finally {
-      liveSyncInFlight = false;
+      if (isCurrent()) liveSyncInFlight = false;
     }
   }
 
@@ -1240,7 +1292,7 @@
   }
 
   function saveCurrentDraft() {
-    if (!state.activeChatId || state.editingMsg) return;
+    if (!state.activeChatId || !state.user || appLocked || state.editingMsg) return;
     const t = $('#message-input').value.trim();
     if (t) state.drafts[state.activeChatId] = t;
     else delete state.drafts[state.activeChatId];
@@ -1257,7 +1309,7 @@
   }
 
   async function openChat(chatId) {
-    if (!Number.isFinite(Number(chatId))) return;
+    if (appLocked || !state.user || !Number.isSafeInteger(Number(chatId)) || Number(chatId) <= 0 || !state.chats.some(c => Number(c.id) === Number(chatId))) return;
     saveCurrentDraft();
     const token = ++state.chatOpenToken;
     try { navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_CHAT_NOTIFICATION', chatId: String(chatId) }); } catch {}
@@ -1380,20 +1432,24 @@
     }
   });
 
-  async function loadMessages(chatId, { before = null, q = '', requestToken = null } = {}) {
+  async function loadMessages(chatId, { before = null, q = '', requestToken = state.chatOpenToken } = {}) {
+    const generation = before ? messageLoadGeneration : ++messageLoadGeneration;
+    const isCurrent = capturePrivateState();
     const params = new URLSearchParams({ limit: '40' });
     if (before) params.set('before', String(before));
     if (q) params.set('q', q);
     const data = await api(`/api/chats/${chatId}/messages?${params.toString()}`);
-    if (chatId !== state.activeChatId || (requestToken !== null && requestToken !== state.chatOpenToken)) return;
+    if (!isCurrent() || Number(chatId) !== Number(state.activeChatId) || requestToken !== state.chatOpenToken || generation !== messageLoadGeneration || Boolean(q) !== state.searchMode) return;
     if (before) {
       const sc = $('#messages-scroll'), prevH = sc.scrollHeight;
-      state.messages = [...data.messages, ...state.messages];
+      const knownIds = new Set(state.messages.map(message => String(message.id)));
+      state.messages = [...(data.messages || []).filter(message => !knownIds.has(String(message.id))), ...state.messages];
       state.hasMoreMessages = data.hasMore;
       renderMessages(false);
       sc.scrollTop = sc.scrollHeight - prevH;
     } else {
-      state.messages = data.messages || [];
+      const pending = q ? [] : state.messages.filter(message => message.pending);
+      state.messages = [...(data.messages || []), ...pending];
       state.hasMoreMessages = Boolean(data.hasMore);
       state.chatMessagesReady = true;
       renderMessages(true);
@@ -1403,7 +1459,7 @@
 
   function renderMessages(scrollToBottom) {
     const list = $('#messages-list'), chat = getActiveChat();
-    if (state.activeChatId && state.messageCache instanceof Map) {
+    if (!state.searchMode && state.activeChatId && state.messageCache instanceof Map) {
       state.messageCache.set(state.activeChatId, { messages: state.messages.slice(), hasMore: Boolean(state.hasMoreMessages) });
       while (state.messageCache.size > 12) state.messageCache.delete(state.messageCache.keys().next().value);
     }
@@ -1576,7 +1632,7 @@
 
   async function sendCurrentMessage() {
     const chatId = state.activeChatId;
-    if (!chatId) return;
+    if (!chatId || !state.user || appLocked || state.searchMode) return;
     const input = $('#message-input');
     const content = input.value.trim();
     if (!content) return;
@@ -1585,6 +1641,7 @@
     closeMentionPopover();
     broadcastActivity('stop');
 
+    const isCurrent = capturePrivateState();
     if (state.editingMsg) {
       const editTarget = state.editingMsg;
       const oldContent = editTarget.content;
@@ -1597,6 +1654,7 @@
       try {
         await api(`/api/messages/${editTarget.id}`, { method: 'PATCH', body: { content } });
       } catch (err) {
+        if (!isCurrent()) return;
         editTarget.content = oldContent;
         renderMessages(false);
         toast(err.message, 'error');
@@ -1657,6 +1715,12 @@
         method: 'POST',
         body: { content, replyToId: replySnapshot?.id || null },
       });
+      if (!isCurrent()) return;
+      if (state.activeChatId !== chatId || state.searchMode) {
+        const cached = state.messageCache.get(chatId);
+        if (cached) cached.messages = cached.messages.map(message => message.id === tempId && res.message ? res.message : message);
+        return;
+      }
       const idx = state.messages.findIndex((m) => m.id === tempId);
       if (idx !== -1 && res.message) {
         if (state.messages.some((m) => m.id === res.message.id)) {
@@ -1667,6 +1731,15 @@
         renderMessages(false);
       }
     } catch (err) {
+      if (!isCurrent()) return;
+      if (state.activeChatId !== chatId || state.searchMode) {
+        if (!state.drafts[chatId]) { state.drafts[chatId] = content; saveDrafts(); }
+        const cached = state.messageCache.get(chatId);
+        if (cached) cached.messages = cached.messages.filter(message => message.id !== tempId);
+        renderChatList();
+        toast('Сообщение не отправлено. Проверьте черновик чата.', 'error');
+        return;
+      }
       state.messages = state.messages.filter((m) => m.id !== tempId);
       if (state.activeChatId === chatId && !input.value.trim()) {
         input.value = content;
@@ -2479,7 +2552,7 @@
     $('#pomo-start').textContent = state.pomoTimer ? 'Пауза' : 'Старт';
   }
   function renderGrades() {
-    localStorage.setItem('mb_grades', JSON.stringify(state.grades));
+    try { localStorage.setItem('mb_grades', JSON.stringify(state.grades)); } catch {}
     $('#grade-list-view').innerHTML = state.grades.map((g, i) => `<span class="grade-chip" data-rm-grade="${i}">${g}</span>`).join('');
     if (state.grades.length === 0) { $('#grade-avg-badge').textContent = '—'; $('#grade-advice').textContent = 'Добавьте оценки для прогноза.'; return; }
     const sum = state.grades.reduce((a, b) => a + b, 0), avg = sum / state.grades.length;
@@ -2777,7 +2850,21 @@
   }
 
   function clearPrivateAppState() {
+    ++privateStateEpoch;
+    ++state.chatOpenToken;
+    ++messageLoadGeneration;
     stopLiveSync();
+    state.replyTo = null;
+    state.editingMsg = null;
+    state.searchMode = false;
+    state.drafts = Object.create(null);
+    $('#message-input').value = '';
+    $('#in-chat-search-input').value = '';
+    updateComposerContext();
+    closeMentionPopover();
+    state.schedule = [];
+    state.homework = [];
+    state.lastFriendSearchUser = null;
     handledLiveMessageIds.clear();
     notifiedMessageIds.clear();
     state.chatMessagesReady = false;
@@ -2791,6 +2878,7 @@
     state.outgoingRequests = [];
     state.messageCache.clear();
     state.chatMembersCache.clear();
+    for (const activity of state.activityMap.values()) for (const entry of activity.values()) clearTimeout(entry.timer);
     state.activityMap.clear();
     renderChatList();
     renderMessages(false);
@@ -2822,7 +2910,8 @@
             updateNotifPromptUI();
           });
       }
-      const requestedChatId = Number(new URLSearchParams(location.search).get('openChat'));
+      const requestedChatId = pendingNotificationChatId || Number(new URLSearchParams(location.search).get('openChat'));
+      pendingNotificationChatId = null;
       const requestedChat = requestedChatId ? state.chats.find((c) => Number(c.id) === requestedChatId) : null;
       const general = state.chats.find((c) => c.type === 'class' && c.classId === state.user.classId) || state.chats.find((c) => c.type === 'class') || state.chats[0];
       if (requestedChat) {
@@ -2837,7 +2926,9 @@
 
   async function enterApp(meData, options = {}) {
     if (passwordRecoveryPending && options.allowRecovery !== true) return;
+    if (state.user?.id !== meData.user.id) ++privateStateEpoch;
     state.user = meData.user;
+    state.drafts = loadDrafts(state.user.id);
     state.classes = meData.classes || state.classes;
     state.className = meData.user.className || meData.defaultClass || '7Б';
     state.selectedAcademicClassId = meData.user.classId || state.classes[0]?.id || null;
@@ -2847,7 +2938,7 @@
 
     $('#sidebar-class-title').textContent = `Класс ${state.className}`;
     $('#auth-view').classList.add('hidden');
-    const needsPin = Boolean(state.settings?.hasAppLockPin) && sessionStorage.getItem('mb_pin_unlocked') !== '1';
+    const needsPin = Boolean(state.settings?.hasAppLockPin) && sessionStorage.getItem('mb_pin_unlocked') !== String(state.user.id);
     appLocked = needsPin;
     if (needsPin) {
       $('#app-shell').classList.add('hidden');
@@ -3028,8 +3119,9 @@
     try {
       const res = await api('/api/settings/verify-pin', { method: 'POST', body: { pin: $('#pin-unlock-input').value.trim() } });
       if (res.valid) {
-        sessionStorage.setItem('mb_pin_unlocked', '1');
+        sessionStorage.setItem('mb_pin_unlocked', String(state.user.id));
         appLocked = false;
+        state.drafts = loadDrafts(state.user?.id);
         $('#pin-lock-screen').classList.add('hidden');
         $('#pin-unlock-input').value = '';
         await initializeAuthenticatedApp();
@@ -3046,6 +3138,7 @@
   });
   $('#quick-lock-btn').addEventListener('click', async () => {
     if (!state.settings?.hasAppLockPin) return;
+    saveCurrentDraft();
     sessionStorage.removeItem('mb_pin_unlocked');
     appLocked = true;
     initializedAppUserId = null;
@@ -3054,8 +3147,9 @@
     $('#pin-lock-screen').classList.remove('hidden');
     $('#pin-unlock-error').classList.add('hidden');
     $('#pin-unlock-input').value = '';
-    await window.__cloudDisconnectRealtime?.();
+    const disconnect = window.__cloudDisconnectRealtime?.();
     clearPrivateAppState();
+    await disconnect;
     setTimeout(() => $('#pin-unlock-input')?.focus(), 0);
   });
 
@@ -3087,9 +3181,9 @@
   $('#chat-header-info').addEventListener('click', openChatInfoModal);
   $('#btn-chat-mute').addEventListener('click', () => { const c = getActiveChat(); if (!c || state.pendingChatFlags.has(`${c.id}:muted`)) return; void saveChatFlag(c.id, 'muted', !c.muted); });
   $('#btn-chat-search').addEventListener('click', () => { $('#in-chat-search-bar').classList.toggle('hidden'); $('#in-chat-search-input').focus(); });
-  $('#in-chat-search-go').addEventListener('click', () => { const q = $('#in-chat-search-input').value.trim(); state.searchMode = Boolean(q); loadMessages(state.activeChatId, { q }); });
+  $('#in-chat-search-go').addEventListener('click', () => { const q = $('#in-chat-search-input').value.trim(); state.searchMode = Boolean(q); loadMessages(state.activeChatId, { q }).catch(err => toast(err.message, 'error')); });
   $('#in-chat-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#in-chat-search-go').click(); });
-  $('#in-chat-search-close').addEventListener('click', () => { $('#in-chat-search-bar').classList.add('hidden'); $('#in-chat-search-input').value = ''; if (state.searchMode) { state.searchMode = false; loadMessages(state.activeChatId); } });
+  $('#in-chat-search-close').addEventListener('click', () => { $('#in-chat-search-bar').classList.add('hidden'); $('#in-chat-search-input').value = ''; if (state.searchMode) { state.searchMode = false; loadMessages(state.activeChatId).catch(err => toast(err.message, 'error')); } });
 
   $('#pinned-bar-jump').addEventListener('click', () => { const c = getActiveChat(); if (c?.pinnedMessage) jumpToMessage(c.pinnedMessage.id); });
   $('#pinned-bar-unpin').addEventListener('click', async () => { if (state.activeChatId) await api(`/api/chats/${state.activeChatId}/pin`, { method: 'POST', body: { messageId: null } }).catch((err) => toast(err.message, 'error')); });
@@ -3516,10 +3610,14 @@
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('message', (ev) => {
       if (ev.data?.type === 'OPEN_CHAT' && ev.data.chatId) {
-        switchSection('chats'); openChat(Number(ev.data.chatId));
+        const chatId = Number(ev.data.chatId);
+        if (!Number.isSafeInteger(chatId) || chatId <= 0) return;
+        if (appLocked || !state.user || !initializedAppUserId) { pendingNotificationChatId = chatId; return; }
+        if (state.chats.some(chat => Number(chat.id) === chatId)) { switchSection('chats'); openChat(chatId); }
         return;
       }
       if (ev.data?.type === 'PUSH_FOREGROUND' && ev.data.payload) {
+        if (appLocked || !state.user) return;
         const payload = ev.data.payload;
         const notificationKey = payload.eventId || (payload.messageId ? `message:${payload.messageId}` : null);
         if (!markMessageNotified(notificationKey)) return;

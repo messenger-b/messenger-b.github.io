@@ -260,10 +260,13 @@
     const profiles = (rows || []).filter(Boolean);
     if (!profiles.length) return [];
     const ids = [...new Set(profiles.map((p) => p.id).filter(Boolean))];
-    const avatarMap = await resolveStorageUrls(profiles.map((p) => p.avatar_url));
+    const [avatarMap, visibilityRes] = await Promise.all([
+      resolveStorageUrls(profiles.map(p => p.avatar_url)),
+      ids.length ? sb.rpc('get_profile_presence_visibility', { p_user_ids: ids }) : { data: [], error: null },
+    ]);
     let visible = new Map();
     if (ids.length) {
-      const { data, error } = await sb.rpc('get_profile_presence_visibility', { p_user_ids: ids });
+      const { data, error } = visibilityRes;
       if (!error) {
         visible = new Map((data || []).map((x) => [x.user_id, {
           allowed: Boolean(x.can_see_last_seen),
@@ -474,6 +477,7 @@
       sb.from('chat_members').select('chat_id, role, muted, pinned_chat, last_read_message_id, chats(*)').eq('user_id', me.id),
       getClassesMap(),
     ]);
+    if (membershipsRes.error) throw new Error(membershipsRes.error.message || 'Не удалось загрузить список чатов');
     const memberships = membershipsRes.data || [];
     if (memberships.length === 0) return [];
 
@@ -516,7 +520,11 @@
     }
 
     const activityByChat = new Map((activityRows || []).map((row) => [Number(row.chat_id), row]));
-    const peerRows = (allMembersRes.data || []).filter((x) => x.user_id !== me.id && x.profiles).map((x) => x.profiles);
+    if (allMembersRes.error) throw new Error(allMembersRes.error.message || 'Не удалось загрузить участников чатов');
+    const dmIds = new Set(memberships.filter(m => m.chats?.type === 'dm').map(m => Number(m.chat_id)));
+    const peerRows = [...new Map((allMembersRes.data || [])
+      .filter(x => dmIds.has(Number(x.chat_id)) && x.user_id !== me.id && x.profiles)
+      .map(x => [x.profiles.id, x.profiles])).values()];
     const formattedPeers = await formatProfiles(peerRows, cmap);
     const peerMap = new Map(formattedPeers.map((p) => [p.id, p]));
 
