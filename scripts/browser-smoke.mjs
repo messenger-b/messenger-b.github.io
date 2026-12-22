@@ -84,12 +84,15 @@ try{
     '--no-first-run','--no-default-browser-check','--disable-background-networking',
     '--disable-sync','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
     '--remote-debugging-port=0','--user-data-dir='+temp,'--window-size=1280,900','about:blank'
-  ],{stdio:'ignore'});
-  let chromeError;chrome.on('error',error=>{chromeError=error;});
+  ],{stdio:['ignore','ignore','pipe']});
+  let chromeError,chromeStderr='';
+  chrome.on('error',error=>{chromeError=error;});
+  chrome.stderr.on('data',chunk=>{chromeStderr=(chromeStderr+chunk.toString()).slice(-4000);});
   const port=await until(async()=>{
     if(chromeError)throw chromeError;
+    if(chrome.exitCode!==null)throw Error('Chrome exited '+chrome.exitCode+' '+chromeStderr);
     return (await readFile(join(temp,'DevToolsActivePort'),'utf8')).split('\n')[0];
-  },'Chrome DevTools port');
+  },'Chrome DevTools port',30000).catch(error=>{throw Error(error.message+'\n'+chromeStderr);});
   const tab=await until(async()=>(await (await fetch('http://127.0.0.1:'+port+'/json/list')).json()).find(x=>x.type==='page'),'Chrome tab');
   ws=new WebSocket(tab.webSocketDebuggerUrl);
   await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
@@ -149,6 +152,12 @@ try{
   await wait('document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")&&!document.querySelector("#messages-list").textContent.includes("Проверка отправки")','message search');
   await click('#in-chat-search-close');
   await wait('document.querySelector("#messages-list").textContent.includes("Проверка отправки")','restore message history');
+  await click('#btn-new-chat');
+  await wait('!document.querySelector("#modal-overlay").classList.contains("hidden")','open chat dialog');
+  await check('document.querySelector("#modal-card").getAttribute("role")==="dialog"&&document.querySelector("#app-shell").inert&&document.activeElement.id==="modal-close"','dialog focus and isolation');
+  await call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});
+  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});
+  await wait('document.querySelector("#modal-overlay").classList.contains("hidden")&&!document.querySelector("#app-shell").inert','escape closes dialog');
   await click('.rail-btn[data-section=homework]');
   await check('document.querySelector("#section-homework").classList.contains("active")&&document.querySelector("#homework-list").textContent.includes("Решить пример")','homework navigation');
   await click('.rail-btn[data-section=schedule]');
@@ -156,6 +165,12 @@ try{
   await click('#quick-theme-btn');
   await wait('document.documentElement.dataset.theme==="light"','theme switch');
   await check('document.documentElement.dataset.theme==="light"','light theme');
+  const palette=await ev('(()=>{const root=document.documentElement,oldTheme=root.dataset.theme,oldAccent=root.dataset.accent,rows=[];for(const theme of ["dark","light"]){root.dataset.theme=theme;for(const accent of ["blue","emerald","violet","indigo","pink","coral","amber","teal"]){root.dataset.accent=accent;const css=getComputedStyle(root);rows.push({theme,accent,bg:css.getPropertyValue("--accent").trim(),fg:css.getPropertyValue("--on-accent").trim(),hoverBg:css.getPropertyValue("--accent-hover").trim(),hoverFg:css.getPropertyValue("--on-accent-hover").trim()});}}root.dataset.theme=oldTheme;root.dataset.accent=oldAccent;return rows;})()');
+  function luminance(hex){let h=hex.slice(1);if(h.length===3)h=h.split('').map(c=>c+c).join('');assert.equal(h.length,6);const c=h.match(/../g).map(x=>parseInt(x,16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*c[0]+.7152*c[1]+.0722*c[2];}
+  function contrast(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
+  let minRatio=Infinity;
+  for(const p of palette)for(const ratio of [contrast(p.bg,p.fg),contrast(p.hoverBg,p.hoverFg)]){minRatio=Math.min(minRatio,ratio);assert.ok(ratio>=4.5,p.theme+' '+p.accent+' contrast '+ratio);}
+  console.log('BROWSER_PASS primary accent contrast '+palette.length*2+' combinations; minimum '+minRatio.toFixed(2)+':1');
   await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await call('Page.navigate',{url:origin+'/?mobile=1'});
   await wait('document.querySelectorAll(".chat-item").length===2&&!document.querySelector("#app-shell").classList.contains("hidden")','mobile boot');

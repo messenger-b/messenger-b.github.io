@@ -96,3 +96,116 @@ test('presence lookup overlaps signed avatar resolution and only DM peers are fo
   assert.match(bridge,/dmIds\.has\(Number\(x\.chat_id\)\)/);
   assert.match(bridge,/if \(membershipsRes\.error\) throw new Error/);
 });
+
+test('message formatting tokenizes raw input once and escapes HTML and URL attributes', () => {
+  const start=app.indexOf('  function escapeHtml('),end=app.indexOf('  function getInitials(',start);
+  const c={URL};
+  vm.runInNewContext(app.slice(start,end),c);
+  assert.equal(c.formatMessageHtml('**bold** *em* '+String.fromCharCode(96)+'@alice https://example.invalid'+String.fromCharCode(96)), '<strong>bold</strong> <em>em</em> <code>@alice https://example.invalid</code>');
+  assert.equal(c.formatMessageHtml('<img src=x onerror=alert(1)>'),'&lt;img src=x onerror=alert(1)&gt;');
+  const link=c.formatMessageHtml('https://example.invalid/?a=1&b=2.');
+  assert.match(link,/href="https:\/\/example\.invalid\/\?a=1&amp;b=2"/);
+  assert.match(link,/<\/a>\.$/);
+  assert.equal(c.formatMessageHtml('@alice'),'<span class="mention" data-mention="alice">@alice</span>');
+  assert.equal(c.safeAvatarColor('red;background:url(https://example.invalid)'), '#2AABEE');
+  assert.equal(c.safeAvatarColor('#aabbcc'),'#aabbcc');
+});
+test('notification keys deduplicate realtime and web push but preserve reaction event identity', () => {
+  const start=app.indexOf('  function notificationEventKey('),end=app.indexOf('  function showInAppPush(',start);
+  const c={notifiedMessageIds:new Set()};
+  vm.runInNewContext(app.slice(start,end),c);
+  assert.equal(c.markMessageNotified(42),true);
+  assert.equal(c.markMessageNotified('message:42'),false);
+  assert.equal(c.markMessageNotified('reaction:42:1'),true);
+  assert.equal(c.markMessageNotified('reaction:42:2'),true);
+});
+test('mobile list, hidden tab, search and lock never count as viewing a chat', () => {
+  const start=app.indexOf('  function isViewingChat('),end=app.indexOf('  function handleRealtimeEvent(',start);
+  let mobile=true,open=true,focused=true;
+  const c={state:{user:{id:'u'},searchMode:false,activeSection:'chats',activeChatId:2},appLocked:false,document:{hidden:false,hasFocus:()=>focused},window:{matchMedia:()=>({matches:mobile})},$:()=>({classList:{contains:()=>open}})};
+  vm.runInNewContext(app.slice(start,end),c);
+  assert.equal(c.isViewingChat(2),true);
+  open=false;assert.equal(c.isViewingChat(2),false);
+  mobile=false;assert.equal(c.isViewingChat(2),true);
+  focused=false;assert.equal(c.isViewingChat(2),false);
+  focused=true;c.state.searchMode=true;assert.equal(c.isViewingChat(2),false);
+  c.state.searchMode=false;c.appLocked=true;assert.equal(c.isViewingChat(2),false);
+});
+test('missing, malformed and future presence timestamps do not imply online', () => {
+  const bridge=read('supabase-bridge.js'),start=bridge.indexOf('  function formatProfile('),end=bridge.indexOf('  async function formatProfiles(',start);
+  const c={cachedProfile:null,onlinePresenceIds:new Set(),offlinePresenceIds:new Set(),cachedFriendships:new Map(),cachedFriendIds:new Set(),toMs:v=>v?new Date(v).getTime():Date.now()};
+  vm.runInNewContext(bridge.slice(start,end),c);
+  for(const stamp of [null,undefined,'invalid',Date.now()+10000]){
+    const p=c.formatProfile({id:'u',last_seen:stamp},null,true);
+    assert.equal(p.isOnline,false);
+  }
+  assert.equal(c.formatProfile({id:'u',last_seen:null},null,true).lastSeen,null);
+  c.onlinePresenceIds.add('u');assert.equal(c.formatProfile({id:'u'},null,true).isOnline,true);
+  assert.equal(c.formatProfile({id:'u'},null,false).isOnline,false);
+});
+
+test('session identity changes clear private caches and notify an already signed-in UI', () => {
+  const bridge=read('supabase-bridge.js'),start=bridge.indexOf('  function observeSessionIdentity('),end=bridge.indexOf('  sb.auth.onAuthStateChange',start);
+  let emitted=0,invalidated=0,retired=0;
+  const c={sessionIdentity:undefined,sessionEpoch:0,realtimeGeneration:0,
+    signedStorageUrlCache:new Map(),cachedFriendIds:new Set(),cachedFriendships:new Map(),
+    invalidateProfileCache:()=>invalidated++,window:{},setTimeout:fn=>fn(),retireRealtimeChannel:()=>retired++,
+    document:{dispatchEvent:()=>emitted++},CustomEvent:class{}};
+  vm.runInNewContext(bridge.slice(start,end),c);
+  assert.equal(c.observeSessionIdentity('alice'),false);
+  c.signedStorageUrlCache.set('chat_1/file',{url:'private'});
+  assert.equal(c.observeSessionIdentity('alice'),false);
+  assert.equal(c.signedStorageUrlCache.size,1);
+  assert.equal(c.observeSessionIdentity('bob'),true);
+  assert.equal(c.signedStorageUrlCache.size,0);
+  assert.equal(c.sessionEpoch,2);
+  assert.equal(emitted,1);assert.equal(retired,1);assert.equal(invalidated,2);
+});
+test('parallel profile lookups share one request and old completion cannot populate a new session cache', async () => {
+  const bridge=read('supabase-bridge.js'),start=bridge.indexOf('  async function getCurrentProfile('),end=bridge.indexOf('  async function fetchCurrentProfile(',start);
+  let resolve,reads=0,userId='alice';
+  const c={sessionEpoch:1,sessionIdentity:'alice',profileLoad:null,cachedProfile:null,cachedProfileAt:0,
+    sb:{auth:{getSession:async()=>({data:{session:{user:{id:userId}}}})}},
+    observeSessionIdentity:()=>false,fetchCurrentProfile:()=>{reads++;return new Promise(r=>resolve=r);}};
+  vm.runInNewContext(bridge.slice(start,end),c);
+  const a=c.getCurrentProfile(),b=c.getCurrentProfile();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(reads,1);
+  c.sessionEpoch++;c.profileLoad=null;userId='bob';
+  resolve({id:'alice'});
+  assert.equal(await a,null);assert.equal(await b,null);
+  assert.equal(c.cachedProfile,null);
+});
+
+test('initial auth event during getSession does not discard the correct first profile', async () => {
+  const bridge=read('supabase-bridge.js'),start=bridge.indexOf('  async function getCurrentProfile('),end=bridge.indexOf('  async function fetchCurrentProfile(',start);
+  let release;
+  const c={sessionEpoch:0,sessionIdentity:undefined,profileLoad:null,cachedProfile:null,cachedProfileAt:0,
+    sb:{auth:{getSession:()=>new Promise(r=>release=r)}},observeSessionIdentity:()=>false,fetchCurrentProfile:async id=>({id})};
+  vm.runInNewContext(bridge.slice(start,end),c);
+  const lookup=c.getCurrentProfile();c.sessionIdentity='alice';c.sessionEpoch=1;
+  release({data:{session:{user:{id:'alice'}}}});
+  assert.equal((await lookup).id,'alice');
+});
+test('chat summary refresh removes cached histories for lost membership and clears the active view', () => {
+  const start=app.indexOf('  function replaceChatSummaries('),end=app.indexOf('  async function loadChats(',start);
+  const node=()=>({value:'private',classList:{add(){},remove(){}},removeAttribute(){}});
+  const nodes=new Map();
+  const c={state:{chats:[],activeChatId:2,chatOpenToken:0,messageCache:new Map([[1,{}],[2,{}]]),chatMembersCache:new Map([[2,{}]]),messages:[{id:1}],chatMessagesReady:true},messageLoadGeneration:0,
+    $:key=>{if(!nodes.has(key))nodes.set(key,node());return nodes.get(key);},closeModal(){},updateComposerContext(){},closeMentionPopover(){},renderMessages(){}};
+  vm.runInNewContext(app.slice(start,end),c);
+  c.replaceChatSummaries([{id:1}]);
+  assert.equal(c.state.activeChatId,null);assert.equal(c.state.messageCache.has(2),false);assert.equal(c.state.messageCache.has(1),true);
+  assert.equal(c.state.chatMembersCache.size,0);assert.equal(c.state.messages.length,0);assert.equal(c.state.chatOpenToken,1);
+});
+test('signed URL response from a previous session is discarded and cannot repopulate cache', async () => {
+  const bridge=read('supabase-bridge.js'),start=bridge.indexOf('  async function resolveStorageUrls('),end=bridge.indexOf('  async function signedStorageUrl(',start);
+  let release;
+  const c={sessionEpoch:1,signedStorageUrlCache:new Map(),storageObjectPath:v=>v,
+    sb:{storage:{from:()=>({createSignedUrls:()=>new Promise(r=>release=r)})}},console};
+  vm.runInNewContext(bridge.slice(start,end),c);
+  const response=c.resolveStorageUrls(['chat_1/file']);
+  c.sessionEpoch++;c.signedStorageUrlCache.clear();
+  release({data:[{path:'chat_1/file',signedUrl:'old-session-url'}]});
+  assert.equal((await response).size,0);assert.equal(c.signedStorageUrlCache.size,0);
+});
