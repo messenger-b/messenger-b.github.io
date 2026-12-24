@@ -199,6 +199,33 @@
   function invalidateProfileCache() { cachedProfile = null; cachedProfileAt = 0; profileLoad = null; }
   function invalidateClassesCache() { cachedClasses = null; cachedClassesAt = 0; }
 
+  // Only enable after the reviewed server contract has been deployed.
+  function supportsIdempotentTextSend() {
+    return window.MESSENGER_B_CONFIG?.IDEMPOTENT_TEXT_SEND === true;
+  }
+  async function insertTextWithOperation(chatId,body,userId) {
+    const operationId=body.operationId;
+    if (typeof operationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(operationId)) {
+      return {data:null,error:{code:'22023',message:'Некорректный идентификатор отправки'}};
+    }
+    const epoch=sessionEpoch;
+    const args={p_chat_id:chatId,p_operation_id:operationId,p_content:body.content || '',p_reply_to_id:body.replyToId || null,p_forwarded_from_name:body.forwardedFrom || null};
+    let result;
+    for (let attempt=0;attempt<2;attempt++) {
+      if (epoch!==sessionEpoch || sessionIdentity!==userId) return {data:null,error:{code:'42501',message:'Сессия изменилась'}};
+      try { result=await sb.rpc('send_text_once',args); }
+      catch(error) { result={data:null,error:{message:error?.message || 'Ошибка соединения'},status:0}; }
+      if (!result.error && result.data) break;
+      // Only a transport/server error is ambiguous. Never retry a definitive
+      // database rejection, and never fall back to an unkeyed INSERT.
+      const status=Number(result.status);
+      const transient=status===0 || [502,503,504].includes(status);
+      if (!transient || attempt===1) return result;
+    }
+    if (epoch!==sessionEpoch || sessionIdentity!==userId) return {data:null,error:{code:'42501',message:'Сессия изменилась'}};
+    if (!result?.data) return {data:null,error:{message:'Нет подтверждения операции'}};
+    return sb.from('messages').select('*').eq('id',result.data).eq('chat_id',chatId).eq('sender_id',userId).maybeSingle();
+  }
   function requireCloudResult(result, label) {
     if (!result || result.error) throw Error(label + ': ' + (result?.error?.message || 'Нет ответа облака'));
     return result;
@@ -444,7 +471,7 @@
     const [reactRes, pollsRes, repliesRes, readRes] = await Promise.all([
       sb.from('message_reactions').select('message_id, user_id, emoji').in('message_id', msgIds),
       hasPolls ? sb.from('polls').select('id, message_id, question, options, allow_multiple, is_anonymous, closed').in('message_id', msgIds) : { data: [] },
-      replyIds.length ? sb.from('messages').select('id, content, msg_type, deleted_at, sender_id').in('id', replyIds) : { data: [] },
+      replyIds.length ? sb.from('messages').select('id, chat_id, content, msg_type, deleted_at, sender_id').in('id', replyIds) : { data: [] },
       sb.rpc('get_message_read_status', { p_message_ids: msgIds }),
     ]);
     if (strict) {
@@ -498,7 +525,8 @@
 
     return rows.map((r) => {
       const s = senderMap.get(r.sender_id);
-      const rep = r.reply_to_id ? replyMap.get(r.reply_to_id) : null;
+      const candidateReply = r.reply_to_id ? replyMap.get(r.reply_to_id) : null;
+      const rep = candidateReply && String(candidateReply.chat_id)===String(r.chat_id) ? candidateReply : null;
       const repSender = rep ? senderMap.get(rep.sender_id) : null;
       const p = pollMap.get(r.id);
 
@@ -1499,6 +1527,9 @@
             inserted = result.data;
             error = result.error;
           }
+        } else if (msgType === 'text' && supportsIdempotentTextSend()) {
+          const result=await insertTextWithOperation(chatId,body,me.id);
+          inserted=result.data; error=result.error;
         } else {
           const result = await sb.from('messages').insert({
             chat_id: chatId,
@@ -1518,10 +1549,12 @@
         }
         if (error || !inserted) {
           console.warn('[Messages] create failed:', error?.message || 'empty response');
-          return jsonRes({ error: msgType === 'poll' ? (error?.message || 'Не удалось создать опрос') : 'Нет прав отправлять сообщения в этот чат' }, msgType === 'poll' ? 400 : 403);
+          const denied=error?.code==='42501';
+          const invalid=error?.code==='22023';
+          return jsonRes({error:denied?'Нет прав отправлять сообщения в этот чат':invalid?'Некорректные данные сообщения':'Отправка не подтверждена. Проверьте историю перед повтором.'},denied?403:invalid?400:503);
         }
 
-        if (sb.functions?.invoke) {
+        if (sb.functions?.invoke && !inserted.deleted_at) {
           sb.functions.invoke('send-web-push', { body: { messageId: inserted.id } })
             .then(({ data: pushData, error: pushError }) => {
               if (pushError) console.warn('[Push] Edge Function call failed:', pushError.message);
@@ -1537,11 +1570,15 @@
         }
 
         if (body.replyToId) {
-          const [full] = await enrichMessages([inserted], me.id);
-          return jsonRes({ message: full }, 201);
+          // A committed message is not a failed send merely because optional
+          // enrichment or a signed URL request failed.
+          try {
+            const [full] = await enrichMessages([inserted], me.id);
+            if (full) return jsonRes({message:full},201);
+          } catch (error) { console.warn('[Messages] reply enrichment deferred'); }
         }
 
-        const insertedAttachmentUrl = inserted.attachment_url ? await signedStorageUrl(inserted.attachment_url) : null;
+        const insertedAttachmentUrl = inserted.attachment_url ? await signedStorageUrl(inserted.attachment_url).catch(()=>null) : null;
         const fastMsg = {
           id: inserted.id,
           chatId: inserted.chat_id,
@@ -1550,7 +1587,7 @@
             id: me.id, username: me.username, displayName: me.display_name, role: me.role,
             avatarUrl: me.avatar_url, avatarColor: me.avatar_color, statusEmoji: me.status_emoji || '',
           },
-          content: inserted.content,
+          content: inserted.deleted_at ? '' : inserted.content,
           msgType: inserted.msg_type,
           replyTo: null,
           forwardedFrom: inserted.forwarded_from_name || null,
@@ -1561,8 +1598,8 @@
           voiceDuration: inserted.voice_duration,
           poll: null,
           reactions: [],
-          editedAt: null,
-          deleted: false,
+          editedAt: inserted.edited_at ? toMs(inserted.edited_at) : null,
+          deleted: Boolean(inserted.deleted_at),
           isRead: false,
           createdAt: toMs(inserted.created_at),
         };

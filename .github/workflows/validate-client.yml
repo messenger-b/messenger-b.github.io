@@ -63,3 +63,24 @@ jobs:
         run: |
           set -euo pipefail
           cat scripts/sql/core-review-fixture.sql supabase/review/core_read_cursor_and_indexes.sql scripts/sql/core-review-assertions.sql | docker exec -i "$FIXTURE_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1
+
+      - name: Validate idempotent text contract in a separate disposable database
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          # Existing roles belong to the same disposable container; use a new
+          # database, and remove role creation only from the fixture input.
+          docker exec "$FIXTURE_CONTAINER" createdb -U postgres mb_send_once
+          { sed '/^CREATE ROLE /d' scripts/sql/send-once-fixture.sql; cat supabase/review/idempotent_text_send.sql scripts/sql/send-once-assertions.sql; } | docker exec -i "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_send_once -v ON_ERROR_STOP=1
+          # Concurrent retries from separate database sessions.
+          query="SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',false); SELECT public.send_text_once(1,'20000000-0000-4000-8000-000000000001','concurrent');"
+          docker exec "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_send_once -v ON_ERROR_STOP=1 -Atc "$query" > /tmp/mb-send-a &
+          a=$!
+          docker exec "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_send_once -v ON_ERROR_STOP=1 -Atc "$query" > /tmp/mb-send-b &
+          b=$!
+          wait "$a"; wait "$b"
+          test "$(tail -1 /tmp/mb-send-a)" = "$(tail -1 /tmp/mb-send-b)"
+          test "$(docker exec "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_send_once -Atc "SELECT count(*) FROM messenger_private.text_send_operations WHERE operation_id='20000000-0000-4000-8000-000000000001'")" = 1
+          test "$(docker exec "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_send_once -Atc "SELECT count(*) FROM public.messages WHERE chat_id=1 AND content='concurrent'")" = 1
+          echo SQL_CONCURRENT_SEND_RESULT=PASS
