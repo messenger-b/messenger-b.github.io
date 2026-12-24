@@ -27,7 +27,7 @@ if grep -Eiq 'Applying migration|Seeding data' "$root/start.log"; then echo "::e
 psql_local() { docker exec -i "$container" psql -U postgres -d postgres -X -w -v ON_ERROR_STOP=1 -qAt "$@"; }
 psql_local -c "select current_setting('server_version')"
 docker inspect --format 'synthetic_db_image={{.Image}}' "$container"
-for file in scripts/sql/core-http-fixture.sql supabase/migrations/20261201000001_messenger_files_private_policies.sql supabase/review/idempotent_text_send.sql supabase/migrations/20261130170753_remove_unconfirmed_poll_option_limits_20261201.sql supabase/review/idempotent_media_send.sql supabase/review/authenticated_activity.sql; do
+for file in scripts/sql/core-http-fixture.sql supabase/migrations/20261201000001_messenger_files_private_policies.sql supabase/review/idempotent_text_send.sql supabase/migrations/20261130170753_remove_unconfirmed_poll_option_limits_20261201.sql supabase/review/idempotent_media_send.sql supabase/review/authenticated_activity.sql supabase/review/message_insert_hardening.sql; do
  echo "Applying isolated $file"; psql_local -f - < "$repo/$file"
 done
 psql_local -c "revoke all on function public.create_poll_message(bigint,text,jsonb,boolean,boolean,bigint,text) from public,anon; grant execute on function public.create_poll_message(bigint,text,jsonb,boolean,boolean,bigint,text) to authenticated; notify pgrst,'reload schema'"

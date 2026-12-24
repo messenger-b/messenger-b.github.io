@@ -1949,9 +1949,15 @@
     if(active){input.value=state.drafts[chatId];autoResizeTextarea(input);toggleSendVoiceButton();}
   }
   async function submitTextOperation(operation) {
-    if(operation.running||!textOperationAllowed(operation)||
-      !state.chats.some(chat=>Number(chat.id)===operation.chatId&&chat.canPost!==false)) return;
-    if(!navigator.onLine){toast('Нет сети. Повторите после подключения.','info');return;}
+    if(operation.running||!textOperationAllowed(operation))return;
+    if(!state.chats.some(chat=>Number(chat.id)===operation.chatId&&chat.canPost!==false)){
+      toast('Отправка в этот чат больше недоступна.','info');return;
+    }
+    if(!navigator.onLine){
+      if(operation.keyed){operation.row={...operation.row,sendUnconfirmed:true,sendRetryable:true};updateTextOperationRow(operation);}
+      else{state.textOperations.delete(operation.row.id);restoreUnsentText(operation);updateTextOperationRow(operation);}
+      toast('Нет сети. Повторите после подключения.','info');return;
+    }
     operation.running=true;operation.row={...operation.row,sendUnconfirmed:false,sendRetryable:false};
     updateTextOperationRow(operation);
     try {

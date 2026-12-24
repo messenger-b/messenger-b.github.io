@@ -51,3 +51,12 @@ test('dismiss is local only and does not issue DELETE or POST',async()=>{
  const f=fixture({responses:[Error('lost')]});await f.c.submitTextOperation(f.op);
  f.c.dismissTextOperation(f.op.row.id);assert.equal(f.calls.length,1);assert.equal(f.state.messages.length,0);assert.equal(f.state.textOperations.size,0);
 });
+
+test('network loss before first request leaves actionable keyed state, not ghost pending',async()=>{
+ const f=fixture();f.c.navigator.onLine=false;await f.c.submitTextOperation(f.op);
+ assert.equal(f.calls.length,0);assert.equal(f.op.row.sendRetryable,true);assert.equal(f.op.row.sendUnconfirmed,true);
+});
+test('network loss before legacy request restores draft without a POST',async()=>{
+ const f=fixture({keyed:false});f.c.navigator.onLine=false;await f.c.submitTextOperation(f.op);
+ assert.equal(f.calls.length,0);assert.equal(f.state.textOperations.size,0);assert.equal(f.input.value,'old\n\nnew draft');
+});

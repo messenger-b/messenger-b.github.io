@@ -85,6 +85,22 @@ result=await rpc(a,'send_attachment_once',{...mediaArgs,p_operation_id:randomUUI
 result=await upload(b,'chat_1/'+a.id+'/spoof.txt');check('other user folder denied',!result.ok,result.status);
 result=await upload(c,'chat_1/'+c.id+'/outsider.txt');check('outsider upload denied',!result.ok,result.status);
 result=await upload(a,'chat_3/'+a.id+'/readonly.txt');check('read-only upload denied',!result.ok,result.status);
+// Exercise the real legacy Data API route, not just the new RPCs.
+const direct=(u,patch={})=>req('/rest/v1/messages',as(u,{method:'POST',headers:{Prefer:'return=representation'},body:{chat_id:1,sender_id:u.id,msg_type:'text',content:'legacy text',...patch}}));
+result=await direct(a);check('legacy direct text insert remains compatible',result.ok&&result.data.length===1,result.status);
+for(const [field,value] of [['id',99999],['created_at','2000-01-01T00:00:00Z'],['edited_at','2000-01-01T00:00:00Z'],['deleted_at','2000-01-01T00:00:00Z']]){
+ result=await direct(a,{[field]:value});check('server-owned insert column denied: '+field,!result.ok,result.status);
+}
+result=await direct(a,{msg_type:'system'});check('direct system message rejected',!result.ok,result.status);
+result=await direct(a,{msg_type:'poll'});check('direct poll without poll record rejected',!result.ok,result.status);
+const foreign=await direct(c,{chat_id:2});check('outsider can send in own chat',foreign.ok,foreign.status);
+result=await direct(a,{reply_to_id:foreign.data[0].id});check('cross-chat reply rejected on direct insert',!result.ok,result.status);
+result=await direct(a,{reply_to_id:id});check('same-chat reply accepted on direct insert',result.ok,result.status);
+result=await direct(a,{attachment_url:object});check('text cannot carry disguised attachment',!result.ok,result.status);
+result=await direct(b,{msg_type:'file',attachment_url:object,attachment_name:'foreign.txt'});check('direct insert cannot claim another member upload',!result.ok,result.status);
+result=await direct(a,{msg_type:'file',attachment_url:'chat_1/'+a.id+'/not-present.txt',attachment_name:'missing.txt'});check('direct insert cannot claim missing object',!result.ok,result.status);
+result=await direct(a,{msg_type:'image',attachment_url:object,attachment_name:'fixture.txt',attachment_mime:'image/png',attachment_size:1});
+check('direct attachment gets canonical Storage metadata and type',result.ok&&result.data.length===1&&result.data[0].attachment_size===payload.size&&result.data[0].attachment_mime==='text/plain'&&result.data[0].msg_type==='file',result.status);
 const read=u=>req(storage+'authenticated/messenger-files/'+object,as(u));
 result=await read(b);check('member downloads real bytes',result.ok&&result.text==='synthetic fixture only',result.status);
 result=await read(c);check('outsider download denied',!result.ok,result.status);
