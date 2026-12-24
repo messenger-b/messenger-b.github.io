@@ -1955,7 +1955,8 @@
     }
 
     const replySnapshot = state.replyTo;
-    const tempId = 'tmp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    const operationId = globalThis.crypto?.randomUUID?.() || null;
+    const tempId = 'tmp_' + (operationId || (Date.now() + '_' + Math.random().toString(36).slice(2, 6)));
     const optimisticMsg = {
       id: tempId,
       chatId,
@@ -2005,7 +2006,7 @@
     try {
       const res = await api(`/api/chats/${chatId}/messages`, {
         method: 'POST',
-        body: { content, replyToId: replySnapshot?.id || null },
+        body: { content, replyToId: replySnapshot?.id || null, operationId },
       });
       if (!isCurrent()) return;
       if (!res.message?.id) throw Error('Сервер не подтвердил отправку сообщения');
@@ -2027,7 +2028,7 @@
         const cached = state.messageCache.get(chatId);
         if (cached) cached.messages = cached.messages.filter(message => message.id !== tempId);
         renderChatList();
-        toast('Сообщение не отправлено. Проверьте черновик чата.', 'error');
+        toast('Отправка не подтверждена. Проверьте историю и черновик чата.', 'error');
         return;
       }
       state.messages = state.messages.filter((m) => m.id !== tempId);
