@@ -62,11 +62,8 @@
     homework: [],
     hwFilter: 'active',
     deferredInstallPrompt: null,
-    mediaRecorder: null,
-    voiceChunks: [],
-    voiceStartTime: 0,
-    voiceTimerInterval: null,
-    voiceStream: null,
+    attachmentJobs: new Map(),
+    readReceipts: new Map(),
     activeAudio: null,
     pomoSeconds: 25 * 60,
     pomoIsBreak: false,
@@ -98,6 +95,10 @@
   let messageLoadGeneration = 0;
   let chatSummariesGeneration = 0;
   let pendingNotificationChatId = null;
+  let voiceGeneration = 0;
+  let voiceStarting = false;
+  let voiceCapture = null;
+  const pickerContexts = new Map();
 
   // ==================== HELPERS ====================
   function readStoredGrades() {
@@ -134,6 +135,8 @@
 
   function closeMobileChatView() {
     saveCurrentDraft();
+    stopVoiceRecording(false);
+    stopTypingActivity();
     $('#section-chats').classList.remove('mobile-chat-open');
     $('#app-shell').classList.remove('in-mobile-chat');
     closeContextMenu();
@@ -1055,8 +1058,11 @@
     const allowed = new Set(chats.map(chat => Number(chat.id)));
     for (const id of state.messageCache.keys()) if (!allowed.has(Number(id))) state.messageCache.delete(id);
     for (const id of state.chatMembersCache.keys()) if (!allowed.has(Number(id))) state.chatMembersCache.delete(id);
+    for (const id of state.readReceipts.keys()) if (!allowed.has(Number(id))) state.readReceipts.delete(id);
     if (!state.activeChatId || allowed.has(Number(state.activeChatId))) return;
     // Membership may have been revoked while the chat was open.
+    stopVoiceRecording(false);
+    stopTypingActivity();
     ++state.chatOpenToken;
     ++messageLoadGeneration;
     state.activeChatId = null;
@@ -1328,6 +1334,9 @@
       if (state.activeSection === 'schedule') tasks.push(loadSchedule());
       if (state.activeSection === 'homework') tasks.push(loadHomework());
       await Promise.allSettled(tasks);
+      if (isCurrent() && isViewingChat(state.activeChatId) && isNearChatBottom()) {
+        void markChatRead(state.activeChatId,newestServerId(state.messages));
+      }
     } finally {
       if (isCurrent()) liveSyncInFlight = false;
     }
@@ -1481,6 +1490,8 @@
   async function openChat(chatId) {
     if (appLocked || !state.user || !Number.isSafeInteger(Number(chatId)) || Number(chatId) <= 0 || !state.chats.some(c => Number(c.id) === Number(chatId))) return;
     saveCurrentDraft();
+    stopVoiceRecording(false);
+    stopTypingActivity();
     const token = ++state.chatOpenToken;
     try { navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_CHAT_NOTIFICATION', chatId: String(chatId) }); } catch {}
     state.activeChatId = Number(chatId);
@@ -1496,6 +1507,7 @@
     const input = $('#message-input');
     input.value = state.drafts[chatId] || '';
     autoResizeTextarea(input); toggleSendVoiceButton();
+    renderAttachmentStatus();
 
     $('#chat-empty-state').classList.add('hidden');
     $('#chat-active-container').classList.remove('hidden');
@@ -1593,16 +1605,36 @@
   }
 
   async function markChatRead(chatId, messageId) {
-    if (!isViewingChat(chatId) || !isNearChatBottom() || !Number.isSafeInteger(Number(messageId)) || Number(messageId) <= 0) return;
-    const chat = state.chats.find((c) => c.id === chatId);
-    if (chat) { chat.unreadCount = 0; renderChatList(); updateNavBadges(); }
-    try { await api(`/api/chats/${chatId}/read`, { method: 'POST', body: { messageId } }); } catch {}
+    chatId = Number(chatId); messageId = serverMessageId(messageId);
+    if (!messageId || !isViewingChat(chatId) || !isNearChatBottom() || !navigator.onLine) return;
+    const chat = state.chats.find(row => Number(row.id) === chatId);
+    if (!chat) return;
+    let receipt = state.readReceipts.get(chatId);
+    if (!receipt) { receipt = { acked:0,desired:0,running:false }; state.readReceipts.set(chatId,receipt); }
+    receipt.desired = Math.max(receipt.desired,messageId);
+    if (receipt.running || receipt.desired <= receipt.acked) return;
+    const isCurrent = capturePrivateState();
+    const valid = () => isCurrent() && state.readReceipts.get(chatId) === receipt;
+    receipt.running = true;
+    try {
+      while (valid() && receipt.desired > receipt.acked && isViewingChat(chatId) && isNearChatBottom() && navigator.onLine) {
+        const target = receipt.desired;
+        await api('/api/chats/' + chatId + '/read',{method:'POST',body:{messageId:target}});
+        if (!valid()) return;
+        receipt.acked = target;
+        const latest = state.chats.find(row => Number(row.id) === chatId);
+        if (latest && serverMessageId(latest.lastMessage?.id) <= target && latest.unreadCount) {
+          latest.unreadCount = 0; renderChatList(); updateNavBadges();
+        }
+      }
+    } catch {
+      // Retain desired watermark for the next visible poll; no busy retry loop.
+    } finally { if (valid()) receipt.running = false; }
   }
 
   window.addEventListener('focus', () => {
     if (isViewingChat(state.activeChatId) && state.messages.length > 0) {
-      const last = state.messages[state.messages.length - 1];
-      if (last && typeof last.id === 'number') markChatRead(state.activeChatId, last.id);
+      void markChatRead(state.activeChatId,newestServerId(state.messages));
     }
   });
 
@@ -1827,26 +1859,33 @@
 
   let typingStopTimer = null;
   let lastTypingSent = 0;
-  function broadcastActivity(action) {
-    if (state.settings?.showTyping === false || !state.activeChatId) return;
+  function broadcastActivity(action, chatId = state.activeChatId) {
+    if (!state.user || appLocked || state.settings?.showTyping === false || !chatId) return;
     if (typeof window.__cloudSendActivity === 'function') {
-      window.__cloudSendActivity(state.activeChatId, action);
+      window.__cloudSendActivity(chatId, action);
     }
   }
+  function stopTypingActivity() {
+    if (typingStopTimer) { clearTimeout(typingStopTimer); broadcastActivity('stop'); }
+    typingStopTimer = null;
+    lastTypingSent = 0;
+  }
   function notifyTyping() {
-    if (!state.activeChatId) return;
+    if (!state.activeChatId || appLocked) return;
+    const chatId = state.activeChatId;
+    const isCurrent = capturePrivateState();
     const now = Date.now();
     if (now - lastTypingSent > 1800) {
       lastTypingSent = now;
       broadcastActivity('typing');
     }
     clearTimeout(typingStopTimer);
-    typingStopTimer = setTimeout(() => broadcastActivity('stop'), 2400);
+    typingStopTimer = setTimeout(() => { typingStopTimer = null; if (isCurrent()) broadcastActivity('stop', chatId); }, 2400);
   }
 
   async function sendCurrentMessage() {
     const chatId = state.activeChatId;
-    if (!chatId || !state.user || appLocked) return;
+    if (!chatId || !state.user || appLocked || getActiveChat()?.canPost === false) return;
     if (state.searchMode) { toast('Закройте поиск сообщений перед отправкой.', 'info'); return; }
     const input = $('#message-input');
     const content = input.value.trim();
@@ -1855,7 +1894,7 @@
 
     $('#emoji-picker').classList.add('hidden');
     closeMentionPopover();
-    broadcastActivity('stop');
+    stopTypingActivity();
 
     const isCurrent = capturePrivateState();
     if (state.editingMsg) {
@@ -2083,78 +2122,159 @@
   }
 
   // ==================== FILES & VOICE ====================
-  async function uploadAndSendFile(file, isVoice = false, voiceDuration = null) {
-    const chatId = state.activeChatId;
-    if (!chatId || !file) return;
-    try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const up = await api(`/api/chats/${chatId}/upload`, { method: 'POST', body: fd });
-      const caption = isVoice ? '' : $('#message-input').value.trim();
-      await api(`/api/chats/${chatId}/messages`, {
-        method: 'POST',
-        body: {
-          content: caption, attachmentId: up.attachment.id,
-          msgType: isVoice ? 'voice' : undefined,
-          voiceDuration: isVoice ? voiceDuration : undefined,
-          replyToId: state.replyTo?.id || null,
-        },
-      });
-      if (!isVoice && caption) { $('#message-input').value = ''; delete state.drafts[chatId]; saveDrafts(); toggleSendVoiceButton(); }
-      state.replyTo = null; updateComposerContext();
-    } catch (err) { toast(err.message, 'error'); }
+  function captureAttachmentContext(isVoice = false) {
+    const chat = getActiveChat();
+    if (!chat || !state.user || appLocked || state.searchMode || state.editingMsg || chat.canPost === false || state.activeSection !== 'chats') return null;
+    const chatId = Number(chat.id);
+    const isCurrent = capturePrivateState();
+    const replySnapshot = state.replyTo;
+    const caption = isVoice ? '' : $('#message-input').value.trim();
+    return { chatId, caption, replySnapshot, replyToId: replySnapshot?.id || null,
+      allowed: () => isCurrent() && state.chats.some(row => Number(row.id) === chatId && row.canPost !== false) };
   }
 
-  // Sequential upload is intentional: the bridge associates the most recently
-  // uploaded object with the next message request.
-  async function uploadAndSendFiles(files) {
-    const queue = Array.from(files || []).filter((file) => file instanceof File);
-    for (const file of queue) await uploadAndSendFile(file, false);
+  function renderAttachmentStatus() {
+    const status = $('#attachment-status');
+    if (!status) return;
+    const job = state.attachmentJobs.get(Number(state.activeChatId));
+    status.classList.toggle('hidden', !job);
+    status.textContent = job ? 'Отправка вложений: ' + job.current + ' из ' + job.total : '';
+    for (const id of ['#btn-attach-media','#btn-attach-file']) $(id).disabled = Boolean(job);
+  }
+
+  function finishAttachmentCaption(context) {
+    if (!context.allowed()) return;
+    const { chatId, caption, replySnapshot } = context;
+    const active = Number(state.activeChatId) === chatId;
+    if (caption && state.drafts[chatId] === caption) {
+      if (!active || (!state.editingMsg && $('#message-input').value.trim() === caption)) {
+        delete state.drafts[chatId];
+        if (active) {
+          $('#message-input').value = '';
+          autoResizeTextarea($('#message-input')); toggleSendVoiceButton();
+        }
+        saveDrafts();
+      }
+    }
+    if (active && state.replyTo === replySnapshot) { state.replyTo = null; updateComposerContext(); }
+  }
+
+  async function uploadAttachment(file, context, isVoice, voiceDuration, withCaption) {
+    if (!context.allowed()) return false;
+    const fd = new FormData();
+    fd.append('file', file);
+    const up = await api('/api/chats/' + context.chatId + '/upload', { method:'POST', body:fd });
+    if (!context.allowed()) return false;
+    if (!up.attachment?.id) throw Error('Сервер не подтвердил загрузку вложения');
+    const result = await api('/api/chats/' + context.chatId + '/messages', {
+      method:'POST',
+      body:{content:withCaption ? context.caption : '',attachmentId:up.attachment.id,
+        msgType:isVoice ? 'voice' : undefined,voiceDuration:isVoice ? voiceDuration : undefined,
+        replyToId:withCaption ? context.replyToId : null},
+    });
+    if (!context.allowed()) return false;
+    if (!result.message?.id) throw Error('Сервер не подтвердил отправку вложения');
+    if (withCaption) finishAttachmentCaption(context);
+    const cache = state.messageCache.get(context.chatId);
+    if (cache) cache.messages = mergeMessageRows(cache.messages,[result.message]);
+    if (Number(state.activeChatId) === context.chatId && !state.searchMode) {
+      state.messages = mergeMessageRows(state.messages,[result.message]);
+      renderMessages(true);
+    }
+    return true;
+  }
+
+  async function uploadAndSendFiles(files, context = captureAttachmentContext(), isVoice = false, voiceDuration = null) {
+    if (!context?.allowed()) return;
+    const queue = Array.from(files || []).filter(file => file instanceof File);
+    if (!queue.length) return;
+    if (!navigator.onLine) { toast('Нет сети. Вложения не отправлены.', 'info'); return; }
+    if (queue.some(file => !file.size || file.size > 25 * 1024 * 1024)) {
+      toast('Выберите непустые файлы размером до 25 МБ каждый.', 'error'); return;
+    }
+    if (state.attachmentJobs.has(context.chatId)) { toast('Дождитесь завершения загрузки в этом чате.', 'info'); return; }
+    const job = { current:1,total:queue.length };
+    state.attachmentJobs.set(context.chatId,job);
+    renderAttachmentStatus();
+    let sent = 0;
+    try {
+      for (const file of queue) {
+        if (!context.allowed()) break;
+        job.current = sent + 1; renderAttachmentStatus();
+        if (!await uploadAttachment(file,context,isVoice,voiceDuration,sent===0)) break;
+        sent++;
+      }
+      if (sent && context.allowed()) loadChats().catch(() => {});
+    } catch (error) {
+      if (context.allowed()) toast('Отправлено ' + sent + ' из ' + queue.length + '. ' + (error.message || 'Ошибка отправки') + '. Проверьте историю перед повтором.', 'error');
+    } finally {
+      if (state.attachmentJobs.get(context.chatId) === job) {
+        state.attachmentJobs.delete(context.chatId); renderAttachmentStatus();
+      }
+    }
   }
 
   async function startVoiceRecording() {
+    if (voiceStarting || voiceCapture) return;
+    const context = captureAttachmentContext(true);
+    if (!context || state.attachmentJobs.has(context.chatId)) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      toast('Запись голосовых не поддерживается в этом браузере', 'error'); return;
+      toast('Запись голосовых не поддерживается в этом браузере','error'); return;
     }
+    const generation = ++voiceGeneration;
+    voiceStarting = true;
+    $('#btn-voice-record').disabled = true;
+    let stream;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      state.voiceStream = stream; state.voiceChunks = [];
+      stream = await navigator.mediaDevices.getUserMedia({ audio:true });
+      if (generation !== voiceGeneration || !context.allowed() || Number(state.activeChatId) !== context.chatId) {
+        stream.getTracks().forEach(track=>track.stop()); return;
+      }
       const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : (MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '');
-      const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      state.mediaRecorder = rec; state.voiceStartTime = Date.now();
-      rec.ondataavailable = (e) => { if (e.data.size > 0) state.voiceChunks.push(e.data); };
+      const rec = mimeType ? new MediaRecorder(stream,{mimeType}) : new MediaRecorder(stream);
+      const capture = { rec, stream, chunks:[], startedAt:Date.now(), context, timer:null };
+      rec.ondataavailable = event => { if (event.data.size > 0) capture.chunks.push(event.data); };
+      rec.onerror = () => { if (voiceCapture === capture) { stopVoiceRecording(false); toast('Ошибка записи голосового','error'); } };
       rec.start();
-      broadcastActivity('voice');
+      voiceCapture = capture;
+      broadcastActivity('voice',context.chatId);
       $('#composer-row').classList.add('hidden');
       $('#voice-recording-bar').classList.remove('hidden');
       $('#voice-rec-timer').textContent = '0:00';
-      state.voiceTimerInterval = setInterval(() => {
-        $('#voice-rec-timer').textContent = formatSeconds((Date.now() - state.voiceStartTime) / 1000);
-        broadcastActivity('voice');
-      }, 1500);
-    } catch { toast('Нет доступа к микрофону', 'error'); }
+      capture.timer = setInterval(()=>{
+        $('#voice-rec-timer').textContent = formatSeconds((Date.now()-capture.startedAt)/1000);
+        broadcastActivity('voice',context.chatId);
+      },1500);
+    } catch {
+      stream?.getTracks().forEach(track=>track.stop());
+      if (generation === voiceGeneration && context.allowed()) toast('Нет доступа к микрофону','error');
+    } finally {
+      if (generation === voiceGeneration) { voiceStarting=false; $('#btn-voice-record').disabled=false; }
+    }
   }
 
   function stopVoiceRecording(shouldSend) {
-    clearInterval(state.voiceTimerInterval);
-    broadcastActivity('stop');
+    ++voiceGeneration;
+    voiceStarting = false;
+    $('#btn-voice-record').disabled = false;
+    const capture = voiceCapture;
+    voiceCapture = null;
     $('#voice-recording-bar').classList.add('hidden');
     $('#composer-row').classList.remove('hidden');
-    const rec = state.mediaRecorder;
-    const duration = Math.max(1, (Date.now() - state.voiceStartTime) / 1000);
-    if (!rec) return;
-    rec.onstop = async () => {
-      state.voiceStream?.getTracks().forEach((t) => t.stop());
-      state.voiceStream = null;
-      if (shouldSend && state.voiceChunks.length > 0) {
-        const mime = rec.mimeType || 'audio/webm';
-        const blob = new Blob(state.voiceChunks, { type: mime });
-        const file = new File([blob], `voice_${Date.now()}.${mime.includes('mp4') ? 'm4a' : 'webm'}`, { type: mime });
-        await uploadAndSendFile(file, true, duration);
-      }
-      state.voiceChunks = []; state.mediaRecorder = null;
+    if (!capture) return;
+    clearInterval(capture.timer);
+    broadcastActivity('stop',capture.context.chatId);
+    const { rec,stream,context } = capture;
+    const duration = Math.max(1,(Date.now()-capture.startedAt)/1000);
+    rec.onstop = () => {
+      stream.getTracks().forEach(track=>track.stop());
+      if (!shouldSend || !context.allowed() || !capture.chunks.length) return;
+      const mime = rec.mimeType || 'audio/webm';
+      const file = new File(capture.chunks,'voice_'+Date.now()+'.'+(mime.includes('mp4')?'m4a':'webm'),{type:mime});
+      void uploadAndSendFiles([file],context,true,duration);
     };
-    try { rec.stop(); } catch {}
+    try { if (rec.state !== 'inactive') rec.stop(); } catch {}
+    stream.getTracks().forEach(track=>track.stop());
   }
 
   function handleVoicePlayerClick(playerEl, actionBtn) {
@@ -3106,6 +3226,7 @@
       $$('.rail-btn[data-section], .mnav-btn[data-section]').forEach((b) => { const active = b.dataset.section === 'announcements'; b.classList.toggle('active', active); b.setAttribute('aria-current', active ? 'page' : 'false'); });
       return;
     }
+    if (section !== 'chats') { stopVoiceRecording(false); stopTypingActivity(); }
     state.activeSection = section;
     if (section !== 'chats') $('#app-shell')?.classList.remove('in-mobile-chat');
     $$('.section-view').forEach((v) => v.classList.toggle('active', v.id === `section-${section}`));
@@ -3121,6 +3242,12 @@
     ++privateStateEpoch;
     ++state.chatOpenToken;
     ++messageLoadGeneration;
+    stopVoiceRecording(false);
+    stopTypingActivity();
+    pickerContexts.clear();
+    state.attachmentJobs.clear();
+    state.readReceipts.clear();
+    renderAttachmentStatus();
     stopLiveSync();
     state.replyTo = null;
     state.editingMsg = null;
@@ -3691,14 +3818,21 @@
   $('#emoji-grid').addEventListener('click', (e) => { const c = e.target.closest('[data-ins-emoji]'); if (c) insertAtCursor(msgInput, c.dataset.insEmoji); });
   $('#btn-send-msg').addEventListener('click', sendCurrentMessage);
   $('#composer-context-cancel').addEventListener('click', () => { state.replyTo = null; if (state.editingMsg) { state.editingMsg = null; msgInput.value = state.drafts[state.activeChatId] || ''; autoResizeTextarea(msgInput); toggleSendVoiceButton(); } updateComposerContext(); });
-  $('#btn-attach-media').addEventListener('click', () => $('#media-upload-input').click());
-  $('#media-upload-input').addEventListener('change', async (e) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (files.length) await uploadAndSendFiles(files);
-  });
-  $('#btn-attach-file').addEventListener('click', () => $('#file-upload-input').click());
-  $('#file-upload-input').addEventListener('change', (e) => { const f = e.target.files?.[0]; if (f) uploadAndSendFile(f, false); e.target.value = ''; });
+  for (const [buttonId,inputId] of [['#btn-attach-media','#media-upload-input'],['#btn-attach-file','#file-upload-input']]) {
+    $(buttonId).addEventListener('click', () => {
+      const context = captureAttachmentContext();
+      if (!context) { toast('Закройте редактирование или поиск перед отправкой вложений.','info'); return; }
+      pickerContexts.set(inputId,context);
+      $(inputId).click();
+    });
+    $(inputId).addEventListener('change', event => {
+      const files = Array.from(event.target.files || []);
+      event.target.value = '';
+      const context = pickerContexts.get(inputId);
+      pickerContexts.delete(inputId);
+      if (context && files.length) void uploadAndSendFiles(files,context);
+    });
+  }
   $('#chat-pane').addEventListener('dragover', (e) => e.preventDefault());
   $('#chat-pane').addEventListener('drop', (e) => { e.preventDefault(); const files = Array.from(e.dataTransfer?.files || []); if (files.length && state.activeChatId) uploadAndSendFiles(files); });
   $('#btn-voice-record').addEventListener('click', startVoiceRecording);
@@ -3897,6 +4031,8 @@
   $('#btn-logout').addEventListener('click', async () => {
     const button = $('#btn-logout');
     if (button) button.disabled = true;
+    stopVoiceRecording(false);
+    stopTypingActivity();
     try {
       await api('/api/auth/logout', { method: 'POST' });
       sessionStorage.removeItem('mb_pin_unlocked');

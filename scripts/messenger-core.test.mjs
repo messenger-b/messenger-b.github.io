@@ -148,7 +148,7 @@ test('session identity changes clear private caches and notify an already signed
   const bridge=read('supabase-bridge.js'),start=bridge.indexOf('  function observeSessionIdentity('),end=bridge.indexOf('  sb.auth.onAuthStateChange',start);
   let emitted=0,invalidated=0,retired=0;
   const c={sessionIdentity:undefined,sessionEpoch:0,realtimeGeneration:0,
-    signedStorageUrlCache:new Map(),cachedFriendIds:new Set(),cachedFriendships:new Map(),
+    signedStorageUrlCache:new Map(),pendingAttachments:new Map(),cachedFriendIds:new Set(),cachedFriendships:new Map(),
     invalidateProfileCache:()=>invalidated++,window:{},setTimeout:fn=>fn(),retireRealtimeChannel:()=>retired++,
     document:{dispatchEvent:()=>emitted++},CustomEvent:class{}};
   vm.runInNewContext(bridge.slice(start,end),c);
@@ -191,8 +191,8 @@ test('chat summary refresh removes cached histories for lost membership and clea
   const start=app.indexOf('  function replaceChatSummaries('),end=app.indexOf('  async function loadChats(',start);
   const node=()=>({value:'private',classList:{add(){},remove(){}},removeAttribute(){}});
   const nodes=new Map();
-  const c={state:{chats:[],activeChatId:2,chatOpenToken:0,messageCache:new Map([[1,{}],[2,{}]]),chatMembersCache:new Map([[2,{}]]),messages:[{id:1}],chatMessagesReady:true},messageLoadGeneration:0,
-    $:key=>{if(!nodes.has(key))nodes.set(key,node());return nodes.get(key);},closeModal(){},updateComposerContext(){},closeMentionPopover(){},renderMessages(){}};
+  const c={state:{chats:[],readReceipts:new Map(),activeChatId:2,chatOpenToken:0,messageCache:new Map([[1,{}],[2,{}]]),chatMembersCache:new Map([[2,{}]]),messages:[{id:1}],chatMessagesReady:true},messageLoadGeneration:0,
+    $:key=>{if(!nodes.has(key))nodes.set(key,node());return nodes.get(key);},closeModal(){},updateComposerContext(){},closeMentionPopover(){},renderMessages(){},stopVoiceRecording(){},stopTypingActivity(){}};
   vm.runInNewContext(app.slice(start,end),c);
   c.replaceChatSummaries([{id:1}]);
   assert.equal(c.state.activeChatId,null);assert.equal(c.state.messageCache.has(2),false);assert.equal(c.state.messageCache.has(1),true);
@@ -294,4 +294,78 @@ test('reopened history snapshot cannot revive a deleted cache row or regress a c
   const rows=c.mergeHistorySnapshot(cached,[{id:1,content:'old',deleted:false},{id:2,content:'old',editedAt:100},{id:3,content:'fresh'}],new Set());
   assert.equal(rows[0].deleted,true);assert.equal(rows[0].content,'');
   assert.equal(rows[1].content,'new');assert.equal(rows[2].id,3);
+});
+
+test('attachment registry isolates concurrent uploads, rejects cross-chat use and consumes tickets once',()=>{
+  const bridge=read('supabase-bridge.js'),start=bridge.indexOf('  function rememberAttachment('),end=bridge.indexOf('  function observeSessionIdentity(',start);
+  const c={pendingAttachments:new Map(),sessionIdentity:'alice',sessionEpoch:7};
+  vm.runInNewContext(bridge.slice(start,end),c);
+  assert.equal(c.rememberAttachment({id:'first'},1,'alice',7),true);
+  assert.equal(c.rememberAttachment({id:'second'},2,'alice',7),true);
+  assert.equal(c.takeAttachment('first',2,'alice'),null);
+  assert.equal(c.takeAttachment('first',1,'bob'),null);
+  assert.equal(c.takeAttachment('second',2,'alice').id,'second');
+  assert.equal(c.takeAttachment('first',1,'alice').id,'first');
+  assert.equal(c.takeAttachment('first',1,'alice'),null);
+  assert.equal(c.rememberAttachment({id:'old'},1,'alice',6),false);
+  c.rememberAttachment({id:'expired'},1,'alice',7);
+  c.pendingAttachments.get('expired').expiresAt=0;
+  assert.equal(c.takeAttachment('expired',1,'alice'),null);
+  c.rememberAttachment({id:'old-session'},1,'alice',7);
+  c.sessionEpoch++;c.sessionIdentity='bob';
+  assert.equal(c.takeAttachment('old-session',1,'bob'),null);
+});
+test('attachment queue uses its captured chat, and a delayed response cannot erase another draft',async()=>{
+  const start=app.indexOf('  function captureAttachmentContext('),end=app.indexOf('  async function startVoiceRecording(',start);
+  const input={value:'caption'},calls=[],uploads=[];
+  const state={activeChatId:1,activeSection:'chats',user:{id:'alice'},chats:[{id:1},{id:2}],drafts:{1:'caption',2:'different'},replyTo:{id:5},attachmentJobs:new Map(),messageCache:new Map(),messages:[]};
+  const c={state,appLocked:false,getActiveChat:()=>state.chats.find(x=>x.id===state.activeChatId),capturePrivateState:()=>()=>true,$:()=>input,FormData,File,navigator:{onLine:true},saveDrafts(){},updateComposerContext(){},autoResizeTextarea(){},toggleSendVoiceButton(){},renderMessages(){},toast(){},loadChats:async()=>{},mergeMessageRows:(a,b)=>a.concat(b),api:async(url,opts)=>{
+    calls.push({url,body:opts.body});
+    if(url.endsWith('/upload'))return new Promise(resolve=>uploads.push(resolve));
+    return {message:{id:calls.length}};
+  }};
+  vm.runInNewContext(app.slice(start,end),c);
+  c.renderAttachmentStatus=()=>{};
+  const ctx=c.captureAttachmentContext();
+  const task=c.uploadAndSendFiles([new File(['a'],'a.txt'),new File(['b'],'b.txt')],ctx);
+  await new Promise(r=>setImmediate(r));
+  state.activeChatId=2;input.value='different';state.replyTo={id:99};
+  uploads[0]({attachment:{id:'a'}});
+  await new Promise(r=>setImmediate(r));
+  uploads[1]({attachment:{id:'b'}});
+  await task;
+  assert.deepEqual(calls.map(x=>x.url),['/api/chats/1/upload','/api/chats/1/messages','/api/chats/1/upload','/api/chats/1/messages']);
+  assert.equal(calls[1].body.content,'caption');assert.equal(calls[1].body.replyToId,5);
+  assert.equal(calls[3].body.content,'');assert.equal(calls[3].body.replyToId,null);
+  assert.equal(input.value,'different');assert.equal(state.drafts[2],'different');assert.equal(state.replyTo.id,99);
+});
+test('attachment job does not submit a message after session invalidation during upload',async()=>{
+  const start=app.indexOf('  async function uploadAttachment('),end=app.indexOf('  async function uploadAndSendFiles(',start);
+  let current=true,release,calls=0;
+  const c={FormData,File,api:()=>{calls++;return new Promise(r=>release=r);}};
+  vm.runInNewContext(app.slice(start,end),c);
+  const work=c.uploadAttachment(new File(['x'],'x.txt'),{chatId:1,allowed:()=>current},false,null,true);
+  current=false;release({attachment:{id:'x'}});
+  assert.equal(await work,false);assert.equal(calls,1);
+});
+test('read receipts serialize and coalesce concurrent updates, without marking newer messages read',async()=>{
+  const start=app.indexOf('  async function markChatRead('),end=app.indexOf("  window.addEventListener('focus'",start);
+  const requests=[],chat={id:1,lastMessage:{id:9},unreadCount:2};
+  const c={state:{chats:[chat],readReceipts:new Map()},serverMessageId:v=>Number(v)||0,isViewingChat:()=>true,isNearChatBottom:()=>true,navigator:{onLine:true},capturePrivateState:()=>()=>true,renderChatList(){},updateNavBadges(){},api:(_,opts)=>new Promise(resolve=>requests.push({id:opts.body.messageId,resolve}))};
+  vm.runInNewContext(app.slice(start,end),c);
+  const task=c.markChatRead(1,5);
+  await c.markChatRead(1,6);await c.markChatRead(1,9);await c.markChatRead(1,8);
+  assert.equal(requests.length,1);assert.equal(chat.unreadCount,2);
+  requests[0].resolve({});await new Promise(r=>setImmediate(r));
+  assert.equal(requests[1].id,9);assert.equal(chat.unreadCount,2);
+  requests[1].resolve({});await task;assert.equal(chat.unreadCount,0);
+  await c.markChatRead(1,9);assert.equal(requests.length,2);
+});
+test('a failed read receipt remains retryable and does not erase unread state',async()=>{
+  const start=app.indexOf('  async function markChatRead('),end=app.indexOf("  window.addEventListener('focus'",start);
+  const chat={id:1,lastMessage:{id:10},unreadCount:1};let calls=0;
+  const c={state:{chats:[chat],readReceipts:new Map()},serverMessageId:v=>Number(v)||0,isViewingChat:()=>true,isNearChatBottom:()=>true,navigator:{onLine:true},capturePrivateState:()=>()=>true,renderChatList(){},updateNavBadges(){},api:async()=>{if(++calls===1)throw Error('offline');return{};}};
+  vm.runInNewContext(app.slice(start,end),c);
+  await c.markChatRead(1,10);assert.equal(chat.unreadCount,1);
+  await c.markChatRead(1,10);assert.equal(chat.unreadCount,0);assert.equal(calls,2);
 });

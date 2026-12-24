@@ -73,10 +73,27 @@
   let sessionIdentity;
   let sessionEpoch = 0;
   let profileLoad = null;
+  const pendingAttachments = new Map();
   const PROFILE_COLUMNS = 'id, username, display_name, role, class_id, bio, status_emoji, avatar_url, avatar_color, created_at';
 
   // Auth changes can originate in another tab. Invalidate synchronously;
   // do not await Supabase operations inside its auth callback.
+  function rememberAttachment(att, chatId, userId, epoch) {
+    if (epoch !== sessionEpoch || userId !== sessionIdentity) return false;
+    const now = Date.now();
+    for (const [key,entry] of pendingAttachments) if (entry.expiresAt <= now) pendingAttachments.delete(key);
+    pendingAttachments.set(att.id,{att,chatId:Number(chatId),userId,epoch,expiresAt:now+15*60*1000});
+    while (pendingAttachments.size>100) pendingAttachments.delete(pendingAttachments.keys().next().value);
+    return true;
+  }
+  function takeAttachment(id,chatId,userId) {
+    const entry = pendingAttachments.get(id);
+    if (!entry || entry.expiresAt <= Date.now() || entry.epoch !== sessionEpoch ||
+        entry.userId !== userId || sessionIdentity !== userId || entry.chatId !== Number(chatId)) return null;
+    pendingAttachments.delete(id);
+    return entry.att;
+  }
+
   function observeSessionIdentity(next, notify = true) {
     if (sessionIdentity === next) return false;
     const previous = sessionIdentity;
@@ -86,7 +103,7 @@
     signedStorageUrlCache.clear();
     cachedFriendIds = new Set();
     cachedFriendships = new Map();
-    window.__lastUploadedAtt = null;
+    pendingAttachments.clear();
     const generation = ++realtimeGeneration;
     if (previous != null) {
       setTimeout(() => {
@@ -979,7 +996,7 @@
         }
         invalidateProfileCache();
         signedStorageUrlCache.clear();
-        window.__lastUploadedAtt = null;
+        pendingAttachments.clear();
         cachedFriendIds = new Set();
         cachedFriendships = new Map();
         // A logout on this browser must not terminate the user's other devices.
@@ -1432,26 +1449,27 @@
       }
 
       if (method === 'POST' && (m = pathname.match(/^\/api\/chats\/(\d+)\/upload$/))) {
-        const file = init.body.get('file');
-        if (!(file instanceof File) || file.size > 25 * 1024 * 1024) {
+        const uploadEpoch = sessionEpoch;
+        const file = init.body instanceof FormData ? init.body.get('file') : null;
+        if (!(file instanceof File) || !file.size || file.size > 25 * 1024 * 1024) {
           return jsonRes({ error: 'Файл не должен превышать 25 МБ' }, 400);
         }
         const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10) || 'bin';
         const pathKey = `chat_${m[1]}/${me.id}/${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`;
         const { error } = await sb.storage.from('messenger-files').upload(pathKey, file, { upsert: false, contentType: file.type || 'application/octet-stream', cacheControl: '300' });
         if (error) return jsonRes({ error: error.message }, 400);
+        if (uploadEpoch !== sessionEpoch || me.id !== sessionIdentity) return jsonRes({error:'Сессия изменилась'},401);
         const signedUrl = await signedStorageUrl(pathKey);
         if (!signedUrl) return jsonRes({ error: 'Файл загружен, но временная ссылка не создана' }, 500);
         const att = { id: pathKey, name: file.name, mimeType: file.type || 'application/octet-stream', size: file.size, url: signedUrl };
-        window.__lastUploadedAtt = att;
+        if (!rememberAttachment(att,m[1],me.id,uploadEpoch)) return jsonRes({error:'Сессия изменилась'},401);
         return jsonRes({ attachment: att }, 201);
       }
 
       if (method === 'POST' && (m = pathname.match(/^\/api\/chats\/(\d+)\/messages$/))) {
         const chatId = Number(m[1]);
-        const att = body.attachmentId && window.__lastUploadedAtt?.id === body.attachmentId
-          && String(window.__lastUploadedAtt.id).startsWith(`chat_${chatId}/`)
-          ? window.__lastUploadedAtt : null;
+        if (body.poll && body.attachmentId) return jsonRes({error:'Опрос не может содержать вложение'},400);
+        const att = body.attachmentId ? takeAttachment(body.attachmentId,chatId,me.id) : null;
         if (body.attachmentId && !att) return jsonRes({ error: 'Вложение не найдено или загружено в другой чат. Загрузите файл ещё раз.' }, 400);
         let msgType = 'text';
         if (body.poll) msgType = 'poll';
