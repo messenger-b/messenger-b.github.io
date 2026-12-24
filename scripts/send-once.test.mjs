@@ -46,3 +46,16 @@ test('session replacement during a retry prevents the second write',async()=>{
  assert.equal((await c.insertTextWithOperation(1,{content:'hello',operationId:key},'alice')).error.code,'42501');
  assert.equal(calls.length,1);
 });
+
+test('media RPC retries preserve the operation key and exact typed payload',async()=>{
+ const {c,calls}=fixture([{data:null,error:{message:'gateway'},status:503},{data:5,error:null,status:200}]);
+ const params={p_path:'chat_1/alice/file.txt',p_name:'file.txt',p_content:'caption'};
+ const result=await c.insertMessageWithOperation('send_attachment_once',1,key,params,'alice');
+ assert.equal(result.data.id,5);assert.equal(calls.length,2);
+ assert.equal(calls[0].name,'send_attachment_once');assert.equal(calls[0].args,calls[1].args);
+ assert.equal(calls[0].args.p_path,params.p_path);
+});
+test('media feature gate defaults disabled',()=>{
+ const config=readFileSync(new URL('../config.js',import.meta.url),'utf8');
+ assert.match(config,/IDEMPOTENT_MEDIA_SEND:\s*false/);
+});

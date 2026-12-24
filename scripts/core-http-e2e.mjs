@@ -17,11 +17,26 @@ async function user(label){
  const l=await req('/auth/v1/token?grant_type=password',{token:anon,key:anon,method:'POST',body:{email,password}});
  check('login '+label,l.ok&&!!l.data.access_token,l.status);return{id,token:l.data.access_token};
 }
-async function seed(table,body){const r=await req('/rest/v1/'+table,{method:'POST',body,headers:{Prefer:'return=minimal'}});assert.ok(r.ok,'seed '+table+' '+r.status);}
+async function seed(table,body){const r=await req('/rest/v1/'+table,{method:'POST',body,headers:{Prefer:'return=minimal'}});assert.ok(r.ok,'seed '+table+' '+r.status+' '+String(r.data?.code||'unknown'));}
 const a=await user('alice'),b=await user('bob'),c=await user('outsider');
 await seed('profiles',[a,b,c].map(u=>({id:u.id,display_name:'Synthetic'})));
-await seed('chat_members',[{chat_id:1,user_id:a.id},{chat_id:1,user_id:b.id},{chat_id:2,user_id:c.id},{chat_id:3,user_id:a.id,can_post:false}]);
+await seed('chat_members',[{chat_id:1,user_id:a.id,can_post:true},{chat_id:1,user_id:b.id,can_post:true},{chat_id:2,user_id:c.id,can_post:true},{chat_id:3,user_id:a.id,can_post:false}]);
 await seed('user_settings',[a,b,c].map(u=>({user_id:u.id,show_typing:true})));
+async function joinPrivate(user,topic){
+ const url=new URL('/realtime/v1/websocket',base);url.protocol='ws:';url.searchParams.set('apikey',anon);url.searchParams.set('vsn','1.0.0');
+ const ws=new WebSocket(url);
+ try{
+  return await new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>reject(Error('private channel join timeout')),15000);
+   const finish=v=>{clearTimeout(timer);resolve(v);};
+   ws.addEventListener('open',()=>ws.send(JSON.stringify({topic:'realtime:'+topic,event:'phx_join',payload:{config:{private:true,broadcast:{ack:false,self:false},presence:{key:''},postgres_changes:[]},access_token:user.token},ref:'1',join_ref:'1'})),{once:true});
+   ws.addEventListener('message',e=>{let frame;try{frame=JSON.parse(e.data);}catch{return;}if(frame.ref==='1'&&frame.event==='phx_reply')finish(frame.payload?.status==='ok');});
+   ws.addEventListener('error',()=>{clearTimeout(timer);reject(Error('private channel socket error'));},{once:true});
+  });
+ }finally{ws.close();}
+}
+check('own private Realtime channel admission',await joinPrivate(a,'mb-data:'+a.id));
+check('foreign private Realtime channel denied',!await joinPrivate(b,'mb-data:'+a.id));
 const op=randomUUID();
 const rpc=(u,name,body)=>req('/rest/v1/rpc/'+name,as(u,{method:'POST',body}));
 const send=(u,patch={})=>rpc(u,'send_text_once',{p_chat_id:1,p_operation_id:op,p_content:'Synthetic text',...patch});

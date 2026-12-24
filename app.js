@@ -2563,7 +2563,7 @@
         <div class="field"><label>Варианты (каждый с новой строки, минимум 2)</label><textarea id="poll-opts" rows="4" placeholder="Планетарий&#10;Музей&#10;Квест" required></textarea></div>
         <label class="list-row" style="margin-bottom:8px;cursor:pointer"><span>Несколько вариантов</span><input type="checkbox" id="poll-multi" style="width:auto" /></label>
         <label class="list-row" style="margin-bottom:14px;cursor:pointer"><span>Анонимный опрос</span><input type="checkbox" id="poll-anon" style="width:auto" /></label>
-        <button type="submit" class="btn btn-primary full-width">Опубликовать</button>
+        <button id="poll-submit" type="submit" class="btn btn-primary full-width">Опубликовать</button>
       </form>
     `);
     $('#poll-form').onsubmit = async (e) => {
