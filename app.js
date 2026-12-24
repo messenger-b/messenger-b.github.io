@@ -1157,7 +1157,9 @@
     renderHomework(); updateNavBadges();
   }
   async function refreshAllData() {
+    const isCurrent=capturePrivateState();
     const results=await Promise.allSettled([loadChats(),loadUsers(),loadFriends(),loadSchedule(),loadHomework()]);
+    if (!isCurrent()) return;
     if (results.some(result=>result.status==='rejected')) toast('Часть данных временно недоступна. Синхронизация продолжится автоматически.','info');
     if (state.activeChatId && !state.searchMode) await loadMessages(state.activeChatId).catch(()=>{});
   }

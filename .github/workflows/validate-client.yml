@@ -38,3 +38,28 @@ jobs:
 
       - name: Browser smoke on synthetic API (desktop and mobile)
         run: node scripts/browser-smoke.mjs
+
+  sql-review-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic-fixture-only
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate review candidate against disposable PostgreSQL
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          cat scripts/sql/core-review-fixture.sql supabase/review/core_read_cursor_and_indexes.sql scripts/sql/core-review-assertions.sql | docker exec -i "$FIXTURE_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1

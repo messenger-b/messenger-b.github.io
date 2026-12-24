@@ -229,14 +229,10 @@
 
   async function getClassesList(force = false) {
     if (!force && cachedClasses && (Date.now() - cachedClassesAt) < 60_000) return cachedClasses;
-    const { data, error } = await sb.from('classes').select('id, name').order('name');
-    if (error) console.error('[Supabase classes]', error);
-    const raw = (data && data.length > 0) ? data : [
-      { id: 1, name: '7Б' }, { id: 2, name: '7А' }, { id: 3, name: '7В' },
-      { id: 4, name: '5А' }, { id: 5, name: '5Б' }, { id: 6, name: '6А' }, { id: 7, name: '6Б' },
-      { id: 8, name: '8А' }, { id: 9, name: '8Б' }, { id: 10, name: '9А' }, { id: 11, name: '9Б' },
-      { id: 12, name: '10А' }, { id: 13, name: '10Б' }, { id: 14, name: '11А' }, { id: 15, name: '11Б' },
-    ];
+    const result = await sb.from('classes').select('id, name').order('name');
+    // A cached server directory is safe to reuse temporarily; invented IDs are not.
+    if (result.error && cachedClasses && !force) return cachedClasses;
+    const raw = requireCloudRows(result,'Список классов');
     const def = raw.find((c) => c.name === '7Б') || raw[0];
     const ordered = def ? [def, ...raw.filter((c) => c.id !== def.id)] : raw;
     cachedClasses = ordered;
@@ -906,7 +902,7 @@
       if (method === 'GET' && pathname === '/api/config') {
         const ordered = await getClassesList();
         const def = ordered[0];
-        return jsonRes({ defaultClass: def?.name || '7Б', defaultClassId: def?.id || 1, classes: ordered, isFirstUserSetup: false, maxUploadMb: 25 });
+        return jsonRes({ defaultClass: def?.name || '7Б', defaultClassId: def?.id ?? null, classes: ordered, isFirstUserSetup: false, maxUploadMb: 25 });
       }
 
       if (method === 'POST' && pathname === '/api/auth/register') {
@@ -1019,7 +1015,7 @@
           getCurrentSettings(me.id),
           sb.from('blocked_users').select('blocked_id').eq('blocker_id', me.id),
           getClassesList(),
-          refreshFriendIds(me.id),
+          refreshFriendIds(me.id,true),
         ]);
         return jsonRes({
           user: formatProfile(me),
@@ -1191,7 +1187,7 @@
         const [searchRes, cmap] = await Promise.all([
           sb.rpc('search_user_by_username', { p_username: q }),
           getClassesMap(),
-          refreshFriendIds(me.id),
+          refreshFriendIds(me.id,true),
         ]);
         if (!requireCloudRows(searchRes,'Поиск пользователя').length) return jsonRes({ user: null });
         return jsonRes({ user: (await formatProfiles(searchRes.data, cmap))[0] || null });
@@ -1314,7 +1310,7 @@
           getClassesMap(),
         ]);
         if (!myMembership.data) return jsonRes({ error: 'Нет доступа к чату' }, 403);
-        const rows = memsRes.data || [];
+        const rows = requireCloudRows(memsRes,'Участники чата');
         const formatted = await formatProfiles(rows.map((x) => x.profiles).filter(Boolean), cmap);
         const byId = new Map(formatted.map((p) => [p.id, p]));
         return jsonRes({ members: rows.map((x) => ({ ...(byId.get(x.profiles?.id) || formatProfile(x.profiles, cmap)), memberRole: x.role })) });
@@ -1329,9 +1325,10 @@
         ]);
         const chat = chats.find((c) => c.id === chatId);
         if (!chat) return jsonRes({ error: 'Нет доступа' }, 403);
-        const formattedMembers = await formatProfiles((memsRes.data || []).map((x) => x.profiles), cmap);
+        const memberRows = requireCloudRows(memsRes,'Участники чата');
+        const formattedMembers = await formatProfiles(memberRows.map((x) => x.profiles), cmap);
         const memberProfiles = new Map(formattedMembers.map((p) => [p.id, p]));
-        return jsonRes({ chat, members: (memsRes.data || []).map((x) => ({ ...(memberProfiles.get(x.profiles?.id) || formatProfile(x.profiles, cmap)), memberRole: x.role })) });
+        return jsonRes({ chat, members: memberRows.map((x) => ({ ...(memberProfiles.get(x.profiles?.id) || formatProfile(x.profiles, cmap)), memberRole: x.role })) });
       }
 
       if (method === 'PATCH' && (m = pathname.match(/^\/api\/chats\/(\d+)$/))) {

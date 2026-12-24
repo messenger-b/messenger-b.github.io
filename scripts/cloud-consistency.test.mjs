@@ -52,7 +52,20 @@ test('late academic response cannot overwrite selected class',async()=>{
 });
 test('a partial startup failure does not suppress successful datasets or stop initialization',async()=>{
   let chats=0,friends=0,toasts=0;
-  const c={state:{activeChatId:null},loadChats:async()=>{chats++;},loadUsers:async()=>{throw Error('offline');},loadFriends:async()=>{friends++;},loadSchedule:async()=>{},loadHomework:async()=>{},toast(){toasts++;}};
+  const c={state:{activeChatId:null},capturePrivateState:()=>()=>true,loadChats:async()=>{chats++;},loadUsers:async()=>{throw Error('offline');},loadFriends:async()=>{friends++;},loadSchedule:async()=>{},loadHomework:async()=>{},toast(){toasts++;}};
   vm.runInNewContext(slice(app,'  async function refreshAllData(','  // Supabase Realtime remains'),c);
   await c.refreshAllData();assert.equal(chats,1);assert.equal(friends,1);assert.equal(toasts,1);
+});
+
+test('class directory never invents class IDs on a network failure',async()=>{
+  let result={data:null,error:{message:'unavailable'}};
+  const c=context({cachedClasses:null,cachedClassesAt:0,sb:{from:()=>({select:()=>({order:async()=>result})})}});
+  vm.runInNewContext(slice(bridge,'  async function getClassesList(','  async function getClassesMap('),c);
+  await assert.rejects(c.getClassesList(),/unavailable/);
+  assert.equal(c.cachedClasses,null);
+  result={data:[{id:83,name:'7Б'},{id:17,name:'7А'}],error:null};
+  assert.equal((await c.getClassesList())[0].id,83);
+  c.cachedClassesAt=0;result={data:null,error:{message:'unavailable'}};
+  assert.equal((await c.getClassesList())[0].id,83);
+  await assert.rejects(c.getClassesList(true),/unavailable/);
 });
