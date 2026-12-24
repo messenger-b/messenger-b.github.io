@@ -148,7 +148,7 @@ test('session identity changes clear private caches and notify an already signed
   const bridge=read('supabase-bridge.js'),start=bridge.indexOf('  function observeSessionIdentity('),end=bridge.indexOf('  sb.auth.onAuthStateChange',start);
   let emitted=0,invalidated=0,retired=0;
   const c={sessionIdentity:undefined,sessionEpoch:0,realtimeGeneration:0,
-    signedStorageUrlCache:new Map(),cachedFriendIds:new Set(),cachedFriendships:new Map(),
+    signedStorageUrlCache:new Map(),pendingAttachments:new Map(),cachedFriendIds:new Set(),cachedFriendships:new Map(),
     invalidateProfileCache:()=>invalidated++,window:{},setTimeout:fn=>fn(),retireRealtimeChannel:()=>retired++,
     document:{dispatchEvent:()=>emitted++},CustomEvent:class{}};
   vm.runInNewContext(bridge.slice(start,end),c);
@@ -191,8 +191,8 @@ test('chat summary refresh removes cached histories for lost membership and clea
   const start=app.indexOf('  function replaceChatSummaries('),end=app.indexOf('  async function loadChats(',start);
   const node=()=>({value:'private',classList:{add(){},remove(){}},removeAttribute(){}});
   const nodes=new Map();
-  const c={state:{chats:[],activeChatId:2,chatOpenToken:0,messageCache:new Map([[1,{}],[2,{}]]),chatMembersCache:new Map([[2,{}]]),messages:[{id:1}],chatMessagesReady:true},messageLoadGeneration:0,
-    $:key=>{if(!nodes.has(key))nodes.set(key,node());return nodes.get(key);},closeModal(){},updateComposerContext(){},closeMentionPopover(){},renderMessages(){}};
+  const c={state:{chats:[],readReceipts:new Map(),activeChatId:2,chatOpenToken:0,messageCache:new Map([[1,{}],[2,{}]]),chatMembersCache:new Map([[2,{}]]),messages:[{id:1}],chatMessagesReady:true},messageLoadGeneration:0,
+    $:key=>{if(!nodes.has(key))nodes.set(key,node());return nodes.get(key);},closeModal(){},updateComposerContext(){},closeMentionPopover(){},renderMessages(){},stopVoiceRecording(){},stopTypingActivity(){}};
   vm.runInNewContext(app.slice(start,end),c);
   c.replaceChatSummaries([{id:1}]);
   assert.equal(c.state.activeChatId,null);assert.equal(c.state.messageCache.has(2),false);assert.equal(c.state.messageCache.has(1),true);
@@ -238,7 +238,7 @@ test('merge invariant across 100 deterministic shuffled streams and repeated del
 });
 test('incremental recovery advances only the server response cursor, not the largest realtime ID',async()=>{
   const c=syncFixture(),start=app.indexOf('  async function pollNewChatMessages('),end=app.indexOf('  async function pollLiveState(',start);
-  Object.assign(c,{state:{user:{id:'u'},chatMessagesReady:true,activeChatId:2,activeSection:'chats',searchMode:false,chatOpenToken:1,syncCursor:10,messages:[{id:10},{id:100}],messageCache:new Map()},appLocked:false,liveMessageSyncInFlight:false,navigator:{onLine:true},document:{visibilityState:'visible'},capturePrivateState:()=>()=>true,messageLoadGeneration:1,isViewingChat:()=>false,isNearChatBottom:()=>false,renderChatList(){},updateNavBadges(){},renderMessages(){},console});
+  Object.assign(c,{state:{user:{id:'u'},chatMessagesReady:true,activeChatId:2,activeSection:'chats',searchMode:false,chatOpenToken:1,syncCursor:10,messages:[{id:10},{id:100}],messageCache:new Map()},appLocked:false,liveMessageSyncInFlight:false,navigator:{onLine:true},document:{visibilityState:'visible'},capturePrivateState:()=>()=>true,messageLoadGeneration:1,canPollActiveChat:()=>true,isViewingChat:()=>false,isNearChatBottom:()=>false,renderChatList(){},updateNavBadges(){},renderMessages(){},console});
   let url;c.api=async u=>{url=u;return{messages:[{id:11},{id:12}]};};
   c.applyIncomingBatch=(_,rows)=>{c.state.messages=c.mergeMessageRows(c.state.messages,rows);};
   vm.runInNewContext(app.slice(start,end),c);
@@ -294,4 +294,138 @@ test('reopened history snapshot cannot revive a deleted cache row or regress a c
   const rows=c.mergeHistorySnapshot(cached,[{id:1,content:'old',deleted:false},{id:2,content:'old',editedAt:100},{id:3,content:'fresh'}],new Set());
   assert.equal(rows[0].deleted,true);assert.equal(rows[0].content,'');
   assert.equal(rows[1].content,'new');assert.equal(rows[2].id,3);
+});
+
+test('attachment registry isolates concurrent uploads, rejects cross-chat use and consumes tickets once',()=>{
+  const bridge=read('supabase-bridge.js'),start=bridge.indexOf('  function rememberAttachment('),end=bridge.indexOf('  function observeSessionIdentity(',start);
+  const c={pendingAttachments:new Map(),sessionIdentity:'alice',sessionEpoch:7};
+  vm.runInNewContext(bridge.slice(start,end),c);
+  assert.equal(c.rememberAttachment({id:'first'},1,'alice',7),true);
+  assert.equal(c.rememberAttachment({id:'second'},2,'alice',7),true);
+  assert.equal(c.takeAttachment('first',2,'alice'),null);
+  assert.equal(c.takeAttachment('first',1,'bob'),null);
+  assert.equal(c.takeAttachment('second',2,'alice').id,'second');
+  assert.equal(c.takeAttachment('first',1,'alice').id,'first');
+  assert.equal(c.takeAttachment('first',1,'alice'),null);
+  assert.equal(c.rememberAttachment({id:'old'},1,'alice',6),false);
+  c.rememberAttachment({id:'expired'},1,'alice',7);
+  c.pendingAttachments.get('expired').expiresAt=0;
+  assert.equal(c.takeAttachment('expired',1,'alice'),null);
+  c.rememberAttachment({id:'old-session'},1,'alice',7);
+  c.sessionEpoch++;c.sessionIdentity='bob';
+  assert.equal(c.takeAttachment('old-session',1,'bob'),null);
+});
+test('attachment queue uses its captured chat, and a delayed response cannot erase another draft',async()=>{
+  const start=app.indexOf('  function captureAttachmentContext('),end=app.indexOf('  async function startVoiceRecording(',start);
+  const input={value:'caption'},calls=[],uploads=[];
+  const state={activeChatId:1,activeSection:'chats',user:{id:'alice'},chats:[{id:1},{id:2}],drafts:{1:'caption',2:'different'},replyTo:{id:5},attachmentJobs:new Map(),messageCache:new Map(),messages:[]};
+  const c={state,appLocked:false,logoutPending:false,getActiveChat:()=>state.chats.find(x=>x.id===state.activeChatId),capturePrivateState:()=>()=>true,$:()=>input,FormData,File,navigator:{onLine:true},saveDrafts(){},updateComposerContext(){},autoResizeTextarea(){},toggleSendVoiceButton(){},renderMessages(){},toast(){},loadChats:async()=>{},mergeMessageRows:(a,b)=>a.concat(b),api:async(url,opts)=>{
+    calls.push({url,body:opts.body});
+    if(url.endsWith('/upload'))return new Promise(resolve=>uploads.push(resolve));
+    return {message:{id:calls.length}};
+  }};
+  vm.runInNewContext(app.slice(start,end),c);
+  c.renderAttachmentStatus=()=>{};
+  const ctx=c.captureAttachmentContext();
+  const task=c.uploadAndSendFiles([new File(['a'],'a.txt'),new File(['b'],'b.txt')],ctx);
+  await new Promise(r=>setImmediate(r));
+  state.activeChatId=2;input.value='different';state.replyTo={id:99};
+  uploads[0]({attachment:{id:'a'}});
+  await new Promise(r=>setImmediate(r));
+  uploads[1]({attachment:{id:'b'}});
+  await task;
+  assert.deepEqual(calls.map(x=>x.url),['/api/chats/1/upload','/api/chats/1/messages','/api/chats/1/upload','/api/chats/1/messages']);
+  assert.equal(calls[1].body.content,'caption');assert.equal(calls[1].body.replyToId,5);
+  assert.equal(calls[3].body.content,'');assert.equal(calls[3].body.replyToId,null);
+  assert.equal(input.value,'different');assert.equal(state.drafts[2],'different');assert.equal(state.replyTo.id,99);
+});
+test('attachment job does not submit a message after session invalidation during upload',async()=>{
+  const start=app.indexOf('  async function uploadAttachment('),end=app.indexOf('  async function uploadAndSendFiles(',start);
+  let current=true,release,calls=0;
+  const c={FormData,File,api:()=>{calls++;return new Promise(r=>release=r);}};
+  vm.runInNewContext(app.slice(start,end),c);
+  const work=c.uploadAttachment(new File(['x'],'x.txt'),{chatId:1,allowed:()=>current},false,null,true);
+  current=false;release({attachment:{id:'x'}});
+  assert.equal(await work,false);assert.equal(calls,1);
+});
+test('read receipts serialize and coalesce concurrent updates, without marking newer messages read',async()=>{
+  const start=app.indexOf('  async function markChatRead('),end=app.indexOf("  window.addEventListener('focus'",start);
+  const requests=[],chat={id:1,lastMessage:{id:9},unreadCount:2};
+  const c={state:{chats:[chat],readReceipts:new Map()},serverMessageId:v=>Number(v)||0,isViewingChat:()=>true,isNearChatBottom:()=>true,navigator:{onLine:true},capturePrivateState:()=>()=>true,renderChatList(){},updateNavBadges(){},api:(_,opts)=>new Promise(resolve=>requests.push({id:opts.body.messageId,resolve}))};
+  vm.runInNewContext(app.slice(start,end),c);
+  const task=c.markChatRead(1,5);
+  await c.markChatRead(1,6);await c.markChatRead(1,9);await c.markChatRead(1,8);
+  assert.equal(requests.length,1);assert.equal(chat.unreadCount,2);
+  requests[0].resolve({});await new Promise(r=>setImmediate(r));
+  assert.equal(requests[1].id,9);assert.equal(chat.unreadCount,2);
+  requests[1].resolve({});await task;assert.equal(chat.unreadCount,0);
+  await c.markChatRead(1,9);assert.equal(requests.length,2);
+});
+test('a failed read receipt remains retryable and does not erase unread state',async()=>{
+  const start=app.indexOf('  async function markChatRead('),end=app.indexOf("  window.addEventListener('focus'",start);
+  const chat={id:1,lastMessage:{id:10},unreadCount:1};let calls=0;
+  const c={state:{chats:[chat],readReceipts:new Map()},serverMessageId:v=>Number(v)||0,isViewingChat:()=>true,isNearChatBottom:()=>true,navigator:{onLine:true},capturePrivateState:()=>()=>true,renderChatList(){},updateNavBadges(){},api:async()=>{if(++calls===1)throw Error('offline');return{};}};
+  vm.runInNewContext(app.slice(start,end),c);
+  await c.markChatRead(1,10);assert.equal(chat.unreadCount,1);
+  await c.markChatRead(1,10);assert.equal(chat.unreadCount,0);assert.equal(calls,2);
+});
+
+test('read acknowledgement cannot overtake the confirmed incremental cursor',async()=>{
+  const start=app.indexOf('  async function markChatRead('),end=app.indexOf("  window.addEventListener('focus'",start);
+  const chat={id:1,lastMessage:{id:99},unreadCount:2},sent=[];
+  const c={state:{activeChatId:1,syncCursor:12,chats:[chat],readReceipts:new Map()},serverMessageId:v=>Number(v)||0,isViewingChat:()=>true,isNearChatBottom:()=>true,navigator:{onLine:true},capturePrivateState:()=>()=>true,renderChatList(){},updateNavBadges(){},api:async(_,opts)=>{sent.push(opts.body.messageId);return{};}};
+  vm.runInNewContext(app.slice(start,end),c);
+  await c.markChatRead(1,99);assert.deepEqual(sent,[12]);assert.equal(chat.unreadCount,2);
+  c.state.syncCursor=99;await c.markChatRead(1,99);assert.deepEqual(sent,[12,99]);assert.equal(chat.unreadCount,0);
+});
+test('late microphone permission after chat navigation stops the acquired stream',async()=>{
+  const start=app.indexOf('  async function startVoiceRecording('),end=app.indexOf('  function handleVoicePlayerClick(',start);
+  let release,stopped=0,recorders=0;
+  const node={disabled:false,classList:{add(){},remove(){}}};
+  const c={voiceStarting:false,voiceCapture:null,voiceGeneration:0,state:{activeChatId:1,attachmentJobs:new Map()},captureAttachmentContext:()=>({chatId:1,allowed:()=>true}),$:()=>node,navigator:{mediaDevices:{getUserMedia:()=>new Promise(r=>release=r)}},MediaRecorder:class{constructor(){recorders++;}},toast(){},clearInterval(){},broadcastActivity(){}};
+  vm.runInNewContext(app.slice(start,end),c);
+  const task=c.startVoiceRecording();
+  assert.equal(c.voiceStarting,true);c.stopVoiceRecording(false);c.state.activeChatId=2;
+  release({getTracks:()=>[{stop(){stopped++;}}]});
+  await task;assert.equal(stopped,1);assert.equal(recorders,0);assert.equal(c.voiceStarting,false);
+});
+test('cancel recording stops tracks immediately and never sends from delayed onstop',()=>{
+  const start=app.indexOf('  function stopVoiceRecording('),end=app.indexOf('  function handleVoicePlayerClick(',start);
+  let stopped=0,sent=0;
+  const node={disabled:false,classList:{add(){},remove(){}}},rec={state:'recording',stop(){this.state='inactive';}};
+  const c={voiceGeneration:1,voiceStarting:false,voiceCapture:{rec,stream:{getTracks:()=>[{stop(){stopped++;}}]},context:{chatId:1,allowed:()=>true},chunks:[new Blob(['audio'])],startedAt:Date.now(),timer:1},$:()=>node,clearInterval(){},broadcastActivity(){},File,uploadAndSendFiles(){sent++;}};
+  vm.runInNewContext(app.slice(start,end),c);
+  c.stopVoiceRecording(false);assert.equal(c.voiceCapture,null);assert.equal(stopped,1);
+  rec.onstop();assert.equal(sent,0);assert.equal(stopped,2);
+});
+test('completed upload preserves a newer caption in the same chat and a newer reply context',()=>{
+  const start=app.indexOf('  function finishAttachmentCaption('),end=app.indexOf('  async function uploadAttachment(',start);
+  const input={value:'new caption'},state={activeChatId:1,drafts:{1:'new caption'},replyTo:{id:9}};
+  const c={state,$:()=>input,saveDrafts(){},updateComposerContext(){},autoResizeTextarea(){},toggleSendVoiceButton(){}};
+  vm.runInNewContext(app.slice(start,end),c);
+  c.finishAttachmentCaption({chatId:1,caption:'old caption',replySnapshot:{id:1},allowed:()=>true});
+  assert.equal(input.value,'new caption');assert.equal(state.drafts[1],'new caption');assert.equal(state.replyTo.id,9);
+});
+
+test('active chat polling is suspended on the mobile list, search and other sections',()=>{
+  const start=app.indexOf('  function canPollActiveChat('),end=app.indexOf('  async function pollActiveChatChanges(',start);
+  let mobile=true,open=true;
+  const c={state:{user:{id:'u'},activeChatId:2,activeSection:'chats',searchMode:false},appLocked:false,window:{matchMedia:()=>({matches:mobile})},$:()=>({classList:{contains:()=>open}})};
+  vm.runInNewContext(app.slice(start,end),c);
+  assert.equal(c.canPollActiveChat(),true);
+  open=false;assert.equal(c.canPollActiveChat(),false);
+  mobile=false;assert.equal(c.canPollActiveChat(),true);
+  c.state.activeSection='homework';assert.equal(c.canPollActiveChat(),false);
+  c.state.activeSection='chats';c.state.searchMode=true;assert.equal(c.canPollActiveChat(),false);
+  c.state.searchMode=false;c.appLocked=true;assert.equal(c.canPollActiveChat(),false);
+});
+test('incremental polling neither starts nor applies responses to a closed conversation pane',async()=>{
+  const c=syncFixture(),start=app.indexOf('  async function pollNewChatMessages('),end=app.indexOf('  async function pollLiveState(',start);
+  let open=false,calls=0,release;
+  Object.assign(c,{state:{user:{id:'u'},chatMessagesReady:true,activeChatId:2,activeSection:'chats',searchMode:false,chatOpenToken:1,syncCursor:10,messages:[{id:10}],messageCache:new Map()},appLocked:false,liveMessageSyncInFlight:false,navigator:{onLine:true},document:{visibilityState:'visible'},capturePrivateState:()=>()=>true,messageLoadGeneration:1,canPollActiveChat:()=>open,console,api:()=>{calls++;return new Promise(r=>release=r);}});
+  vm.runInNewContext(app.slice(start,end),c);
+  await c.pollNewChatMessages();assert.equal(calls,0);
+  open=true;const task=c.pollNewChatMessages();assert.equal(calls,1);
+  open=false;release({messages:[{id:11}]});await task;
+  assert.equal(c.state.syncCursor,10);assert.equal(c.state.messages.length,1);assert.equal(c.liveMessageSyncInFlight,false);
 });
