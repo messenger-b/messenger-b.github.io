@@ -70,7 +70,7 @@ const fixture = [
   'function message(id,content,sender=peer,chatId=1){return {id,chatId,senderId:sender.id,sender,content,msgType:"text",createdAt:Date.now(),reactions:[],isRead:false,deleted:false,pending:false};}',
   'const stress=new URLSearchParams(location.search).has("stress");',
   'let messages=stress?Array.from({length:125},(_,i)=>message(i+1,"История "+(i+1),i%2?user:peer)): [message(1,"Тестовое сообщение")], next=stress?126:2;',
-  'let listener=null, plans=[], reactionGate=null, releaseReaction=null, uploadGate=null, releaseUpload=null, uploads=new Map(), uploadSeq=0, stats={posts:0,reads:[],after:[],before:[],latest:[],reactions:0,edits:0,deletes:0,uploads:[],attachments:[],downloads:[]};',
+  'let listener=null, plans=[], reactionGate=null, releaseReaction=null, uploadGate=null, releaseUpload=null, uploads=new Map(), operations=new Map(), uploadSeq=0, stats={operationIds:[],posts:0,reads:[],after:[],before:[],latest:[],reactions:0,edits:0,deletes:0,uploads:[],attachments:[],downloads:[]};',
   'function deliver(item){listener?.("message:new",{chatId:item.chatId,message:structuredClone(item)});}',
   'window.__fixture={stats,holdUpload:()=>{uploadGate=new Promise(r=>releaseUpload=r);},releaseUpload:()=>{releaseUpload?.();uploadGate=null;releaseUpload=null;},holdReaction:()=>{reactionGate=new Promise(r=>releaseReaction=r);},releaseReaction:()=>{releaseReaction?.();reactionGate=null;releaseReaction=null;},plan:(...items)=>plans.push(...items),append:(count)=>{const added=Array.from({length:count},(_,i)=>message(next++,"Пропущенное "+(i+1)));messages.push(...added);deliver(added.at(-1));return added.map(x=>x.id);},emit:id=>{const m=messages.find(x=>x.id===id);if(m)deliver(m);},removeChat:id=>{chats=chats.filter(x=>x.id!==id);},offline:value=>{Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>!value});window.dispatchEvent(new Event(value?"offline":"online"));}};',
   'const native=window.fetch.bind(window);',
@@ -104,7 +104,7 @@ const fixture = [
   ' if(/^\\/api\\/chats\\/\\d+\\/upload$/.test(path)&&method==="POST"){const chatId=Number(path.split("/")[3]),file=opts.body.get("file"),id="fixture-file-"+(++uploadSeq);const attachment={id,name:file.name,mimeType:file.type||"application/octet-stream",size:file.size,url:location.origin+"/icons/icon.svg"};uploads.set(id,{attachment,chatId});stats.uploads.push({chatId,name:file.name});if(uploadGate)await uploadGate;return out({attachment},201);}',
   ' if(/^\\/api\\/chats\\/\\d+\\/messages$/.test(path)){',
   '  const id=Number(path.split("/")[3]);',
-  '  if(method==="POST"){stats.posts++;const plan=plans.shift()||{};if(plan.fail){await new Promise(r=>setTimeout(r,plan.delay||0));return out({error:"Синтетический отказ сети"},503);}const item=message(next++,body.content,user,id);if(body.attachmentId){const up=uploads.get(body.attachmentId);if(!up||up.chatId!==id)return out({error:"Invalid attachment"},400);uploads.delete(body.attachmentId);item.attachment=up.attachment;item.msgType=body.msgType||"file";item.voiceDuration=body.voiceDuration;stats.attachments.push({chatId:id,name:up.attachment.name,content:body.content,replyToId:body.replyToId});}if(body.replyToId){const reply=messages.find(x=>x.id===body.replyToId);if(reply)item.replyTo={id:reply.id,senderName:reply.sender.displayName,content:reply.content,msgType:reply.msgType};}messages.push(item);if(plan.emit)deliver(item);await new Promise(r=>setTimeout(r,plan.delay||0));return out({message:item},201);}',
+  '  if(method==="POST"){stats.posts++;stats.operationIds.push(body.operationId);const plan=plans.shift()||{};const scopedKey=String(id)+":"+body.operationId;if(window.MESSENGER_B_CONFIG.IDEMPOTENT_TEXT_SEND&&body.operationId&&operations.has(scopedKey)){return out({message:operations.get(scopedKey)},201);}if(plan.fail){await new Promise(r=>setTimeout(r,plan.delay||0));return out({error:"Синтетический отказ сети"},503);}const item=message(next++,body.content,user,id);if(body.attachmentId){const up=uploads.get(body.attachmentId);if(!up||up.chatId!==id)return out({error:"Invalid attachment"},400);uploads.delete(body.attachmentId);item.attachment=up.attachment;item.msgType=body.msgType||"file";item.voiceDuration=body.voiceDuration;stats.attachments.push({chatId:id,name:up.attachment.name,content:body.content,replyToId:body.replyToId});}if(body.replyToId){const reply=messages.find(x=>x.id===body.replyToId);if(reply)item.replyTo={id:reply.id,senderName:reply.sender.displayName,content:reply.content,msgType:reply.msgType};}messages.push(item);if(window.MESSENGER_B_CONFIG.IDEMPOTENT_TEXT_SEND&&body.operationId)operations.set(scopedKey,item);if(plan.emit)deliver(item);await new Promise(r=>setTimeout(r,plan.delay||0));if(plan.lostAck)return out({error:"Lost acknowledgement"},503);return out({message:item},201);}',
   '  const limit=Number(url.searchParams.get("limit"))||40;let rows=messages.filter(m=>m.chatId===id).sort((a,b)=>a.id-b.id);',
   '  if(url.searchParams.has("after")){const after=Number(url.searchParams.get("after"));stats.after.push(after);rows=rows.filter(m=>m.id>after);return out({messages:rows.slice(0,limit),hasMore:false});}',
   '  if(!url.searchParams.has("before")&&!url.searchParams.has("q")&&!url.searchParams.has("after"))stats.latest.push(id);',
@@ -322,7 +322,20 @@ try{
   await fill('#message-input','Новый черновик');
   await wait('document.querySelector("#message-input").value.includes("Неотправленный текст")&&document.querySelector("#message-input").value.includes("Новый черновик")','failed send restores text without overwriting newer draft');
   await check('document.querySelectorAll(".msg-row.pending").length===0','failed send leaves no ghost pending row');
-  await ev('window.__fixture.offline(true);window.__postsBefore=window.__fixture.stats.posts;true');
+  await ev('window.MESSENGER_B_CONFIG.IDEMPOTENT_TEXT_SEND=true;window.__fixture.plan({lostAck:true,emit:true});true');
+  await fill('#message-input','Потерянное подтверждение');
+  await click('#btn-send-msg');
+  await wait('Boolean(document.querySelector("[data-retry-send]"))','uncertain operation can be retried');
+  await fill('#message-input','Независимый черновик');
+  await check('document.querySelectorAll(".send-unconfirmed").length===1&&document.querySelector("#message-input").value==="Независимый черновик"','uncertain send remains separate from composer draft');
+  await click('.chat-item[data-chat-id="2"]');
+  await click('.chat-item[data-chat-id="1"]');
+  await wait('Boolean(document.querySelector("[data-retry-send]"))','retry survives chat switching');
+  await click('[data-retry-send]');
+  await wait('!document.querySelector(".send-unconfirmed")&&!document.querySelector(".msg-row.pending")','original operation confirmed on manual retry');
+  await check('window.__fixture.stats.operationIds.at(-1)===window.__fixture.stats.operationIds.at(-2)&&Array.from(document.querySelectorAll(".msg-text")).filter(n=>n.textContent==="Потерянное подтверждение").length===1','manual retry uses same UUID and one server message');
+  await check('document.querySelector("#message-input").value==="Независимый черновик"','successful retry preserves independent draft');
+  await ev('window.MESSENGER_B_CONFIG.IDEMPOTENT_TEXT_SEND=false;window.__fixture.offline(true);window.__postsBefore=window.__fixture.stats.posts;true');
   await fill('#message-input','Офлайн черновик');
   await click('#btn-send-msg');
   await check('document.querySelector("#message-input").value==="Офлайн черновик"&&window.__fixture.stats.posts===window.__postsBefore','offline send preserves draft and makes no POST');

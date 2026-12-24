@@ -19,7 +19,7 @@ CREATE POLICY chats_read ON public.chats FOR SELECT TO authenticated USING(publi
 CREATE POLICY members_read ON public.chat_members FOR SELECT TO authenticated USING(public.is_chat_member(chat_id));
 CREATE POLICY members_update ON public.chat_members FOR UPDATE TO authenticated USING(user_id=auth.uid()) WITH CHECK(user_id=auth.uid());
 CREATE POLICY messages_read ON public.messages FOR SELECT TO authenticated USING(public.is_chat_member(chat_id));
-CREATE POLICY messages_insert ON public.messages FOR INSERT TO authenticated WITH CHECK(sender_id=auth.uid() AND public.can_post_in_chat(chat_id));
+CREATE POLICY messages_insert_allowed ON public.messages FOR INSERT TO authenticated WITH CHECK(sender_id=auth.uid() AND public.can_post_in_chat(chat_id));
 CREATE POLICY messages_update ON public.messages FOR UPDATE TO authenticated USING(sender_id=auth.uid()) WITH CHECK(sender_id=auth.uid());
 CREATE POLICY settings_own ON public.user_settings FOR ALL TO authenticated USING(user_id=auth.uid()) WITH CHECK(user_id=auth.uid());
 REVOKE ALL ON public.profiles,public.chats,public.chat_members,public.messages,public.user_settings FROM PUBLIC,anon,authenticated;
