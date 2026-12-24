@@ -33,4 +33,14 @@ RESET ROLE;
 DO $$ BEGIN
  IF (SELECT count(*) FROM messenger_private.text_send_operations WHERE operation_id='10000000-0000-4000-8000-000000000001')<>2 THEN RAISE EXCEPTION 'user scope broken'; END IF;
 END $$;
+-- A hard-deleted message keeps its ledger entry; replay cannot create a new row.
+DELETE FROM public.messages WHERE id=(SELECT message_id FROM messenger_private.text_send_operations WHERE sender_id='00000000-0000-4000-8000-000000000001' AND operation_id='10000000-0000-4000-8000-000000000001');
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',false);
+DO $$ DECLARE old_id bigint; new_id bigint; BEGIN
+ SELECT message_id INTO old_id FROM messenger_private.text_send_operations WHERE operation_id='10000000-0000-4000-8000-000000000001';
+ new_id:=public.send_text_once(1,'10000000-0000-4000-8000-000000000001','same text',2);
+ IF old_id<>new_id OR EXISTS(SELECT 1 FROM public.messages WHERE id=new_id) THEN RAISE EXCEPTION 'hard deletion replay recreated message'; END IF;
+END $$;
+RESET ROLE;
 SELECT 'SQL_SEND_ONCE_RESULT=PASS' AS result;

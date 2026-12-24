@@ -1527,7 +1527,7 @@
             inserted = result.data;
             error = result.error;
           }
-        } else if (msgType === 'text' && supportsIdempotentTextSend() && body.operationId) {
+        } else if (msgType === 'text' && supportsIdempotentTextSend()) {
           const result=await insertTextWithOperation(chatId,body,me.id);
           inserted=result.data; error=result.error;
         } else {

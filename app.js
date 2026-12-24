@@ -2583,7 +2583,7 @@
       btn.onclick = async () => {
         try {
           await api(`/api/chats/${btn.dataset.fwdChat}/messages`, {
-            method: 'POST', body: { content: msg.content || '[Вложение]', forwardedFrom: msg.sender?.displayName || 'Участник' },
+            method: 'POST', body: { content: msg.content || '[Вложение]', forwardedFrom: msg.sender?.displayName || 'Участник', operationId:globalThis.crypto?.randomUUID?.() || null },
           });
           toast('Сообщение переслано', 'success'); closeModal();
         } catch (err) { toast(err.message, 'error'); }
