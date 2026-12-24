@@ -3,6 +3,7 @@
 window.MESSENGER_B_CONFIG = {
   // Enable only after send_text_once is deployed and verified against hosted RLS.
   IDEMPOTENT_TEXT_SEND: false,
+  IDEMPOTENT_MEDIA_SEND: false,
   // Public Broadcast/Presence are retired. Enable only after the reviewed backend is deployed.
   AUTHENTICATED_ACTIVITY: false,
   PRIVATE_DATA_CHANNEL: false,

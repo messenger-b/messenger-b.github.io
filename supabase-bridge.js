@@ -208,16 +208,20 @@
     return window.MESSENGER_B_CONFIG?.IDEMPOTENT_TEXT_SEND === true;
   }
   async function insertTextWithOperation(chatId,body,userId) {
-    const operationId=body.operationId;
+    return insertMessageWithOperation('send_text_once',chatId,body.operationId,{
+      p_content:body.content || '',p_reply_to_id:body.replyToId || null,p_forwarded_from_name:body.forwardedFrom || null,
+    },userId);
+  }
+  async function insertMessageWithOperation(rpcName,chatId,operationId,parameters,userId) {
     if (typeof operationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(operationId)) {
       return {data:null,error:{code:'22023',message:'Некорректный идентификатор отправки'}};
     }
     const epoch=sessionEpoch;
-    const args={p_chat_id:chatId,p_operation_id:operationId,p_content:body.content || '',p_reply_to_id:body.replyToId || null,p_forwarded_from_name:body.forwardedFrom || null};
+    const args={p_chat_id:chatId,p_operation_id:operationId,...parameters};
     let result;
     for (let attempt=0;attempt<2;attempt++) {
       if (epoch!==sessionEpoch || sessionIdentity!==userId) return {data:null,error:{code:'42501',message:'Сессия изменилась'}};
-      try { result=await sb.rpc('send_text_once',args); }
+      try { result=await sb.rpc(rpcName,args); }
       catch(error) { result={data:null,error:{message:error?.message || 'Ошибка соединения'},status:0}; }
       if (!result.error && result.data) break;
       // Only a transport/server error is ambiguous. Never retry a definitive
@@ -357,6 +361,17 @@
       friendshipId: rel?.id || null,
       lastSeen: stamp,
     };
+  }
+
+  async function countVisibleOnline(ids) {
+    if (!ids.length) return 0;
+    let count=0;
+    for (let offset=0;offset<ids.length;offset+=200) {
+      const rows=requireCloudRows(await sb.rpc('get_profile_presence_visibility',{p_user_ids:ids.slice(offset,offset+200)}),'Онлайн-статусы');
+      const now=Date.now();
+      count+=rows.filter(row=>row.can_see_last_seen && row.last_seen && now-new Date(row.last_seen).getTime()>=0 && now-new Date(row.last_seen).getTime()<18000).length;
+    }
+    return count;
   }
 
   async function formatProfiles(rows, cmap = null) {
@@ -1257,14 +1272,17 @@
 
       if (method === 'GET' && pathname === '/api/manage/stats') {
         if (me.role === 'admin') {
-          const [u, c, t, msgs, hw] = await Promise.all([
+          const [u, c, t, msgs, hw, roster] = await Promise.all([
             sb.from('profiles').select('id', { count: 'exact', head: true }),
             sb.from('classes').select('*', { count: 'exact', head: true }),
             sb.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'teacher'),
             sb.from('messages').select('*', { count: 'exact', head: true }).is('deleted_at', null),
             sb.from('homework_items').select('*', { count: 'exact', head: true }),
+            sb.from('profiles').select('id'),
           ]);
-          return jsonRes({ scope: 'school', scopeLabel: 'Вся школа', online: Math.max(onlinePresenceIds.size, 1), users: u.count || 0, classes: c.count || 0, teachers: t.count || 0, messages: msgs.count || 0, homework: hw.count || 0 });
+          for (const result of [u,c,t,msgs,hw]) requireCloudResult(result,'Статистика');
+          const online=await countVisibleOnline(requireCloudRows(roster,'Список пользователей').map(row=>row.id));
+          return jsonRes({ scope: 'school', scopeLabel: 'Вся школа', online, users: u.count || 0, classes: c.count || 0, teachers: t.count || 0, messages: msgs.count || 0, homework: hw.count || 0 });
         }
         if (me.role === 'teacher') {
           const [u, l, hw] = await Promise.all([
@@ -1272,9 +1290,10 @@
             sb.from('profiles').select('id', { count: 'exact', head: true }).eq('class_id', me.class_id).eq('role', 'leader'),
             sb.from('homework_items').select('*', { count: 'exact', head: true }).eq('class_id', me.class_id),
           ]);
-          const classIds = (u.data || []).map((x) => x.id);
-          const classOnline = classIds.filter((id) => onlinePresenceIds.has(id)).length;
-          return jsonRes({ scope: 'class', scopeLabel: `Класс ${me.className}`, online: Math.max(classOnline, 1), users: classIds.length, leaders: l.count || 0, messages: '—', homework: hw.count || 0 });
+          requireCloudResult(l,'Статистика'); requireCloudResult(hw,'Статистика');
+          const classIds=requireCloudRows(u,'Список класса').map(row=>row.id);
+          const classOnline=await countVisibleOnline(classIds);
+          return jsonRes({ scope: 'class', scopeLabel: `Класс ${me.className}`, online: classOnline, users: classIds.length, leaders: l.count || 0, messages: '—', homework: hw.count || 0 });
         }
         return jsonRes({ error: 'Нет доступа' }, 403);
       }
@@ -1484,7 +1503,21 @@
         }
         let inserted = null;
         let error = null;
-        if (msgType === 'poll') {
+        const mediaOnce=window.MESSENGER_B_CONFIG?.IDEMPOTENT_MEDIA_SEND===true;
+        if (msgType==='poll' && mediaOnce) {
+          const result=await insertMessageWithOperation('send_poll_once',chatId,body.operationId,{
+            p_question:body.poll.question,p_options:body.poll.options,p_allow_multiple:Boolean(body.poll.allowMultiple),
+            p_is_anonymous:Boolean(body.poll.isAnonymous),p_reply_to_id:body.replyToId||null,
+            p_forwarded_from_name:body.forwardedFrom||null,
+          },me.id);
+          inserted=result.data;error=result.error;
+        } else if (att && mediaOnce) {
+          const result=await insertMessageWithOperation('send_attachment_once',chatId,body.operationId,{
+            p_path:att.id,p_name:att.name,p_content:body.content||'',p_reply_to_id:body.replyToId||null,
+            p_voice_duration:body.voiceDuration||null,
+          },me.id);
+          inserted=result.data;error=result.error;
+        } else if (msgType === 'poll') {
           const { data: messageId, error: pollError } = await sb.rpc('create_poll_message', {
             p_chat_id: chatId,
             p_question: body.poll.question,

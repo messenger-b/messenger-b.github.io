@@ -33,3 +33,10 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON public.profiles,public.chats,public.chat_me
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO service_role;
 INSERT INTO public.chats VALUES(1),(2),(3);
 INSERT INTO storage.buckets(id,name,public,file_size_limit) VALUES('messenger-files','messenger-files',false,26214400);
+
+CREATE TABLE public.polls(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,message_id bigint NOT NULL UNIQUE REFERENCES public.messages(id),question text NOT NULL,options jsonb NOT NULL,allow_multiple boolean DEFAULT false,is_anonymous boolean DEFAULT false,closed boolean DEFAULT false);
+ALTER TABLE public.polls ENABLE ROW LEVEL SECURITY;
+CREATE POLICY poll_read ON public.polls FOR SELECT TO authenticated USING(EXISTS(SELECT 1 FROM public.messages m WHERE m.id=message_id));
+REVOKE ALL ON public.polls FROM PUBLIC,anon,authenticated;
+GRANT SELECT ON public.polls TO authenticated;
+GRANT SELECT,INSERT,UPDATE,DELETE ON public.polls TO service_role;

@@ -2197,7 +2197,7 @@
       method:'POST',
       body:{content:withCaption ? context.caption : '',attachmentId:up.attachment.id,
         msgType:isVoice ? 'voice' : undefined,voiceDuration:isVoice ? voiceDuration : undefined,
-        replyToId:withCaption ? context.replyToId : null},
+        replyToId:withCaption ? context.replyToId : null,operationId:globalThis.crypto?.randomUUID?.()||null},
     });
     if (!context.allowed()) return false;
     if (!result.message?.id) throw Error('Сервер не подтвердил отправку вложения');
@@ -2571,12 +2571,17 @@
       const question = $('#poll-q').value.trim();
       const options = $('#poll-opts').value.split('\n').map((s) => s.trim()).filter(Boolean);
       if (options.length < 2) { toast('Добавьте минимум 2 варианта', 'error'); return; }
+      const button=$('#poll-submit');
+      if (button?.disabled) return;
+      const isCurrent=capturePrivateState(), chatId=state.activeChatId, generation=modalGeneration;
+      if (button) button.disabled=true;
       try {
-        await api(`/api/chats/${state.activeChatId}/messages`, {
-          method: 'POST', body: { poll: { question, options, allowMultiple: $('#poll-multi').checked, isAnonymous: $('#poll-anon').checked } },
+        await api(`/api/chats/${chatId}/messages`, {
+          method:'POST',body:{operationId:globalThis.crypto?.randomUUID?.()||null,poll:{question,options,allowMultiple:$('#poll-multi').checked,isAnonymous:$('#poll-anon').checked}},
         });
-        closeModal();
-      } catch (err) { toast(err.message, 'error'); }
+        if (isCurrent() && generation===modalGeneration) closeModal();
+      } catch(err) { if (isCurrent() && generation===modalGeneration) toast(err.message,'error'); }
+      finally { if (button?.isConnected) button.disabled=false; }
     };
   }
 
@@ -3031,7 +3036,11 @@
     $('#priv-allow-dm').value = s.allowDm;
     $('#priv-allow-group').value = s.allowGroupAdd;
     if ($('#priv-allow-friends')) $('#priv-allow-friends').value = s.allowFriendRequests || 'all';
-    if ($('#priv-show-typing')) $('#priv-show-typing').checked = s.showTyping !== false;
+    if ($('#priv-show-typing')) {
+      $('#priv-show-typing').checked=s.showTyping!==false;
+      $('#priv-show-typing').disabled=window.MESSENGER_B_CONFIG?.AUTHENTICATED_ACTIVITY!==true;
+      $('#typing-unavailable-note')?.classList.toggle('hidden',!$('#priv-show-typing').disabled);
+    }
     $('#priv-read-receipts').checked = s.showReadReceipts;
     if ($('#priv-hide-preview')) $('#priv-hide-preview').checked = Boolean(s.hideNotifPreview);
     $('#btn-remove-pin').classList.toggle('hidden', !s.hasAppLockPin);
