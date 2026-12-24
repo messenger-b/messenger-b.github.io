@@ -88,7 +88,7 @@ test('PIN and push routing remain account- and lock-aware', () => {
   assert.match(app,/sessionStorage\.getItem\('mb_pin_unlocked'\) !== String\(state\.user\.id\)/);
   assert.match(app,/sessionStorage\.setItem\('mb_pin_unlocked', String\(state\.user\.id\)\)/);
   assert.match(app,/if \(appLocked \|\| !state\.user \|\| !initializedAppUserId\) \{ pendingNotificationChatId/);
-  assert.match(app,/if \(appLocked \|\| !state\.user\) return;\s*const payload = ev\.data\.payload/);
+  assert.match(app,/if \(appLocked \|\| !state\.user \|\| !initializedAppUserId\) return;\s*const payload = ev\.data\.payload/);
 });
 test('presence lookup overlaps signed avatar resolution and only DM peers are formatted', () => {
   const bridge=read('supabase-bridge.js');
@@ -437,4 +437,38 @@ test('late send acknowledgement cannot resurrect deleted or overwrite edited mes
  assert.equal(result.length,1);assert.equal(result[0].deleted,true);assert.equal(result[0].content,'');
  result=c.acknowledgeMessage([pending,{id:20,content:'new',editedAt:30,isRead:true,reactions:[{emoji:'x'}]}],pending.id,{id:20,content:'old',editedAt:null,isRead:false,reactions:[]});
  assert.equal(result[0].content,'new');assert.equal(result[0].isRead,true);assert.equal(result[0].reactions.length,1);
+});
+
+function foregroundPushFixture({locked=false,initialized=true,settings={},chats=[{id:1,title:'Known chat'}],viewing=false}={}){
+ const start=app.indexOf("      if (ev.data?.type === 'PUSH_FOREGROUND'"),end=app.indexOf('\n    });\n  }\n\n  boot();',start);
+ assert.ok(start>=0&&end>start);
+ const displayed=[],notified=new Set();let sounds=0;
+ const c={appLocked:locked,initializedAppUserId:initialized?'alice':null,state:{user:{id:'alice'},chats,settings},markMessageNotified:key=>{if(notified.has(key))return false;notified.add(key);return true;},isViewingChat:()=>viewing,isNearChatBottom:()=>true,playNotificationSound:()=>{sounds++;},showInAppPush:(chat,msg,mention,preview)=>displayed.push(preview)};
+ vm.runInNewContext('function receive(ev){'+app.slice(start,end)+'}',c);
+ return{receive:payload=>c.receive({data:{type:'PUSH_FOREGROUND',payload}}),displayed,notified,get sounds(){return sounds;}};
+}
+test('foreground push does not leak preview in locked, uninitialized or unknown chat',()=>{
+ for(const opts of [{locked:true},{initialized:false},{chats:[]}]){
+  const f=foregroundPushFixture(opts);f.receive({chatId:1,messageId:8,body:'private'});
+  assert.equal(f.displayed.length,0);assert.equal(f.sounds,0);assert.equal(f.notified.size,0);
+ }
+});
+test('foreground push rejects explicit mismatched recipient before deduplication',()=>{
+ const f=foregroundPushFixture();f.receive({chatId:1,messageId:8,recipientId:'bob',body:'private'});
+ assert.equal(f.displayed.length,0);assert.equal(f.notified.size,0);
+ f.receive({chatId:1,messageId:8,recipientId:'alice',body:'allowed'});
+ assert.equal(f.displayed.length,1);assert.equal(f.displayed[0].body,'allowed');
+});
+test('foreground preview respects current privacy settings and trusted chat title',()=>{
+ const f=foregroundPushFixture({settings:{hideNotifPreview:true,soundEnabled:false}});
+ f.receive({chatId:1,messageId:8,body:'private',title:'untrusted title'});
+ f.receive({chatId:1,messageId:8,body:'duplicate'});
+ assert.equal(f.displayed.length,1);assert.equal(f.displayed[0].body,'Новое сообщение');
+ assert.equal(f.displayed[0].title,'Known chat');assert.equal(f.sounds,0);
+});
+test('foreground notification honors mute, disabled preference and currently viewed chat',()=>{
+ for(const opts of [{chats:[{id:1,muted:true}]},{settings:{desktopNotifications:false}},{viewing:true}]){
+  const f=foregroundPushFixture(opts);f.receive({chatId:1,messageId:8,body:'private'});
+  assert.equal(f.displayed.length,0);assert.equal(f.sounds,0);
+ }
 });
