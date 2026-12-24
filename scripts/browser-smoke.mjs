@@ -70,7 +70,7 @@ const fixture = [
   'function message(id,content,sender=peer,chatId=1){return {id,chatId,senderId:sender.id,sender,content,msgType:"text",createdAt:Date.now(),reactions:[],isRead:false,deleted:false,pending:false};}',
   'const stress=new URLSearchParams(location.search).has("stress");',
   'let messages=stress?Array.from({length:125},(_,i)=>message(i+1,"История "+(i+1),i%2?user:peer)): [message(1,"Тестовое сообщение")], next=stress?126:2;',
-  'let listener=null, plans=[], reactionGate=null, releaseReaction=null, uploadGate=null, releaseUpload=null, uploads=new Map(), uploadSeq=0, stats={posts:0,reads:[],after:[],before:[],latest:[],reactions:0,edits:0,deletes:0,uploads:[],attachments:[]};',
+  'let listener=null, plans=[], reactionGate=null, releaseReaction=null, uploadGate=null, releaseUpload=null, uploads=new Map(), uploadSeq=0, stats={posts:0,reads:[],after:[],before:[],latest:[],reactions:0,edits:0,deletes:0,uploads:[],attachments:[],downloads:[]};',
   'function deliver(item){listener?.("message:new",{chatId:item.chatId,message:structuredClone(item)});}',
   'window.__fixture={stats,holdUpload:()=>{uploadGate=new Promise(r=>releaseUpload=r);},releaseUpload:()=>{releaseUpload?.();uploadGate=null;releaseUpload=null;},holdReaction:()=>{reactionGate=new Promise(r=>releaseReaction=r);},releaseReaction:()=>{releaseReaction?.();reactionGate=null;releaseReaction=null;},plan:(...items)=>plans.push(...items),append:(count)=>{const added=Array.from({length:count},(_,i)=>message(next++,"Пропущенное "+(i+1)));messages.push(...added);deliver(added.at(-1));return added.map(x=>x.id);},emit:id=>{const m=messages.find(x=>x.id===id);if(m)deliver(m);},removeChat:id=>{chats=chats.filter(x=>x.id!==id);},offline:value=>{Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>!value});window.dispatchEvent(new Event(value?"offline":"online"));}};',
   'const native=window.fetch.bind(window);',
@@ -112,6 +112,7 @@ const fixture = [
   '  if(url.searchParams.has("q"))rows=rows.filter(m=>m.content.includes(url.searchParams.get("q")));',
   '  return out({messages:rows.slice(-limit),hasMore:!url.searchParams.has("q")&&rows.length>limit});',
   ' }',
+  ' if(/^\\/api\\/messages\\/\\d+\\/attachment$/.test(path)&&method==="GET"){const id=Number(path.split("/")[3]),item=messages.find(m=>m.id===id);if(!item?.attachment||item.deleted)return out({error:"Not found"},404);stats.downloads.push(id);return out({url:location.origin+"/icons/icon.svg?fresh=1",name:item.attachment.name});}',
   ' if(/^\\/api\\/messages\\/\\d+\\/reactions$/.test(path)&&method==="POST"){stats.reactions++;const id=Number(path.split("/")[3]),item=messages.find(m=>m.id===id);if(!item)return out({error:"Not found"},404);const index=item.reactions.findIndex(r=>r.emoji===body.emoji);if(index>=0)item.reactions.splice(index,1);else item.reactions.push({emoji:body.emoji,count:1,reactedByMe:true});if(reactionGate)await reactionGate;listener?.("message:reaction",{chatId:item.chatId,messageId:item.id,reactions:structuredClone(item.reactions)});return out({ok:true});}',
   ' if(/^\\/api\\/messages\\/\\d+$/.test(path)){const item=messages.find(m=>m.id===Number(path.split("/")[3]));if(!item)return out({error:"Not found"},404);if(method==="PATCH"){stats.edits++;item.content=body.content;item.editedAt=Date.now();listener?.("message:updated",{chatId:item.chatId,message:structuredClone(item)});return out({message:item});}if(method==="DELETE"){stats.deletes++;item.content="";item.deleted=true;listener?.("message:deleted",{chatId:item.chatId,messageId:item.id});return out({ok:true});}}',
   ' if(path.startsWith("/api/push/"))return out({enabled:false,subscriptions:0});',
@@ -364,6 +365,14 @@ try{
   await click('.chat-item[data-chat-id="1"]');
   await wait('document.querySelectorAll(".msg-file-card").length===2','attachment cards appear in source conversation');
   await check('document.querySelector("#attachment-status").classList.contains("hidden")&&document.querySelector("#message-input").value===""','attachment progress ends and consumed caption clears');
+  await ev('(()=>{window.__downloadLink=null;const old=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download&&this.href.includes("fresh=1")){window.__downloadLink=this.href;return;}return old.call(this);};return true;})()');
+  await click('.msg-file-card');
+  await wait('window.__downloadLink!==null','attachment fresh URL requested');
+  await check('window.__fixture.stats.downloads.length===1&&new URL(window.__downloadLink).searchParams.get("fresh")==="1"&&new URL(window.__downloadLink).searchParams.get("download")==="1"','download reauthorizes by message id and uses newly signed link');
+  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await sleep(100);
+  await check('document.documentElement.scrollWidth<=document.documentElement.clientWidth+1&&Array.from(document.querySelectorAll(".composer-row button:not(.hidden)")).filter(n=>n.getBoundingClientRect().height>0).every(n=>n.getBoundingClientRect().height>=44)','mobile composer controls retain 44px height without overflow');
+  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   // The actual browser runs the client, while permission/recorder are controlled
   // so cancellation races do not depend on host audio hardware.
   await ev('(()=>{window.__micStops=0;window.__micResolve=null;Object.defineProperty(navigator,"mediaDevices",{configurable:true,value:{getUserMedia:()=>new Promise(r=>window.__micResolve=r)}});window.MediaRecorder=class{static isTypeSupported(){return true;}constructor(){window.__recorders=(window.__recorders||0)+1;this.state="inactive";}start(){this.state="recording";}stop(){this.state="inactive";this.onstop?.();}};return true;})()');

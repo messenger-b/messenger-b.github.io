@@ -954,7 +954,11 @@
       }
 
       case 'activity:update': {
-        const { chatId, userId, displayName, action } = payload;
+        const chatId=Number(payload.chatId), userId=payload.userId, action=payload.action;
+        if (!state.chats.some(chat=>Number(chat.id)===chatId) || !['typing','voice','stop'].includes(action) || !userId || userId===state.user.id) break;
+        const known=state.activeChatMembers.find(user=>user.id===userId) || state.users.find(user=>user.id===userId);
+        if (!known) break;
+        const displayName=known.displayName||known.username||'Участник';
         let map = state.activityMap.get(chatId);
         if (!map) { map = new Map(); state.activityMap.set(chatId, map); }
         const existing = map.get(userId);
@@ -971,7 +975,7 @@
             map.delete(userId);
             scheduleChatListRender();
             if (chatId === state.activeChatId) scheduleActiveHeaderRender();
-          }, 4200);
+          }, Math.min(4200,Math.max(1,Number(payload.ttl)||4200)));
           map.set(userId, { name: displayName, action, timer });
           changed = !sameVisibleState;
         }
@@ -1763,7 +1767,9 @@
             <div class="msg-reply-text">${escapeHtml(m.replyTo.content)}</div>
           </div>`;
         }
-        if (m.msgType === 'image' && m.attachment) {
+        if (m.attachment && !m.attachment.url) {
+          bodyHtml += `<button class="msg-file-card attachment-retry" type="button" data-refresh-attachment="${m.id}"><span class="msg-file-icon">${ico('file',22)}</span><div><div class="msg-file-name">${escapeHtml(m.attachment.name)}</div><div class="msg-file-size">Получить временную ссылку</div></div></button>`;
+        } else if (m.msgType === 'image' && m.attachment) {
           bodyHtml += `<img class="msg-image" loading="lazy" decoding="async" src="${escapeHtml(m.attachment.url)}" alt="${escapeHtml(m.attachment.name)}" data-lightbox="${escapeHtml(m.attachment.url)}" />`;
         } else if (m.msgType === 'voice' && m.attachment) {
           bodyHtml += `<div class="voice-player" data-voice-url="${escapeHtml(m.attachment.url)}" data-duration="${m.voiceDuration || 0}">
@@ -1776,7 +1782,7 @@
         } else if (m.msgType === 'file' && m.attachment && /^video\//i.test(m.attachment.mimeType || '')) {
           bodyHtml += `<video class="msg-video" controls playsinline preload="metadata"><source src="${escapeHtml(m.attachment.url)}" type="${escapeHtml(m.attachment.mimeType)}" />Ваш браузер не поддерживает воспроизведение видео.</video>`;
         } else if (m.msgType === 'file' && m.attachment) {
-          bodyHtml += `<a class="msg-file-card" href="${escapeHtml(withDownloadParam(m.attachment.url))}" download="${escapeHtml(m.attachment.name)}">
+          bodyHtml += `<a class="msg-file-card" href="${escapeHtml(withDownloadParam(m.attachment.url))}" data-refresh-attachment="${m.id}" download="${escapeHtml(m.attachment.name)}">
             <span class="msg-file-icon">${ico('file', 22)}</span>
             <div><div class="msg-file-name">${escapeHtml(m.attachment.name)}</div><div class="msg-file-size">${formatBytes(m.attachment.size)}</div></div>
           </a>`;
@@ -1905,7 +1911,7 @@
 
   async function sendCurrentMessage() {
     const chatId = state.activeChatId;
-    if (!chatId || !state.user || appLocked || getActiveChat()?.canPost === false) return;
+    if (!chatId || !state.user || appLocked || logoutPending || getActiveChat()?.canPost === false) return;
     if (state.searchMode) { toast('Закройте поиск сообщений перед отправкой.', 'info'); return; }
     const input = $('#message-input');
     const content = input.value.trim();
@@ -2191,7 +2197,7 @@
       method:'POST',
       body:{content:withCaption ? context.caption : '',attachmentId:up.attachment.id,
         msgType:isVoice ? 'voice' : undefined,voiceDuration:isVoice ? voiceDuration : undefined,
-        replyToId:withCaption ? context.replyToId : null},
+        replyToId:withCaption ? context.replyToId : null,operationId:globalThis.crypto?.randomUUID?.()||null},
     });
     if (!context.allowed()) return false;
     if (!result.message?.id) throw Error('Сервер не подтвердил отправку вложения');
@@ -2557,7 +2563,7 @@
         <div class="field"><label>Варианты (каждый с новой строки, минимум 2)</label><textarea id="poll-opts" rows="4" placeholder="Планетарий&#10;Музей&#10;Квест" required></textarea></div>
         <label class="list-row" style="margin-bottom:8px;cursor:pointer"><span>Несколько вариантов</span><input type="checkbox" id="poll-multi" style="width:auto" /></label>
         <label class="list-row" style="margin-bottom:14px;cursor:pointer"><span>Анонимный опрос</span><input type="checkbox" id="poll-anon" style="width:auto" /></label>
-        <button type="submit" class="btn btn-primary full-width">Опубликовать</button>
+        <button id="poll-submit" type="submit" class="btn btn-primary full-width">Опубликовать</button>
       </form>
     `);
     $('#poll-form').onsubmit = async (e) => {
@@ -2565,12 +2571,17 @@
       const question = $('#poll-q').value.trim();
       const options = $('#poll-opts').value.split('\n').map((s) => s.trim()).filter(Boolean);
       if (options.length < 2) { toast('Добавьте минимум 2 варианта', 'error'); return; }
+      const button=$('#poll-submit');
+      if (button?.disabled) return;
+      const isCurrent=capturePrivateState(), chatId=state.activeChatId, generation=modalGeneration;
+      if (button) button.disabled=true;
       try {
-        await api(`/api/chats/${state.activeChatId}/messages`, {
-          method: 'POST', body: { poll: { question, options, allowMultiple: $('#poll-multi').checked, isAnonymous: $('#poll-anon').checked } },
+        await api(`/api/chats/${chatId}/messages`, {
+          method:'POST',body:{operationId:globalThis.crypto?.randomUUID?.()||null,poll:{question,options,allowMultiple:$('#poll-multi').checked,isAnonymous:$('#poll-anon').checked}},
         });
-        closeModal();
-      } catch (err) { toast(err.message, 'error'); }
+        if (isCurrent() && generation===modalGeneration) closeModal();
+      } catch(err) { if (isCurrent() && generation===modalGeneration) toast(err.message,'error'); }
+      finally { if (button?.isConnected) button.disabled=false; }
     };
   }
 
@@ -3025,7 +3036,11 @@
     $('#priv-allow-dm').value = s.allowDm;
     $('#priv-allow-group').value = s.allowGroupAdd;
     if ($('#priv-allow-friends')) $('#priv-allow-friends').value = s.allowFriendRequests || 'all';
-    if ($('#priv-show-typing')) $('#priv-show-typing').checked = s.showTyping !== false;
+    if ($('#priv-show-typing')) {
+      $('#priv-show-typing').checked=s.showTyping!==false;
+      $('#priv-show-typing').disabled=window.MESSENGER_B_CONFIG?.AUTHENTICATED_ACTIVITY!==true;
+      $('#typing-unavailable-note')?.classList.toggle('hidden',!$('#priv-show-typing').disabled);
+    }
     $('#priv-read-receipts').checked = s.showReadReceipts;
     if ($('#priv-hide-preview')) $('#priv-hide-preview').checked = Boolean(s.hideNotifPreview);
     $('#btn-remove-pin').classList.toggle('hidden', !s.hasAppLockPin);
@@ -3736,7 +3751,28 @@
 
   document.addEventListener('pointercancel', resetMessagePointerGesture);
 
+  async function downloadFreshAttachment(messageId,element) {
+    const isCurrent=capturePrivateState(), chatId=state.activeChatId;
+    if (element.getAttribute('aria-busy')==='true') return;
+    element.setAttribute('aria-busy','true');
+    try {
+      const data=await api('/api/messages/'+messageId+'/attachment');
+      if (!isCurrent() || chatId!==state.activeChatId || !element.isConnected) return;
+      const url=new URL(data.url,location.origin);
+      if (!['https:','http:'].includes(url.protocol)) throw Error('Некорректная ссылка');
+      const link=document.createElement('a');
+      link.href=withDownloadParam(url.href);
+      link.download=data.name||'Файл';
+      link.rel='noopener noreferrer';
+      document.body.append(link);link.click();link.remove();
+    } catch (error) {
+      if (isCurrent() && chatId===state.activeChatId) toast(error.message||'Вложение недоступно','error');
+    } finally { element.removeAttribute('aria-busy'); }
+  }
+
   $('#messages-list').addEventListener('click', async (e) => {
+    const attachment=e.target.closest('[data-refresh-attachment]');
+    if (attachment) { e.preventDefault(); await downloadFreshAttachment(attachment.dataset.refreshAttachment,attachment); return; }
     const mention = e.target.closest('[data-mention]');
     if (mention) {
       const uname = mention.dataset.mention;

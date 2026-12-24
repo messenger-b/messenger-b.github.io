@@ -84,3 +84,11 @@ jobs:
           test "$(docker exec "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_send_once -Atc "SELECT count(*) FROM messenger_private.text_send_operations WHERE operation_id='20000000-0000-4000-8000-000000000001'")" = 1
           test "$(docker exec "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_send_once -Atc "SELECT count(*) FROM public.messages WHERE chat_id=1 AND content='concurrent'")" = 1
           echo SQL_CONCURRENT_SEND_RESULT=PASS
+
+      - name: Measure candidate indexes on 400000 synthetic rows
+        env:
+          FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$FIXTURE_CONTAINER" createdb -U postgres mb_index_bench
+          { sed '/^CREATE ROLE /d' scripts/sql/core-review-fixture.sql; cat scripts/sql/index-benchmark-before.sql supabase/review/core_read_cursor_and_indexes.sql scripts/sql/index-benchmark-after.sql; } | docker exec -i "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_index_bench -v ON_ERROR_STOP=1 -At

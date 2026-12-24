@@ -140,7 +140,8 @@ test('missing, malformed and future presence timestamps do not imply online', ()
     assert.equal(p.isOnline,false);
   }
   assert.equal(c.formatProfile({id:'u',last_seen:null},null,true).lastSeen,null);
-  c.onlinePresenceIds.add('u');assert.equal(c.formatProfile({id:'u'},null,true).isOnline,true);
+  c.onlinePresenceIds.add('u');assert.equal(c.formatProfile({id:'u'},null,true).isOnline,false);
+  assert.equal(c.formatProfile({id:'u',last_seen:new Date().toISOString()},null,true).isOnline,true);
   assert.equal(c.formatProfile({id:'u'},null,false).isOnline,false);
 });
 
