@@ -1045,8 +1045,8 @@
       }
 
       case 'user:updated': { loadUsers(); loadChats(); break; }
-      case 'schedule:updated': { loadSchedule(); break; }
-      case 'homework:updated': { loadHomework(); break; }
+      case 'schedule:updated': { loadSchedule().catch(()=>{}); break; }
+      case 'homework:updated': { loadHomework().catch(()=>{}); break; }
     }
   }
 
@@ -1119,11 +1119,14 @@
     if (state.lastFriendSearchUser) renderFriendSearchResult(state.lastFriendSearchUser);
     updateNavBadges();
   }
+  let scheduleLoadGeneration=0, homeworkLoadGeneration=0;
   async function loadSchedule() {
+    const generation=++scheduleLoadGeneration;
+    const selectedClass=state.selectedAcademicClassId;
     const qs = state.user?.role === 'admin' && state.selectedAcademicClassId ? `?classId=${state.selectedAcademicClassId}` : '';
     const isCurrent = capturePrivateState();
     const data = await api(`/api/schedule${qs}`);
-    if (!isCurrent()) return;
+    if (!isCurrent() || generation!==scheduleLoadGeneration || selectedClass!==state.selectedAcademicClassId) return;
     state.schedule = data.items || [];
     renderSchedule();
   }
@@ -1144,16 +1147,19 @@
   }
 
   async function loadHomework() {
+    const generation=++homeworkLoadGeneration;
+    const selectedClass=state.selectedAcademicClassId;
     const qs = state.user?.role === 'admin' && state.selectedAcademicClassId ? `?classId=${state.selectedAcademicClassId}` : '';
     const isCurrent = capturePrivateState();
     const data = await api(`/api/homework${qs}`);
-    if (!isCurrent()) return;
+    if (!isCurrent() || generation!==homeworkLoadGeneration || selectedClass!==state.selectedAcademicClassId) return;
     state.homework = (data.items || []).slice().sort(compareHomework);
     renderHomework(); updateNavBadges();
   }
   async function refreshAllData() {
-    await Promise.all([loadChats(), loadUsers(), loadFriends(), loadSchedule(), loadHomework()]);
-    if (state.activeChatId && !state.searchMode) await loadMessages(state.activeChatId);
+    const results=await Promise.allSettled([loadChats(),loadUsers(),loadFriends(),loadSchedule(),loadHomework()]);
+    if (results.some(result=>result.status==='rejected')) toast('Часть данных временно недоступна. Синхронизация продолжится автоматически.','info');
+    if (state.activeChatId && !state.searchMode) await loadMessages(state.activeChatId).catch(()=>{});
   }
 
   // Supabase Realtime remains the primary path. This 4-second fallback repairs
@@ -4020,8 +4026,8 @@
   $('#btn-enable-notif-banner')?.addEventListener('click', requestAndEnableNotifications);
   $('#btn-dismiss-notif-banner')?.addEventListener('click', () => { localStorage.setItem('mb_notif_dismissed', '1'); $('#notif-prompt-banner')?.classList.add('hidden'); });
 
-  $('#schedule-class-select')?.addEventListener('change', (e) => { state.selectedAcademicClassId = Number(e.target.value); if ($('#homework-class-select')) $('#homework-class-select').value = e.target.value; loadSchedule(); loadHomework(); });
-  $('#homework-class-select')?.addEventListener('change', (e) => { state.selectedAcademicClassId = Number(e.target.value); if ($('#schedule-class-select')) $('#schedule-class-select').value = e.target.value; loadSchedule(); loadHomework(); });
+  $('#schedule-class-select')?.addEventListener('change', (e) => { state.selectedAcademicClassId = Number(e.target.value); if ($('#homework-class-select')) $('#homework-class-select').value = e.target.value; Promise.all([loadSchedule(),loadHomework()]).catch(error=>toast(error.message,'error')); });
+  $('#homework-class-select')?.addEventListener('change', (e) => { state.selectedAcademicClassId = Number(e.target.value); if ($('#schedule-class-select')) $('#schedule-class-select').value = e.target.value; Promise.all([loadSchedule(),loadHomework()]).catch(error=>toast(error.message,'error')); });
   $('#btn-refresh-admin')?.addEventListener('click', loadDedicatedAdminPanel);
   $('#adm-user-search')?.addEventListener('input', renderDedicatedAdminPanel);
   $('#adm-user-filter')?.addEventListener('change', renderDedicatedAdminPanel);
