@@ -46,6 +46,7 @@
     newBelowCount: 0,
     reactionPending: new Set(),
     messageCache: new Map(),
+    textOperations: new Map(),
     chatMembersCache: new Map(),
     chatInfoToken: 0,
     pendingChatFlags: new Set(),
@@ -373,7 +374,14 @@
     });
   }
   function acknowledgeMessage(rows, tempId, confirmed) {
-    return mergeMessageRows(rows.filter(row => row.id !== tempId && String(row.id) !== String(confirmed.id)), [confirmed]);
+    const current=rows.find(row=>String(row.id)===String(confirmed.id));
+    const merged=current ? reconcileSnapshotMessage(current,{
+      ...confirmed,isRead:Boolean(current.isRead||confirmed.isRead),
+      reactions:current.reactions??confirmed.reactions,
+      poll:current.poll??confirmed.poll,
+      attachment:current.attachment??confirmed.attachment,
+    },true) : confirmed;
+    return mergeMessageRows(rows.filter(row=>String(row.id)!==String(tempId)&&String(row.id)!==String(confirmed.id)),[merged]);
   }
   function reconcileSnapshotMessage(current, fresh, reactionPending = false) {
     // A latest-page response can have been captured before an edit/delete event.
@@ -1064,6 +1072,7 @@
     for (const id of state.messageCache.keys()) if (!allowed.has(Number(id))) state.messageCache.delete(id);
     for (const id of state.chatMembersCache.keys()) if (!allowed.has(Number(id))) state.chatMembersCache.delete(id);
     for (const id of state.readReceipts.keys()) if (!allowed.has(Number(id))) state.readReceipts.delete(id);
+    for (const [id,operation] of (state.textOperations || [])) if (!allowed.has(operation.chatId)) state.textOperations.delete(id);
     if (!state.activeChatId || allowed.has(Number(state.activeChatId))) return;
     // Membership may have been revoked while the chat was open.
     stopVoiceRecording(false);
@@ -1725,6 +1734,10 @@
   function renderMessages(scrollToBottom) {
     const list = $('#messages-list'), chat = getActiveChat();
     if (!state.searchMode && state.activeChatId && state.messageCache instanceof Map) {
+      // Unconfirmed sends survive history refresh and bounded chat-cache eviction,
+      // but never leave the currently authenticated in-memory session.
+      const operations=[...(state.textOperations?.values()||[])].filter(op=>op.chatId===Number(state.activeChatId));
+      if (operations.length) state.messages=mergeMessageRows(state.messages,operations.map(op=>op.row));
       state.messageCache.set(state.activeChatId, { messages: state.messages.slice(), hasMore: Boolean(state.hasMoreMessages), syncCursor: state.syncCursor });
       while (state.messageCache.size > 12) state.messageCache.delete(state.messageCache.keys().next().value);
     }
@@ -1803,7 +1816,7 @@
           </div>`;
         }
 
-        if (m.content && m.msgType !== 'poll') {
+        if (m.content && (m.msgType !== 'poll' || !m.poll)) {
           const big = isBigEmojiOnly(m.content);
           bodyHtml += `<div class="msg-text ${big ? 'big-emoji-text' : ''}">${formatMessageHtml(m.content)}</div>`;
         }
@@ -1814,6 +1827,9 @@
             `<button type="button" class="reaction-chip ${r.reactedByMe ? 'mine' : ''} ${r._pop ? 'pop' : ''}" data-react-msg="${m.id}" data-react-emoji="${escapeHtml(r.emoji)}">${escapeHtml(r.emoji)} ${r.count}</button>`
           ).join('')}</div>` : '';
 
+      if (m.pending && m.sendUnconfirmed) {
+        bodyHtml += `<div class="send-unconfirmed" role="status"><span>Отправка не подтверждена</span><div class="send-unconfirmed-actions">${m.sendRetryable ? `<button type="button" data-retry-send="${escapeHtml(m.id)}">Повторить</button>` : ''}<button type="button" data-dismiss-send="${escapeHtml(m.id)}">Скрыть</button></div><small>Сообщение могло сохраниться. Скрытие не удаляет его на сервере.</small></div>`;
+      }
       const checksHtml = isOut && !m.deleted
         ? `<span class="msg-checks">${m.pending ? ico('clock', 12) : (m.isRead ? ico('checkDouble', 14) : ico('check', 14))}</span>` : '';
 
@@ -1823,7 +1839,7 @@
       const avatarSlot = !isOut && isMultiUserChat
         ? (isGroupEnd ? renderAvatarHtml(m.sender, 'avatar-sm') : '<span class="msg-avatar-spacer" aria-hidden="true"></span>')
         : '';
-      const metaVisibilityClass = isGroupEnd ? '' : 'group-meta-hidden';
+      const metaVisibilityClass = isGroupEnd || m.pending ? '' : 'group-meta-hidden';
 
       htmlParts.push({ key: 'msg:' + m.id, animate, html: `
         <div class="${rowCls}" data-msg-id="${m.id}" data-sender-id="${escapeHtml(m.senderId || '')}">
@@ -1909,6 +1925,68 @@
     typingStopTimer = setTimeout(() => { typingStopTimer = null; if (isCurrent()) broadcastActivity('stop', chatId); }, 2400);
   }
 
+  function textOperationAllowed(operation) {
+    return operation.isCurrent() && !logoutPending && state.textOperations.get(operation.row.id)===operation &&
+      state.chats.some(chat=>Number(chat.id)===operation.chatId);
+  }
+  function updateTextOperationRow(operation,confirmed=null) {
+    const {chatId,row}=operation;
+    const update=rows=>confirmed ? acknowledgeMessage(rows,row.id,confirmed) :
+      state.textOperations.has(row.id) ? mergeMessageRows(rows,[row]) : rows.filter(item=>item.id!==row.id);
+    const cached=state.messageCache.get(chatId);
+    if(cached) cached.messages=update(cached.messages);
+    if(Number(state.activeChatId)===chatId&&!state.searchMode){
+      state.messages=update(state.messages);renderMessages(false);
+    }
+  }
+  function restoreUnsentText(operation) {
+    const {chatId,body}=operation;
+    const active=Number(state.activeChatId)===chatId&&!state.searchMode&&!state.editingMsg;
+    const input=$('#message-input');
+    const newer=active?input.value:state.drafts[chatId];
+    state.drafts[chatId]=[body.content,newer].filter(Boolean).join('\n\n');
+    saveDrafts();
+    if(active){input.value=state.drafts[chatId];autoResizeTextarea(input);toggleSendVoiceButton();}
+  }
+  async function submitTextOperation(operation) {
+    if(operation.running||!textOperationAllowed(operation)||
+      !state.chats.some(chat=>Number(chat.id)===operation.chatId&&chat.canPost!==false)) return;
+    if(!navigator.onLine){toast('Нет сети. Повторите после подключения.','info');return;}
+    operation.running=true;operation.row={...operation.row,sendUnconfirmed:false,sendRetryable:false};
+    updateTextOperationRow(operation);
+    try {
+      const result=await api('/api/chats/'+operation.chatId+'/messages',{method:'POST',body:operation.body});
+      if(!textOperationAllowed(operation))return;
+      if(!result.message?.id)throw Error('Сервер не подтвердил отправку сообщения');
+      state.textOperations.delete(operation.row.id);
+      updateTextOperationRow(operation,result.message);
+      const summary=state.chats.find(chat=>Number(chat.id)===operation.chatId);
+      if(summary?.lastMessage?.id===operation.row.id){
+        summary.lastMessage={...summary.lastMessage,id:result.message.id,content:result.message.deleted?'':result.message.content,createdAt:result.message.createdAt};
+        summary.updatedAt=result.message.createdAt;sortChats();renderChatList();
+      }
+    } catch(error) {
+      if(!textOperationAllowed(operation))return;
+      const retryable=!error.status||error.status>=500||[408,429].includes(error.status);
+      if(operation.keyed&&(retryable||operation.ambiguous)){
+        operation.ambiguous=true;
+        operation.row={...operation.row,sendUnconfirmed:true,sendRetryable:retryable};
+        updateTextOperationRow(operation);
+        toast('Отправка не подтверждена. Повтор использует ту же операцию.','info');
+      }else{
+        state.textOperations.delete(operation.row.id);
+        restoreUnsentText(operation);updateTextOperationRow(operation);
+        toast(error.message||'Отправка не подтверждена. Проверьте историю перед повтором.','error');
+      }
+      loadChats().catch(()=>{});
+    }finally{operation.running=false;}
+  }
+  function dismissTextOperation(id){
+    const operation=state.textOperations.get(id);
+    if(!operation||operation.running||!operation.row.sendUnconfirmed||!textOperationAllowed(operation))return;
+    state.textOperations.delete(id);updateTextOperationRow(operation);
+    loadChats().catch(()=>{});
+  }
   async function sendCurrentMessage() {
     const chatId = state.activeChatId;
     if (!chatId || !state.user || appLocked || logoutPending || getActiveChat()?.canPost === false) return;
@@ -1944,7 +2022,7 @@
           renderMessages(false);
         }
       } catch (err) {
-        if (!isCurrent()) return;
+        if (!isCurrent() || !state.chats.some(chat=>Number(chat.id)===Number(chatId))) return;
         // Don't roll back a later edit or a server update.
         if (editTarget.editedAt === optimisticStamp && editTarget.content === content) Object.assign(editTarget, original);
         if (state.activeChatId === chatId && !state.searchMode) {
@@ -1960,8 +2038,11 @@
       return;
     }
 
+    if(state.textOperations.size>=50){toast('Слишком много неподтверждённых отправок. Проверьте их перед продолжением.','info');return;}
     const replySnapshot = state.replyTo;
     const operationId = globalThis.crypto?.randomUUID?.() || null;
+    const keyed=window.MESSENGER_B_CONFIG?.IDEMPOTENT_TEXT_SEND===true;
+    if(keyed&&!operationId){toast('Безопасная отправка недоступна в этом браузере. Черновик сохранён.','error');return;}
     const tempId = 'tmp_' + (operationId || (Date.now() + '_' + Math.random().toString(36).slice(2, 6)));
     const optimisticMsg = {
       id: tempId,
@@ -1992,6 +2073,8 @@
       createdAt: Date.now(),
     };
 
+    const operation={chatId:Number(chatId),row:optimisticMsg,body:{content,replyToId:replySnapshot?.id||null,operationId},isCurrent,keyed,running:false,ambiguous:false};
+    state.textOperations.set(tempId,operation);
     state.replyTo = null;
     updateComposerContext();
     delete state.drafts[chatId];
@@ -2009,45 +2092,7 @@
     }
     renderMessages(true);
 
-    try {
-      const res = await api(`/api/chats/${chatId}/messages`, {
-        method: 'POST',
-        body: { content, replyToId: replySnapshot?.id || null, operationId },
-      });
-      if (!isCurrent()) return;
-      if (!res.message?.id) throw Error('Сервер не подтвердил отправку сообщения');
-      const cached = state.messageCache.get(chatId);
-      if (cached) cached.messages = acknowledgeMessage(cached.messages, tempId, res.message);
-      const summary = state.chats.find(c => c.id === chatId);
-      if (summary?.lastMessage?.id === tempId) {
-        summary.lastMessage = { ...summary.lastMessage, id: res.message.id, createdAt: res.message.createdAt };
-        summary.updatedAt = res.message.createdAt;
-        sortChats(); renderChatList();
-      }
-      if (state.activeChatId !== chatId || state.searchMode) return;
-      state.messages = acknowledgeMessage(state.messages, tempId, res.message);
-      renderMessages(false);
-    } catch (err) {
-      if (!isCurrent()) return;
-      if (state.activeChatId !== chatId || state.searchMode) {
-        state.drafts[chatId] = [content, state.drafts[chatId]].filter(Boolean).join('\n\n'); saveDrafts();
-        const cached = state.messageCache.get(chatId);
-        if (cached) cached.messages = cached.messages.filter(message => message.id !== tempId);
-        renderChatList();
-        toast('Отправка не подтверждена. Проверьте историю и черновик чата.', 'error');
-        return;
-      }
-      state.messages = state.messages.filter((m) => m.id !== tempId);
-      if (state.activeChatId === chatId) {
-        input.value = [content, input.value].filter(Boolean).join('\n\n');
-        autoResizeTextarea(input);
-        toggleSendVoiceButton();
-        saveCurrentDraft();
-      }
-      renderMessages(false);
-      toast(err.message, 'error');
-      loadChats().catch(() => {});
-    }
+    await submitTextOperation(operation);
   }
 
   async function toggleReactionOptimistic(msgId, emoji) {
@@ -2557,6 +2602,8 @@
   }
 
   function openPollModal() {
+    const chatId=state.activeChatId;
+    let pendingOperation=null;
     openModal('Создать опрос', `
       <form id="poll-form">
         <div class="field"><label>Вопрос опроса</label><input type="text" id="poll-q" placeholder="Например: Куда поедем на экскурсию?" required /></div>
@@ -2570,18 +2617,24 @@
       e.preventDefault();
       const question = $('#poll-q').value.trim();
       const options = $('#poll-opts').value.split('\n').map((s) => s.trim()).filter(Boolean);
-      if (options.length < 2) { toast('Добавьте минимум 2 варианта', 'error'); return; }
+      if (!question || options.length < 2) { toast('Введите вопрос и минимум 2 варианта', 'error'); return; }
+      if(new Set(options.map(option=>option.toLowerCase())).size!==options.length){toast('Варианты ответа должны быть различными','error');return;}
       const button=$('#poll-submit');
       if (button?.disabled) return;
-      const isCurrent=capturePrivateState(), chatId=state.activeChatId, generation=modalGeneration;
-      if (button) button.disabled=true;
+      const isCurrent=capturePrivateState(),generation=modalGeneration;
+      if(!isCurrent()||logoutPending||chatId!==state.activeChatId||getActiveChat()?.canPost===false)return;
+      const poll={question,options,allowMultiple:$('#poll-multi').checked,isAnonymous:$('#poll-anon').checked};
+      const fingerprint=JSON.stringify(poll);
+      if(!pendingOperation||pendingOperation.fingerprint!==fingerprint)pendingOperation={fingerprint,id:globalThis.crypto?.randomUUID?.()||null};
+      const controls=Array.from($('#poll-form').elements);
+      controls.forEach(control=>control.disabled=true);
       try {
         await api(`/api/chats/${chatId}/messages`, {
-          method:'POST',body:{operationId:globalThis.crypto?.randomUUID?.()||null,poll:{question,options,allowMultiple:$('#poll-multi').checked,isAnonymous:$('#poll-anon').checked}},
+          method:'POST',body:{operationId:pendingOperation.id,poll},
         });
         if (isCurrent() && generation===modalGeneration) closeModal();
       } catch(err) { if (isCurrent() && generation===modalGeneration) toast(err.message,'error'); }
-      finally { if (button?.isConnected) button.disabled=false; }
+      finally { if (button?.isConnected) controls.forEach(control=>control.disabled=false); }
     };
   }
 
@@ -2590,14 +2643,22 @@
     openModal('Переслать сообщение', `<div class="list-stack">${targets.map((c) => `
       <button type="button" class="list-row" data-fwd-chat="${c.id}"><span>${escapeHtml(c.title)}</span><span class="muted small">${ico('send', 14)}</span></button>
     `).join('')}</div>`);
-    $$('[data-fwd-chat]').forEach((btn) => {
-      btn.onclick = async () => {
+    const controls=$$('[data-fwd-chat]'),operations=new Map();
+    const isCurrent=capturePrivateState(),generation=modalGeneration;
+    let sending=false;
+    controls.forEach(btn=>{
+      btn.onclick=async()=>{
+        const target=Number(btn.dataset.fwdChat);
+        if(sending||!isCurrent()||logoutPending||generation!==modalGeneration||!state.chats.some(chat=>Number(chat.id)===target&&chat.canPost!==false))return;
+        if(!operations.has(target))operations.set(target,globalThis.crypto?.randomUUID?.()||null);
+        sending=true;controls.forEach(control=>control.disabled=true);
         try {
           await api(`/api/chats/${btn.dataset.fwdChat}/messages`, {
-            method: 'POST', body: { content: msg.content || '[Вложение]', forwardedFrom: msg.sender?.displayName || 'Участник', operationId:globalThis.crypto?.randomUUID?.() || null },
+            method: 'POST', body: { content: msg.content || '[Вложение]', forwardedFrom: msg.sender?.displayName || 'Участник', operationId:operations.get(target) },
           });
-          toast('Сообщение переслано', 'success'); closeModal();
-        } catch (err) { toast(err.message, 'error'); }
+          if(isCurrent()&&generation===modalGeneration){toast('Сообщение переслано','success');closeModal();}
+        } catch(err){if(isCurrent()&&generation===modalGeneration)toast(err.message,'error');}
+        finally{sending=false;if(generation===modalGeneration)controls.forEach(control=>control.disabled=false);}
       };
     });
   }
@@ -3282,6 +3343,7 @@
     stopTypingActivity();
     pickerContexts.clear();
     state.attachmentJobs.clear();
+    state.textOperations.clear();
     state.readReceipts.clear();
     renderAttachmentStatus();
     stopLiveSync();
@@ -3771,6 +3833,10 @@
   }
 
   $('#messages-list').addEventListener('click', async (e) => {
+    const retry=e.target.closest('[data-retry-send]');
+    if(retry){const op=state.textOperations.get(retry.dataset.retrySend);if(op?.row.sendRetryable)await submitTextOperation(op);return;}
+    const dismiss=e.target.closest('[data-dismiss-send]');
+    if(dismiss){dismissTextOperation(dismiss.dataset.dismissSend);return;}
     const attachment=e.target.closest('[data-refresh-attachment]');
     if (attachment) { e.preventDefault(); await downloadFreshAttachment(attachment.dataset.refreshAttachment,attachment); return; }
     const mention = e.target.closest('[data-mention]');

@@ -223,7 +223,8 @@
       if (epoch!==sessionEpoch || sessionIdentity!==userId) return {data:null,error:{code:'42501',message:'Сессия изменилась'}};
       try { result=await sb.rpc(rpcName,args); }
       catch(error) { result={data:null,error:{message:error?.message || 'Ошибка соединения'},status:0}; }
-      if (!result.error && result.data) break;
+      if (result?.data && !result.error) break;
+      if(!result)result={data:null,error:{message:'Нет ответа'},status:0};
       // Only a transport/server error is ambiguous. Never retry a definitive
       // database rejection, and never fall back to an unkeyed INSERT.
       const status=Number(result.status);
@@ -232,7 +233,9 @@
     }
     if (epoch!==sessionEpoch || sessionIdentity!==userId) return {data:null,error:{code:'42501',message:'Сессия изменилась'}};
     if (!result?.data) return {data:null,error:{message:'Нет подтверждения операции'}};
-    return sb.from('messages').select('*').eq('id',result.data).eq('chat_id',chatId).eq('sender_id',userId).maybeSingle();
+    const row=await sb.from('messages').select('*').eq('id',result.data).eq('chat_id',chatId).eq('sender_id',userId).maybeSingle();
+    if(epoch!==sessionEpoch||sessionIdentity!==userId)return {data:null,error:{code:'42501',message:'Сессия изменилась'}};
+    return row;
   }
   function requireCloudResult(result, label) {
     if (!result || result.error) throw Error(label + ': ' + (result?.error?.message || 'Нет ответа облака'));
@@ -1490,7 +1493,7 @@
       }
 
       if (method === 'POST' && (m = pathname.match(/^\/api\/chats\/(\d+)\/messages$/))) {
-        const chatId = Number(m[1]);
+        const chatId = Number(m[1]),sendEpoch=sessionEpoch;
         if (body.poll && body.attachmentId) return jsonRes({error:'Опрос не может содержать вложение'},400);
         const att = body.attachmentId ? takeAttachment(body.attachmentId,chatId,me.id) : null;
         if (body.attachmentId && !att) return jsonRes({ error: 'Вложение не найдено или загружено в другой чат. Загрузите файл ещё раз.' }, 400);
@@ -1553,6 +1556,8 @@
           inserted = result.data;
           error = result.error;
         }
+        const currentSend=()=>sendEpoch===sessionEpoch&&sessionIdentity===me.id;
+        if(!currentSend())return jsonRes({error:'Сессия изменилась'},401);
         if (error || !inserted) {
           console.warn('[Messages] create failed:', error?.message || 'empty response');
           const denied=error?.code==='42501';
@@ -1570,21 +1575,18 @@
             .catch((pushError) => console.warn('[Push] Edge Function call failed:', pushError?.message || pushError));
         }
 
-        if (msgType === 'poll') {
-          const [enriched] = await enrichMessages([inserted], me.id);
-          return jsonRes({ message: enriched }, 201);
-        }
-
-        if (body.replyToId) {
+        if (msgType === 'poll' || body.replyToId) {
           // A committed message is not a failed send merely because optional
           // enrichment or a signed URL request failed.
           try {
             const [full] = await enrichMessages([inserted], me.id);
+            if(!currentSend())return jsonRes({error:'Сессия изменилась'},401);
             if (full) return jsonRes({message:full},201);
           } catch (error) { console.warn('[Messages] reply enrichment deferred'); }
         }
 
-        const insertedAttachmentUrl = inserted.attachment_url ? await signedStorageUrl(inserted.attachment_url).catch(()=>null) : null;
+        const insertedAttachmentUrl = !inserted.deleted_at&&inserted.attachment_url ? await signedStorageUrl(inserted.attachment_url).catch(()=>null) : null;
+        if(!currentSend())return jsonRes({error:'Сессия изменилась'},401);
         const fastMsg = {
           id: inserted.id,
           chatId: inserted.chat_id,
@@ -1597,11 +1599,11 @@
           msgType: inserted.msg_type,
           replyTo: null,
           forwardedFrom: inserted.forwarded_from_name || null,
-          attachment: inserted.attachment_url ? {
+          attachment: inserted.attachment_url && !inserted.deleted_at ? {
             id: inserted.id, name: inserted.attachment_name || 'Файл', mimeType: inserted.attachment_mime || 'application/octet-stream',
             size: inserted.attachment_size || 0, url: insertedAttachmentUrl,
           } : null,
-          voiceDuration: inserted.voice_duration,
+          voiceDuration: inserted.deleted_at ? null : inserted.voice_duration,
           poll: null,
           reactions: [],
           editedAt: inserted.edited_at ? toMs(inserted.edited_at) : null,

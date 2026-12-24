@@ -59,3 +59,10 @@ test('media feature gate defaults disabled',()=>{
  const config=readFileSync(new URL('../config.js',import.meta.url),'utf8');
  assert.match(config,/IDEMPOTENT_MEDIA_SEND:\s*false/);
 });
+
+test('session replacement while reading the committed message discards stale confirmation',async()=>{
+ const {c}=fixture([{data:5,error:null,status:200}]);
+ c.sb.from=()=>({select:()=>({eq(){return this;},maybeSingle:async()=>{c.sessionEpoch++;c.sessionIdentity='bob';return{data:{id:5},error:null};}})});
+ const result=await c.insertTextWithOperation(1,{content:'hello',operationId:key},'alice');
+ assert.equal(result.error.code,'42501');assert.equal(result.data,null);
+});

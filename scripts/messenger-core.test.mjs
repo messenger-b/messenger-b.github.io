@@ -430,3 +430,11 @@ test('incremental polling neither starts nor applies responses to a closed conve
   open=false;release({messages:[{id:11}]});await task;
   assert.equal(c.state.syncCursor,10);assert.equal(c.state.messages.length,1);assert.equal(c.liveMessageSyncInFlight,false);
 });
+
+test('late send acknowledgement cannot resurrect deleted or overwrite edited message',()=>{
+ const c=syncFixture(),pending={id:'tmp_a',pending:true};
+ let result=c.acknowledgeMessage([pending,{id:20,deleted:true,content:'',isRead:true}],pending.id,{id:20,deleted:false,content:'old',isRead:false});
+ assert.equal(result.length,1);assert.equal(result[0].deleted,true);assert.equal(result[0].content,'');
+ result=c.acknowledgeMessage([pending,{id:20,content:'new',editedAt:30,isRead:true,reactions:[{emoji:'x'}]}],pending.id,{id:20,content:'old',editedAt:null,isRead:false,reactions:[]});
+ assert.equal(result[0].content,'new');assert.equal(result[0].isRead,true);assert.equal(result[0].reactions.length,1);
+});
