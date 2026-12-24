@@ -97,6 +97,7 @@
   let pendingNotificationChatId = null;
   let voiceGeneration = 0;
   let voiceStarting = false;
+  let logoutPending = false;
   let voiceCapture = null;
   const pickerContexts = new Map();
 
@@ -1316,6 +1317,7 @@
       } else if (state.messageCache.has(chatId)) {
         state.messageCache.get(chatId).syncCursor = state.syncCursor;
       }
+      if (!unseen.length && follow && state.syncCursor > highWaterId) void markChatRead(chatId,state.syncCursor);
     } catch (error) {
       console.warn('[Live Sync] Не удалось получить новые сообщения:', error?.message || error);
     } finally {
@@ -1606,13 +1608,19 @@
 
   async function markChatRead(chatId, messageId) {
     chatId = Number(chatId); messageId = serverMessageId(messageId);
+    if (Number(state.activeChatId) === chatId && Number.isSafeInteger(state.syncCursor)) messageId = Math.min(messageId,state.syncCursor);
     if (!messageId || !isViewingChat(chatId) || !isNearChatBottom() || !navigator.onLine) return;
     const chat = state.chats.find(row => Number(row.id) === chatId);
     if (!chat) return;
     let receipt = state.readReceipts.get(chatId);
     if (!receipt) { receipt = { acked:0,desired:0,running:false }; state.readReceipts.set(chatId,receipt); }
     receipt.desired = Math.max(receipt.desired,messageId);
-    if (receipt.running || receipt.desired <= receipt.acked) return;
+    if (receipt.desired <= receipt.acked) {
+      const latestId = serverMessageId(chat.lastMessage?.id);
+      if (latestId && latestId <= receipt.acked && chat.unreadCount) { chat.unreadCount=0; renderChatList(); updateNavBadges(); }
+      return;
+    }
+    if (receipt.running) return;
     const isCurrent = capturePrivateState();
     const valid = () => isCurrent() && state.readReceipts.get(chatId) === receipt;
     receipt.running = true;
@@ -1623,7 +1631,7 @@
         if (!valid()) return;
         receipt.acked = target;
         const latest = state.chats.find(row => Number(row.id) === chatId);
-        if (latest && serverMessageId(latest.lastMessage?.id) <= target && latest.unreadCount) {
+        if (latest && serverMessageId(latest.lastMessage?.id) > 0 && serverMessageId(latest.lastMessage?.id) <= target && latest.unreadCount) {
           latest.unreadCount = 0; renderChatList(); updateNavBadges();
         }
       }
@@ -2124,13 +2132,13 @@
   // ==================== FILES & VOICE ====================
   function captureAttachmentContext(isVoice = false) {
     const chat = getActiveChat();
-    if (!chat || !state.user || appLocked || state.searchMode || state.editingMsg || chat.canPost === false || state.activeSection !== 'chats') return null;
+    if (!chat || !state.user || appLocked || logoutPending || state.searchMode || state.editingMsg || chat.canPost === false || state.activeSection !== 'chats') return null;
     const chatId = Number(chat.id);
     const isCurrent = capturePrivateState();
     const replySnapshot = state.replyTo;
     const caption = isVoice ? '' : $('#message-input').value.trim();
     return { chatId, caption, replySnapshot, replyToId: replySnapshot?.id || null,
-      allowed: () => isCurrent() && state.chats.some(row => Number(row.id) === chatId && row.canPost !== false) };
+      allowed: () => isCurrent() && !logoutPending && state.chats.some(row => Number(row.id) === chatId && row.canPost !== false) };
   }
 
   function renderAttachmentStatus() {
@@ -4031,6 +4039,8 @@
   $('#btn-logout').addEventListener('click', async () => {
     const button = $('#btn-logout');
     if (button) button.disabled = true;
+    logoutPending = true;
+    pickerContexts.clear();
     stopVoiceRecording(false);
     stopTypingActivity();
     try {
@@ -4038,6 +4048,7 @@
       sessionStorage.removeItem('mb_pin_unlocked');
       location.reload();
     } catch (err) {
+      logoutPending = false;
       if (button) button.disabled = false;
       toast(err.message || 'Не удалось выйти из аккаунта', 'error');
     }

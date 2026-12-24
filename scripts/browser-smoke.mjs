@@ -70,9 +70,9 @@ const fixture = [
   'function message(id,content,sender=peer,chatId=1){return {id,chatId,senderId:sender.id,sender,content,msgType:"text",createdAt:Date.now(),reactions:[],isRead:false,deleted:false,pending:false};}',
   'const stress=new URLSearchParams(location.search).has("stress");',
   'let messages=stress?Array.from({length:125},(_,i)=>message(i+1,"История "+(i+1),i%2?user:peer)): [message(1,"Тестовое сообщение")], next=stress?126:2;',
-  'let listener=null, plans=[], reactionGate=null, releaseReaction=null, stats={posts:0,reads:[],after:[],before:[],reactions:0,edits:0,deletes:0};',
+  'let listener=null, plans=[], reactionGate=null, releaseReaction=null, uploadGate=null, releaseUpload=null, uploads=new Map(), uploadSeq=0, stats={posts:0,reads:[],after:[],before:[],reactions:0,edits:0,deletes:0,uploads:[],attachments:[]};',
   'function deliver(item){listener?.("message:new",{chatId:item.chatId,message:structuredClone(item)});}',
-  'window.__fixture={stats,holdReaction:()=>{reactionGate=new Promise(r=>releaseReaction=r);},releaseReaction:()=>{releaseReaction?.();reactionGate=null;releaseReaction=null;},plan:(...items)=>plans.push(...items),append:(count)=>{const added=Array.from({length:count},(_,i)=>message(next++,"Пропущенное "+(i+1)));messages.push(...added);deliver(added.at(-1));return added.map(x=>x.id);},emit:id=>{const m=messages.find(x=>x.id===id);if(m)deliver(m);},removeChat:id=>{chats=chats.filter(x=>x.id!==id);},offline:value=>{Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>!value});window.dispatchEvent(new Event(value?"offline":"online"));}};',
+  'window.__fixture={stats,holdUpload:()=>{uploadGate=new Promise(r=>releaseUpload=r);},releaseUpload:()=>{releaseUpload?.();uploadGate=null;releaseUpload=null;},holdReaction:()=>{reactionGate=new Promise(r=>releaseReaction=r);},releaseReaction:()=>{releaseReaction?.();reactionGate=null;releaseReaction=null;},plan:(...items)=>plans.push(...items),append:(count)=>{const added=Array.from({length:count},(_,i)=>message(next++,"Пропущенное "+(i+1)));messages.push(...added);deliver(added.at(-1));return added.map(x=>x.id);},emit:id=>{const m=messages.find(x=>x.id===id);if(m)deliver(m);},removeChat:id=>{chats=chats.filter(x=>x.id!==id);},offline:value=>{Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>!value});window.dispatchEvent(new Event(value?"offline":"online"));}};',
   'const native=window.fetch.bind(window);',
   'const pairChannel=pair?new BroadcastChannel("mb-fixture-pair"):null;',
   'let dropRealtime=false;',
@@ -101,9 +101,10 @@ const fixture = [
   ' if(path==="/api/settings"&&method==="PATCH"){settings={...settings,...body};return out({settings});}',
   ' if(/^\\/api\\/chats\\/\\d+\\/members$/.test(path))return out({members:[user,peer]});',
   ' if(/^\\/api\\/chats\\/\\d+\\/read$/.test(path)){stats.reads.push({chatId:Number(path.split("/")[3]),messageId:body.messageId});return out({ok:true});}',
+  ' if(/^\\/api\\/chats\\/\\d+\\/upload$/.test(path)&&method==="POST"){const chatId=Number(path.split("/")[3]),file=opts.body.get("file"),id="fixture-file-"+(++uploadSeq);const attachment={id,name:file.name,mimeType:file.type||"application/octet-stream",size:file.size,url:location.origin+"/icons/icon.svg"};uploads.set(id,{attachment,chatId});stats.uploads.push({chatId,name:file.name});if(uploadGate)await uploadGate;return out({attachment},201);}',
   ' if(/^\\/api\\/chats\\/\\d+\\/messages$/.test(path)){',
   '  const id=Number(path.split("/")[3]);',
-  '  if(method==="POST"){stats.posts++;const plan=plans.shift()||{};if(plan.fail){await new Promise(r=>setTimeout(r,plan.delay||0));return out({error:"Синтетический отказ сети"},503);}const item=message(next++,body.content,user,id);if(body.replyToId){const reply=messages.find(x=>x.id===body.replyToId);if(reply)item.replyTo={id:reply.id,senderName:reply.sender.displayName,content:reply.content,msgType:reply.msgType};}messages.push(item);if(plan.emit)deliver(item);await new Promise(r=>setTimeout(r,plan.delay||0));return out({message:item},201);}',
+  '  if(method==="POST"){stats.posts++;const plan=plans.shift()||{};if(plan.fail){await new Promise(r=>setTimeout(r,plan.delay||0));return out({error:"Синтетический отказ сети"},503);}const item=message(next++,body.content,user,id);if(body.attachmentId){const up=uploads.get(body.attachmentId);if(!up||up.chatId!==id)return out({error:"Invalid attachment"},400);uploads.delete(body.attachmentId);item.attachment=up.attachment;item.msgType=body.msgType||"file";item.voiceDuration=body.voiceDuration;stats.attachments.push({chatId:id,name:up.attachment.name,content:body.content,replyToId:body.replyToId});}if(body.replyToId){const reply=messages.find(x=>x.id===body.replyToId);if(reply)item.replyTo={id:reply.id,senderName:reply.sender.displayName,content:reply.content,msgType:reply.msgType};}messages.push(item);if(plan.emit)deliver(item);await new Promise(r=>setTimeout(r,plan.delay||0));return out({message:item},201);}',
   '  const limit=Number(url.searchParams.get("limit"))||40;let rows=messages.filter(m=>m.chatId===id).sort((a,b)=>a.id-b.id);',
   '  if(url.searchParams.has("after")){const after=Number(url.searchParams.get("after"));stats.after.push(after);rows=rows.filter(m=>m.id>after);return out({messages:rows.slice(0,limit),hasMore:false});}',
   '  if(url.searchParams.has("before")){const before=Number(url.searchParams.get("before"));stats.before.push(before);rows=rows.filter(m=>m.id<before);}',
@@ -334,6 +335,44 @@ try{
     await sleep(60);
     await check('document.documentElement.scrollWidth<=document.documentElement.clientWidth+1','no horizontal page overflow at '+width+'px');
   }
+  // Media journey: actual File objects, file input change, and delayed local API.
+  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+  await call('Page.navigate',{url:origin+'/?media=1'});
+  await wait('document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")','media journey ready');
+  await fill('#message-input','Подпись к файлам');
+  await click('[data-quick-reply="1"]');
+  await ev('document.querySelector("#media-upload-input").click=()=>{};window.__fixture.holdUpload();true');
+  await click('#btn-attach-media');
+  // Simulate file selection without exposing the runner filesystem.
+  await ev('(()=>{const dt=new DataTransfer();dt.items.add(new File(["one"],"first.txt",{type:"text/plain"}));dt.items.add(new File(["two"],"second.txt",{type:"text/plain"}));const input=document.querySelector("#media-upload-input");input.files=dt.files;input.dispatchEvent(new Event("change",{bubbles:true}));return true;})()');
+  await wait('window.__fixture.stats.uploads.length===1','first attachment upload held');
+  await check('!document.querySelector("#attachment-status").classList.contains("hidden")&&document.querySelector("#attachment-status").textContent.includes("1 из 2")&&document.querySelector("#btn-attach-file").disabled','attachment progress and busy control');
+  await click('.chat-item[data-chat-id="2"]');
+  await fill('#message-input','Независимый черновик второго чата');
+  await ev('window.__fixture.releaseUpload();true');
+  await wait('window.__fixture.stats.attachments.length===2','both attachment posts completed');
+  await check('window.__fixture.stats.attachments.every(x=>x.chatId===1)&&window.__fixture.stats.uploads.every(x=>x.chatId===1)','attachment batch retains original chat after navigation');
+  await check('window.__fixture.stats.attachments[0].content==="Подпись к файлам"&&window.__fixture.stats.attachments[0].replyToId===1&&window.__fixture.stats.attachments[1].content===""&&window.__fixture.stats.attachments[1].replyToId===null','first attachment alone carries caption and reply');
+  await check('document.querySelector("#message-input").value==="Независимый черновик второго чата"','attachment completion never clears other chat draft');
+  await click('.chat-item[data-chat-id="1"]');
+  await wait('document.querySelectorAll(".msg-file-card").length===2','attachment cards appear in source conversation');
+  await check('document.querySelector("#attachment-status").classList.contains("hidden")&&document.querySelector("#message-input").value===""','attachment progress ends and consumed caption clears');
+  // The actual browser runs the client, while permission/recorder are controlled
+  // so cancellation races do not depend on host audio hardware.
+  await ev('(()=>{window.__micStops=0;window.__micResolve=null;Object.defineProperty(navigator,"mediaDevices",{configurable:true,value:{getUserMedia:()=>new Promise(r=>window.__micResolve=r)}});window.MediaRecorder=class{static isTypeSupported(){return true;}constructor(){window.__recorders=(window.__recorders||0)+1;this.state="inactive";}start(){this.state="recording";}stop(){this.state="inactive";this.onstop?.();}};return true;})()');
+  await click('#btn-voice-record');
+  await wait('typeof window.__micResolve==="function"','microphone permission pending');
+  await click('.chat-item[data-chat-id="2"]');
+  await ev('window.__micResolve({getTracks:()=>[{stop(){window.__micStops++;}}]});true');
+  await wait('window.__micStops===1','late microphone stream released');
+  await check('!window.__recorders&&document.querySelector("#voice-recording-bar").classList.contains("hidden")','late permission cannot start recording in another chat');
+  await fill('#message-input','');
+  await click('#btn-voice-record');
+  await ev('window.__micResolve({getTracks:()=>[{stop(){window.__micStops++;}}]});true');
+  await wait('window.__recorders===1&&!document.querySelector("#voice-recording-bar").classList.contains("hidden")','voice recorder starts on active chat');
+  await click('.rail-btn[data-section=homework]');
+  await wait('window.__micStops>=2&&document.querySelector("#voice-recording-bar").classList.contains("hidden")','navigation cancels microphone recording');
+  await check('window.__fixture.stats.attachments.length===2','cancelled voice recording sends no attachment');
   // Two actual browser pages with distinct app accounts, a single local HTTP
   // backend, and a synthetic broadcast transport. No production credentials.
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});

@@ -319,7 +319,7 @@ test('attachment queue uses its captured chat, and a delayed response cannot era
   const start=app.indexOf('  function captureAttachmentContext('),end=app.indexOf('  async function startVoiceRecording(',start);
   const input={value:'caption'},calls=[],uploads=[];
   const state={activeChatId:1,activeSection:'chats',user:{id:'alice'},chats:[{id:1},{id:2}],drafts:{1:'caption',2:'different'},replyTo:{id:5},attachmentJobs:new Map(),messageCache:new Map(),messages:[]};
-  const c={state,appLocked:false,getActiveChat:()=>state.chats.find(x=>x.id===state.activeChatId),capturePrivateState:()=>()=>true,$:()=>input,FormData,File,navigator:{onLine:true},saveDrafts(){},updateComposerContext(){},autoResizeTextarea(){},toggleSendVoiceButton(){},renderMessages(){},toast(){},loadChats:async()=>{},mergeMessageRows:(a,b)=>a.concat(b),api:async(url,opts)=>{
+  const c={state,appLocked:false,logoutPending:false,getActiveChat:()=>state.chats.find(x=>x.id===state.activeChatId),capturePrivateState:()=>()=>true,$:()=>input,FormData,File,navigator:{onLine:true},saveDrafts(){},updateComposerContext(){},autoResizeTextarea(){},toggleSendVoiceButton(){},renderMessages(){},toast(){},loadChats:async()=>{},mergeMessageRows:(a,b)=>a.concat(b),api:async(url,opts)=>{
     calls.push({url,body:opts.body});
     if(url.endsWith('/upload'))return new Promise(resolve=>uploads.push(resolve));
     return {message:{id:calls.length}};
@@ -368,4 +368,41 @@ test('a failed read receipt remains retryable and does not erase unread state',a
   vm.runInNewContext(app.slice(start,end),c);
   await c.markChatRead(1,10);assert.equal(chat.unreadCount,1);
   await c.markChatRead(1,10);assert.equal(chat.unreadCount,0);assert.equal(calls,2);
+});
+
+test('read acknowledgement cannot overtake the confirmed incremental cursor',async()=>{
+  const start=app.indexOf('  async function markChatRead('),end=app.indexOf("  window.addEventListener('focus'",start);
+  const chat={id:1,lastMessage:{id:99},unreadCount:2},sent=[];
+  const c={state:{activeChatId:1,syncCursor:12,chats:[chat],readReceipts:new Map()},serverMessageId:v=>Number(v)||0,isViewingChat:()=>true,isNearChatBottom:()=>true,navigator:{onLine:true},capturePrivateState:()=>()=>true,renderChatList(){},updateNavBadges(){},api:async(_,opts)=>{sent.push(opts.body.messageId);return{};}};
+  vm.runInNewContext(app.slice(start,end),c);
+  await c.markChatRead(1,99);assert.deepEqual(sent,[12]);assert.equal(chat.unreadCount,2);
+  c.state.syncCursor=99;await c.markChatRead(1,99);assert.deepEqual(sent,[12,99]);assert.equal(chat.unreadCount,0);
+});
+test('late microphone permission after chat navigation stops the acquired stream',async()=>{
+  const start=app.indexOf('  async function startVoiceRecording('),end=app.indexOf('  function handleVoicePlayerClick(',start);
+  let release,stopped=0,recorders=0;
+  const node={disabled:false,classList:{add(){},remove(){}}};
+  const c={voiceStarting:false,voiceCapture:null,voiceGeneration:0,state:{activeChatId:1,attachmentJobs:new Map()},captureAttachmentContext:()=>({chatId:1,allowed:()=>true}),$:()=>node,navigator:{mediaDevices:{getUserMedia:()=>new Promise(r=>release=r)}},MediaRecorder:class{constructor(){recorders++;}},toast(){},clearInterval(){},broadcastActivity(){}};
+  vm.runInNewContext(app.slice(start,end),c);
+  const task=c.startVoiceRecording();
+  assert.equal(c.voiceStarting,true);c.stopVoiceRecording(false);c.state.activeChatId=2;
+  release({getTracks:()=>[{stop(){stopped++;}}]});
+  await task;assert.equal(stopped,1);assert.equal(recorders,0);assert.equal(c.voiceStarting,false);
+});
+test('cancel recording stops tracks immediately and never sends from delayed onstop',()=>{
+  const start=app.indexOf('  function stopVoiceRecording('),end=app.indexOf('  function handleVoicePlayerClick(',start);
+  let stopped=0,sent=0;
+  const node={disabled:false,classList:{add(){},remove(){}}},rec={state:'recording',stop(){this.state='inactive';}};
+  const c={voiceGeneration:1,voiceStarting:false,voiceCapture:{rec,stream:{getTracks:()=>[{stop(){stopped++;}}]},context:{chatId:1,allowed:()=>true},chunks:[new Blob(['audio'])],startedAt:Date.now(),timer:1},$:()=>node,clearInterval(){},broadcastActivity(){},File,uploadAndSendFiles(){sent++;}};
+  vm.runInNewContext(app.slice(start,end),c);
+  c.stopVoiceRecording(false);assert.equal(c.voiceCapture,null);assert.equal(stopped,1);
+  rec.onstop();assert.equal(sent,0);assert.equal(stopped,2);
+});
+test('completed upload preserves a newer caption in the same chat and a newer reply context',()=>{
+  const start=app.indexOf('  function finishAttachmentCaption('),end=app.indexOf('  async function uploadAttachment(',start);
+  const input={value:'new caption'},state={activeChatId:1,drafts:{1:'new caption'},replyTo:{id:9}};
+  const c={state,$:()=>input,saveDrafts(){},updateComposerContext(){},autoResizeTextarea(){},toggleSendVoiceButton(){}};
+  vm.runInNewContext(app.slice(start,end),c);
+  c.finishAttachmentCaption({chatId:1,caption:'old caption',replySnapshot:{id:1},allowed:()=>true});
+  assert.equal(input.value,'new caption');assert.equal(state.drafts[1],'new caption');assert.equal(state.replyTo.id,9);
 });
