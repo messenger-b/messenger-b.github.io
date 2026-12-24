@@ -135,12 +135,16 @@
     }
   });
 
+  function validStoragePath(path) {
+    return /^(avatars|chat_\d+)\//.test(path) && !/[\\\\\x00-\x1f\x7f]/.test(path) &&
+      path.split('/').every(part=>part && part!=='.' && part!=='..');
+  }
   function storageObjectPath(value) {
     const raw = String(value || '').trim();
     if (!raw) return null;
     if (!/^https?:\/\//i.test(raw)) {
       const path = raw.replace(/^\/+/, '');
-      return /^(avatars|chat_\d+)\//.test(path) ? path : null;
+      return validStoragePath(path) ? path : null;
     }
     try {
       const url = new URL(raw);
@@ -151,10 +155,10 @@
         '/storage/v1/object/sign/messenger-files/',
         '/storage/v1/object/authenticated/messenger-files/',
       ];
-      const marker = markers.find((item) => url.pathname.includes(item));
+      const marker = markers.find((item) => url.pathname.startsWith(item));
       if (!marker) return null;
       const path = decodeURIComponent(url.pathname.slice(url.pathname.indexOf(marker) + marker.length));
-      return /^(avatars|chat_\d+)\//.test(path) ? path : null;
+      return validStoragePath(path) ? path : null;
     } catch { return null; }
   }
 
@@ -329,10 +333,9 @@
     const stamp = Number.isFinite(rawStamp) && rawStamp > 0 ? rawStamp : null;
     const age = stamp === null ? Infinity : Date.now() - stamp;
     const recentlySeen = age >= 0 && age < 18_000;
-    const isOnlineNow = lastSeenVisible && (
-      onlinePresenceIds.has(p.id)
-      || (!offlinePresenceIds.has(p.id) && recentlySeen)
-    );
+    // Presence is derived from the server-authorized visibility RPC, not
+    // self-asserted public-channel identity keys.
+    const isOnlineNow = lastSeenVisible && recentlySeen;
     const className = p.className || p.class_name || (cmap && cmap.get(p.class_id)) || p.classes?.name || '7Б';
     const rel = cachedFriendships.get(p.id) || null;
     return {
@@ -683,17 +686,12 @@
   }
 
   window.__cloudSendActivity = (chatId, action) => {
-    if (!realtimeChannel || !cachedProfile || !chatId) return;
-    realtimeChannel.send({
-      type: 'broadcast',
-      event: 'activity',
-      payload: {
-        chatId,
-        userId: cachedProfile.id,
-        displayName: cachedProfile.display_name,
-        action,
-      },
-    }).catch(() => {});
+    if (window.MESSENGER_B_CONFIG?.AUTHENTICATED_ACTIVITY !== true || !cachedProfile ||
+        !Number.isSafeInteger(Number(chatId)) || Number(chatId)<=0 ||
+        !['typing','voice','stop'].includes(action)) return;
+    // The database derives identity from auth.uid(); there is no userId payload.
+    Promise.resolve(sb.rpc('mb_set_activity',{p_chat_id:Number(chatId),p_action:action}))
+      .catch(()=>{});
   };
 
   // Invalidate the previous generation synchronously, then serialize channel
@@ -746,8 +744,9 @@
       return;
     }
     const myId = me.id;
-    const channel = sb.channel('messenger-b-live-v9', {
-      config: { presence: { key: myId }, broadcast: { self: false } },
+    const privateData = window.MESSENGER_B_CONFIG?.PRIVATE_DATA_CHANNEL === true;
+    const channel = sb.channel(privateData ? 'mb-data:'+myId : 'messenger-b-data-v1', {
+      config: { private:privateData },
     });
     realtimeChannel = channel;
     const isCurrent = () => generation === realtimeGeneration && realtimeChannel === channel;
@@ -781,38 +780,15 @@
         });
       },
     };
+    if (window.MESSENGER_B_CONFIG?.AUTHENTICATED_ACTIVITY === true) {
+      scoped.on('postgres_changes',{event:'*',schema:'public',table:'mb_chat_activity'},({new:row})=>{
+        if (!row?.user_id || row.user_id===myId || !['typing','voice','stop'].includes(row.action)) return;
+        const remaining=new Date(row.expires_at).getTime()-Date.now();
+        if (!Number.isFinite(remaining) || remaining<=0 || remaining>10000) return;
+        emit('activity:update',{chatId:Number(row.chat_id),userId:row.user_id,action:row.action,ttl:Math.min(4200,remaining)});
+      });
+    }
     scoped
-      .on('presence', { event: 'sync' }, () => {
-        if (!isCurrent()) return;
-        const stateObj = channel.presenceState();
-        const nextOnlineIds = new Set(Object.keys(stateObj || {}));
-        for (const id of onlinePresenceIds) if (!nextOnlineIds.has(id)) offlinePresenceIds.add(id);
-        for (const id of nextOnlineIds) offlinePresenceIds.delete(id);
-        presenceReady = true;
-        onlinePresenceIds = nextOnlineIds;
-        emit('presence:sync', { onlineIds: Array.from(onlinePresenceIds) });
-      })
-      .on('presence', { event: 'leave' }, ({ key }) => {
-        if (!isCurrent()) return;
-        if (key) {
-          onlinePresenceIds.delete(key);
-          offlinePresenceIds.add(key);
-          emit('presence:update', { userId: key, online: false, lastSeen: Date.now() });
-        }
-      })
-      .on('presence', { event: 'join' }, ({ key }) => {
-        if (!isCurrent()) return;
-        if (key) {
-          offlinePresenceIds.delete(key);
-          onlinePresenceIds.add(key);
-          emit('presence:update', { userId: key, online: true, lastSeen: Date.now() });
-        }
-      })
-      .on('broadcast', { event: 'activity' }, ({ payload }) => {
-        if (!isCurrent()) return;
-        if (!payload || !payload.chatId || payload.userId === myId) return;
-        emit('activity:update', payload);
-      })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, async (payload) => {
         if (!isCurrent()) return;
         const cur = await getCurrentProfile();
@@ -873,36 +849,34 @@
         if (!isCurrent()) return;
         if (status === 'SUBSCRIBED') {
           onBanner(false);
-          if (me?.id) {
-            await channel.track({ userId: me.id, onlineAt: Date.now() }).catch(() => {});
+          if (document.visibilityState==='visible') {
+            Promise.resolve(sb.from('profiles').update({last_seen:new Date().toISOString()}).eq('id',myId)).catch(()=>{});
           }
         } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           presenceReady = false;
           onlinePresenceIds.clear();
           offlinePresenceIds.clear();
-          emit('presence:sync', { onlineIds: [] });
           onBanner(true, 'Переподключение к облаку...');
         }
       });
 
     const markOfflineNow = () => {
       if (!isCurrent()) return;
-      Promise.resolve(channel.untrack()).catch(() => {});
-      sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', myId).then(() => {});
+      // last_seen is not forced to "offline": another tab may still be active.
     };
     window.__mbPageHide = markOfflineNow;
     window.addEventListener('pagehide', markOfflineNow);
 
     window.__mbVisChange = () => {
       if (isCurrent() && document.visibilityState === 'visible') {
-        channel.track({ userId: myId, onlineAt: Date.now() }).catch(() => {});
+        Promise.resolve(sb.from('profiles').update({last_seen:new Date().toISOString()}).eq('id',myId)).catch(()=>{});
       }
     };
     document.addEventListener('visibilitychange', window.__mbVisChange);
 
     window.__mbPresenceHeartbeat = setInterval(() => {
-      if (isCurrent() && document.visibilityState !== 'prerender') {
-        sb.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', myId).then(() => {});
+      if (isCurrent() && document.visibilityState === 'visible') {
+        Promise.resolve(sb.from('profiles').update({last_seen:new Date().toISOString()}).eq('id',myId)).catch(()=>{});
       }
     }, 12_000);
   };
@@ -1490,8 +1464,7 @@
         const { error } = await sb.storage.from('messenger-files').upload(pathKey, file, { upsert: false, contentType: file.type || 'application/octet-stream', cacheControl: '300' });
         if (error) return jsonRes({ error: error.message }, 400);
         if (uploadEpoch !== sessionEpoch || me.id !== sessionIdentity) return jsonRes({error:'Сессия изменилась'},401);
-        const signedUrl = await signedStorageUrl(pathKey);
-        if (!signedUrl) return jsonRes({ error: 'Файл загружен, но временная ссылка не создана' }, 500);
+        const signedUrl = await signedStorageUrl(pathKey).catch(()=>null);
         const att = { id: pathKey, name: file.name, mimeType: file.type || 'application/octet-stream', size: file.size, url: signedUrl };
         if (!rememberAttachment(att,m[1],me.id,uploadEpoch)) return jsonRes({error:'Сессия изменилась'},401);
         return jsonRes({ attachment: att }, 201);
@@ -1604,6 +1577,21 @@
           createdAt: toMs(inserted.created_at),
         };
         return jsonRes({ message: fastMsg }, 201);
+      }
+
+      if (method === 'GET' && (m = pathname.match(/^\/api\/messages\/(\d+)\/attachment$/))) {
+        const epoch=sessionEpoch;
+        const result=await sb.from('messages').select('id,chat_id,attachment_url,attachment_name,deleted_at').eq('id',Number(m[1])).maybeSingle();
+        if (result.error) return jsonRes({error:'Не удалось проверить доступ к вложению'},503);
+        const row=result.data;
+        if (!row || row.deleted_at || !row.attachment_url) return jsonRes({error:'Вложение недоступно'},404);
+        const path=storageObjectPath(row.attachment_url);
+        if (!path || !path.startsWith('chat_'+row.chat_id+'/')) return jsonRes({error:'Некорректный путь вложения'},404);
+        if (epoch!==sessionEpoch || sessionIdentity!==me.id) return jsonRes({error:'Сессия изменилась'},401);
+        const signed=await sb.storage.from('messenger-files').createSignedUrl(path,300);
+        if (epoch!==sessionEpoch || sessionIdentity!==me.id) return jsonRes({error:'Сессия изменилась'},401);
+        if (signed.error || !signed.data?.signedUrl) return jsonRes({error:'Не удалось получить временную ссылку'},403);
+        return jsonRes({url:signed.data.signedUrl,name:row.attachment_name||'Файл'});
       }
 
       if (method === 'PATCH' && (m = pathname.match(/^\/api\/messages\/(\d+)$/))) {

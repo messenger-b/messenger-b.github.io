@@ -3,6 +3,9 @@
 window.MESSENGER_B_CONFIG = {
   // Enable only after send_text_once is deployed and verified against hosted RLS.
   IDEMPOTENT_TEXT_SEND: false,
+  // Public Broadcast/Presence are retired. Enable only after the reviewed backend is deployed.
+  AUTHENTICATED_ACTIVITY: false,
+  PRIVATE_DATA_CHANNEL: false,
   SUPABASE_URL: 'https://snpdhynodoetuknfvpob.supabase.co',
   SUPABASE_ANON_KEY: 'sb_publishable_Y3ATQFAJIJEOgm2n2RRfWA_YXOGzg7R',
   // Публичный VAPID-ключ для подписки браузера. Приватный ключ сюда НЕ добавлять.

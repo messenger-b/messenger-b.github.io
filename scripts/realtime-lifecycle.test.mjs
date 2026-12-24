@@ -66,7 +66,8 @@ test('overlapping profile lookups create only the latest realtime channel', asyn
   second.resolve({ id: 'bob' }); await b;
   first.resolve({ id: 'alice' }); await a;
   assert.equal(f.channels.length, 1);
-  assert.equal(f.channels[0].config.config.presence.key, 'bob');
+  assert.equal(f.channels[0].topic, 'messenger-b-data-v1');
+  assert.equal(f.channels[0].config.config.private,false);
 });
 
 test('disconnect invalidates an unfinished connect before it can create a channel', async () => {
@@ -87,7 +88,7 @@ test('concurrent reconnects wait for the removal of the previous channel', async
   assert.equal(f.channels.length, 1);
   assert.equal(f.removed[0], old);
   old.status('CLOSED');
-  old.handlers.get('presence::join')({ key: 'stale' });
+  old.handlers.get('postgres_changes:chat_members:INSERT')({});
   assert.equal(f.events.length, 0);
   assert.equal(f.banners.length, 0);
   release.resolve(); await Promise.all([a,b]);
@@ -98,7 +99,7 @@ test('concurrent reconnects wait for the removal of the previous channel', async
   await tick();
   assert.equal(f.banners.length, 1);
   assert.equal(f.banners[0][0], false);
-  assert.equal(f.channels[1].tracks.length, 1);
+  assert.equal(f.channels[1].tracks.length, 0);
 });
 
 test('late message enrichment after disconnect cannot emit data', async () => {
@@ -135,4 +136,12 @@ test('no authenticated profile means no anonymous realtime subscription', async 
   await f.connect();
   assert.equal(f.channels.length, 0);
   assert.equal(f.banners[0][0], true);
+});
+
+test('untrusted public presence and broadcast are not subscribed or tracked',async()=>{
+ const f=fixture();await f.connect();
+ const ch=f.channels[0];ch.status('SUBSCRIBED');await tick();
+ assert.equal([...ch.handlers.keys()].some(k=>k.startsWith('presence:')||k.startsWith('broadcast:')),false);
+ assert.equal(ch.tracks.length,0);
+ assert.equal(ch.handlers.has('postgres_changes:messages:INSERT'),true);
 });
