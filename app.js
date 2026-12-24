@@ -763,7 +763,7 @@
   }
 
   window.addEventListener('offline', () => setConnectionBanner(true, 'Нет интернет-соединения. Черновики сохранены локально.'));
-  window.addEventListener('online', () => { setConnectionBanner(true, 'Сеть восстановлена...'); connectRealtime(); });
+  window.addEventListener('online', () => { setConnectionBanner(true, 'Сеть восстановлена...'); connectRealtime(); void pollLiveState(); void pollNewChatMessages(); });
 
   function getActivityText(chatId) {
     const map = state.activityMap.get(chatId);
@@ -1246,9 +1246,14 @@
     updateNavBadges();
   }
 
+  function canPollActiveChat() {
+    return Boolean(state.user && !appLocked && state.activeChatId && state.activeSection === 'chats' &&
+      !state.searchMode && (!window.matchMedia('(max-width: 820px)').matches || $('#app-shell').classList.contains('in-mobile-chat')));
+  }
+
   async function pollActiveChatChanges() {
     const chatId = Number(state.activeChatId);
-    if (!chatId || state.activeSection !== 'chats' || state.searchMode) return;
+    if (!canPollActiveChat()) return;
     const requestToken = state.chatOpenToken;
     const isCurrent = capturePrivateState();
     const generation = messageLoadGeneration;
@@ -1259,7 +1264,7 @@
       : true;
 
     const data = await api('/api/chats/' + chatId + '/messages?limit=40');
-    if (!isCurrent() || state.searchMode || generation !== messageLoadGeneration || Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
+    if (!isCurrent() || !canPollActiveChat() || generation !== messageLoadGeneration || Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
 
     const incoming = data.messages || [];
     const knownIds = new Set(state.messages.map((message) => String(message.id)));
@@ -1289,8 +1294,7 @@
 
   // One-second incremental fetch: request only new IDs, never the full message history.
   async function pollNewChatMessages() {
-    if (!state.user || appLocked || !state.chatMessagesReady || !state.activeChatId
-      || state.activeSection !== 'chats' || state.searchMode
+    if (!canPollActiveChat() || !state.chatMessagesReady
       || liveMessageSyncInFlight || !navigator.onLine || document.visibilityState !== 'visible') return;
 
     const chatId = Number(state.activeChatId);
@@ -1303,7 +1307,7 @@
     liveMessageSyncInFlight = true;
     try {
       const data = await api('/api/chats/' + chatId + '/messages?after=' + highWaterId + '&limit=30');
-      if (!isCurrent() || state.searchMode || generation !== messageLoadGeneration || Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
+      if (!isCurrent() || !canPollActiveChat() || generation !== messageLoadGeneration || Number(state.activeChatId) !== chatId || requestToken !== state.chatOpenToken) return;
       const incoming = data.messages || [];
       const follow = isViewingChat(chatId) && isNearChatBottom();
       const known = new Set(state.messages.map(item => String(item.id)));
@@ -1331,7 +1335,7 @@
     const isCurrent = capturePrivateState();
     try {
       const tasks = [pollUsersSnapshot(), pollChatSummaries()];
-      if (state.activeChatId && state.activeSection === 'chats') tasks.push(pollActiveChatChanges());
+      if (canPollActiveChat()) tasks.push(pollActiveChatChanges());
       if (state.activeSection === 'widgets') tasks.push(loadFriends());
       if (state.activeSection === 'schedule') tasks.push(loadSchedule());
       if (state.activeSection === 'homework') tasks.push(loadHomework());

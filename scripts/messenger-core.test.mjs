@@ -238,7 +238,7 @@ test('merge invariant across 100 deterministic shuffled streams and repeated del
 });
 test('incremental recovery advances only the server response cursor, not the largest realtime ID',async()=>{
   const c=syncFixture(),start=app.indexOf('  async function pollNewChatMessages('),end=app.indexOf('  async function pollLiveState(',start);
-  Object.assign(c,{state:{user:{id:'u'},chatMessagesReady:true,activeChatId:2,activeSection:'chats',searchMode:false,chatOpenToken:1,syncCursor:10,messages:[{id:10},{id:100}],messageCache:new Map()},appLocked:false,liveMessageSyncInFlight:false,navigator:{onLine:true},document:{visibilityState:'visible'},capturePrivateState:()=>()=>true,messageLoadGeneration:1,isViewingChat:()=>false,isNearChatBottom:()=>false,renderChatList(){},updateNavBadges(){},renderMessages(){},console});
+  Object.assign(c,{state:{user:{id:'u'},chatMessagesReady:true,activeChatId:2,activeSection:'chats',searchMode:false,chatOpenToken:1,syncCursor:10,messages:[{id:10},{id:100}],messageCache:new Map()},appLocked:false,liveMessageSyncInFlight:false,navigator:{onLine:true},document:{visibilityState:'visible'},capturePrivateState:()=>()=>true,messageLoadGeneration:1,canPollActiveChat:()=>true,isViewingChat:()=>false,isNearChatBottom:()=>false,renderChatList(){},updateNavBadges(){},renderMessages(){},console});
   let url;c.api=async u=>{url=u;return{messages:[{id:11},{id:12}]};};
   c.applyIncomingBatch=(_,rows)=>{c.state.messages=c.mergeMessageRows(c.state.messages,rows);};
   vm.runInNewContext(app.slice(start,end),c);
@@ -405,4 +405,27 @@ test('completed upload preserves a newer caption in the same chat and a newer re
   vm.runInNewContext(app.slice(start,end),c);
   c.finishAttachmentCaption({chatId:1,caption:'old caption',replySnapshot:{id:1},allowed:()=>true});
   assert.equal(input.value,'new caption');assert.equal(state.drafts[1],'new caption');assert.equal(state.replyTo.id,9);
+});
+
+test('active chat polling is suspended on the mobile list, search and other sections',()=>{
+  const start=app.indexOf('  function canPollActiveChat('),end=app.indexOf('  async function pollActiveChatChanges(',start);
+  let mobile=true,open=true;
+  const c={state:{user:{id:'u'},activeChatId:2,activeSection:'chats',searchMode:false},appLocked:false,window:{matchMedia:()=>({matches:mobile})},$:()=>({classList:{contains:()=>open}})};
+  vm.runInNewContext(app.slice(start,end),c);
+  assert.equal(c.canPollActiveChat(),true);
+  open=false;assert.equal(c.canPollActiveChat(),false);
+  mobile=false;assert.equal(c.canPollActiveChat(),true);
+  c.state.activeSection='homework';assert.equal(c.canPollActiveChat(),false);
+  c.state.activeSection='chats';c.state.searchMode=true;assert.equal(c.canPollActiveChat(),false);
+  c.state.searchMode=false;c.appLocked=true;assert.equal(c.canPollActiveChat(),false);
+});
+test('incremental polling neither starts nor applies responses to a closed conversation pane',async()=>{
+  const c=syncFixture(),start=app.indexOf('  async function pollNewChatMessages('),end=app.indexOf('  async function pollLiveState(',start);
+  let open=false,calls=0,release;
+  Object.assign(c,{state:{user:{id:'u'},chatMessagesReady:true,activeChatId:2,activeSection:'chats',searchMode:false,chatOpenToken:1,syncCursor:10,messages:[{id:10}],messageCache:new Map()},appLocked:false,liveMessageSyncInFlight:false,navigator:{onLine:true},document:{visibilityState:'visible'},capturePrivateState:()=>()=>true,messageLoadGeneration:1,canPollActiveChat:()=>open,console,api:()=>{calls++;return new Promise(r=>release=r);}});
+  vm.runInNewContext(app.slice(start,end),c);
+  await c.pollNewChatMessages();assert.equal(calls,0);
+  open=true;const task=c.pollNewChatMessages();assert.equal(calls,1);
+  open=false;release({messages:[{id:11}]});await task;
+  assert.equal(c.state.syncCursor,10);assert.equal(c.state.messages.length,1);assert.equal(c.liveMessageSyncInFlight,false);
 });

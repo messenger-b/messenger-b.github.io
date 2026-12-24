@@ -70,7 +70,7 @@ const fixture = [
   'function message(id,content,sender=peer,chatId=1){return {id,chatId,senderId:sender.id,sender,content,msgType:"text",createdAt:Date.now(),reactions:[],isRead:false,deleted:false,pending:false};}',
   'const stress=new URLSearchParams(location.search).has("stress");',
   'let messages=stress?Array.from({length:125},(_,i)=>message(i+1,"История "+(i+1),i%2?user:peer)): [message(1,"Тестовое сообщение")], next=stress?126:2;',
-  'let listener=null, plans=[], reactionGate=null, releaseReaction=null, uploadGate=null, releaseUpload=null, uploads=new Map(), uploadSeq=0, stats={posts:0,reads:[],after:[],before:[],reactions:0,edits:0,deletes:0,uploads:[],attachments:[]};',
+  'let listener=null, plans=[], reactionGate=null, releaseReaction=null, uploadGate=null, releaseUpload=null, uploads=new Map(), uploadSeq=0, stats={posts:0,reads:[],after:[],before:[],latest:[],reactions:0,edits:0,deletes:0,uploads:[],attachments:[]};',
   'function deliver(item){listener?.("message:new",{chatId:item.chatId,message:structuredClone(item)});}',
   'window.__fixture={stats,holdUpload:()=>{uploadGate=new Promise(r=>releaseUpload=r);},releaseUpload:()=>{releaseUpload?.();uploadGate=null;releaseUpload=null;},holdReaction:()=>{reactionGate=new Promise(r=>releaseReaction=r);},releaseReaction:()=>{releaseReaction?.();reactionGate=null;releaseReaction=null;},plan:(...items)=>plans.push(...items),append:(count)=>{const added=Array.from({length:count},(_,i)=>message(next++,"Пропущенное "+(i+1)));messages.push(...added);deliver(added.at(-1));return added.map(x=>x.id);},emit:id=>{const m=messages.find(x=>x.id===id);if(m)deliver(m);},removeChat:id=>{chats=chats.filter(x=>x.id!==id);},offline:value=>{Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>!value});window.dispatchEvent(new Event(value?"offline":"online"));}};',
   'const native=window.fetch.bind(window);',
@@ -107,6 +107,7 @@ const fixture = [
   '  if(method==="POST"){stats.posts++;const plan=plans.shift()||{};if(plan.fail){await new Promise(r=>setTimeout(r,plan.delay||0));return out({error:"Синтетический отказ сети"},503);}const item=message(next++,body.content,user,id);if(body.attachmentId){const up=uploads.get(body.attachmentId);if(!up||up.chatId!==id)return out({error:"Invalid attachment"},400);uploads.delete(body.attachmentId);item.attachment=up.attachment;item.msgType=body.msgType||"file";item.voiceDuration=body.voiceDuration;stats.attachments.push({chatId:id,name:up.attachment.name,content:body.content,replyToId:body.replyToId});}if(body.replyToId){const reply=messages.find(x=>x.id===body.replyToId);if(reply)item.replyTo={id:reply.id,senderName:reply.sender.displayName,content:reply.content,msgType:reply.msgType};}messages.push(item);if(plan.emit)deliver(item);await new Promise(r=>setTimeout(r,plan.delay||0));return out({message:item},201);}',
   '  const limit=Number(url.searchParams.get("limit"))||40;let rows=messages.filter(m=>m.chatId===id).sort((a,b)=>a.id-b.id);',
   '  if(url.searchParams.has("after")){const after=Number(url.searchParams.get("after"));stats.after.push(after);rows=rows.filter(m=>m.id>after);return out({messages:rows.slice(0,limit),hasMore:false});}',
+  '  if(!url.searchParams.has("before")&&!url.searchParams.has("q")&&!url.searchParams.has("after"))stats.latest.push(id);',
   '  if(url.searchParams.has("before")){const before=Number(url.searchParams.get("before"));stats.before.push(before);rows=rows.filter(m=>m.id<before);}',
   '  if(url.searchParams.has("q"))rows=rows.filter(m=>m.content.includes(url.searchParams.get("q")));',
   '  return out({messages:rows.slice(-limit),hasMore:!url.searchParams.has("q")&&rows.length>limit});',
@@ -245,6 +246,12 @@ try{
   await wait('document.querySelector("#app-shell").classList.contains("in-mobile-chat")&&document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")','mobile chat open');
   await click('#mobile-back-btn');
   await wait('!document.querySelector("#app-shell").classList.contains("in-mobile-chat")','mobile back navigation');
+  await ev('window.__pollCounts=[window.__fixture.stats.after.length,window.__fixture.stats.latest.length];true');
+  await sleep(4200);
+  await check('window.__fixture.stats.after.length===window.__pollCounts[0]&&window.__fixture.stats.latest.length===window.__pollCounts[1]','closed mobile conversation makes no incremental or latest-page history requests');
+  await click('.chat-item[data-chat-id="1"]');
+  await wait('window.__fixture.stats.latest.length>window.__pollCounts[1]','opening mobile chat resumes history fetch');
+  await check('document.querySelector("#app-shell").classList.contains("in-mobile-chat")','mobile chat resumes after polling suspension');
   await call('Page.navigate',{url:origin+'/?pin=1'});
   await wait('document.querySelector("#pin-lock-screen")&&!document.querySelector("#pin-lock-screen").classList.contains("hidden")','PIN lock screen');
   await fill('#pin-unlock-input','1234');
