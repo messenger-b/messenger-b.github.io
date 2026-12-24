@@ -4192,17 +4192,22 @@
         return;
       }
       if (ev.data?.type === 'PUSH_FOREGROUND' && ev.data.payload) {
-        if (appLocked || !state.user) return;
+        if (appLocked || !state.user || !initializedAppUserId) return;
         const payload = ev.data.payload;
+        const chatId = Number(payload.chatId || 0);
+        // A delayed push from an old account or revoked membership must not
+        // display its preview in the current account.
+        const chat = state.chats.find(c=>Number(c.id)===chatId);
+        if (!chat || !Number.isSafeInteger(chatId) || chatId<=0 ||
+            (payload.recipientId!=null&&String(payload.recipientId)!==String(state.user.id))) return;
         const notificationKey = payload.eventId || (payload.messageId ? `message:${payload.messageId}` : null);
         if (!markMessageNotified(notificationKey)) return;
-        const chatId = Number(payload.chatId || 0);
-        const chat = state.chats.find((c) => Number(c.id) === chatId) || null;
-        if (chatId && isViewingChat(chatId) && isNearChatBottom()) return;
+        if (isViewingChat(chatId) && isNearChatBottom()) return;
+        if(state.settings?.desktopNotifications===false || chat.muted)return;
         if (state.settings?.soundEnabled !== false) playNotificationSound();
-        showInAppPush(chat, { sender: { displayName: '' }, content: payload.body || 'Новое сообщение' }, false, {
-          title: payload.title || chat?.title || 'Мессенджер Б',
-          body: payload.body || 'Новое сообщение',
+        const preview=state.settings?.hideNotifPreview?'Новое сообщение':(payload.body||'Новое сообщение');
+        showInAppPush(chat,{sender:{displayName:''},content:preview},false,{
+          title:chat.title||'Мессенджер Б',body:preview,
         });
       }
     });

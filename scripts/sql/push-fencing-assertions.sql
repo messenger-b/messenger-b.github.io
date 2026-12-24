@@ -1,0 +1,45 @@
+DO $$ BEGIN
+ IF has_function_privilege('authenticated','public.claim_push_delivery_v2(bigint,bigint,uuid,timestamptz)','execute') OR has_function_privilege('anon','public.finish_push_delivery_v2(bigint,bigint,uuid,boolean,text)','execute') THEN RAISE EXCEPTION 'client can access service RPC'; END IF;
+ IF has_table_privilege('authenticated','public.push_delivery_attempts','SELECT') THEN RAISE EXCEPTION 'client can read delivery ledger'; END IF;
+END $$;
+SET ROLE service_role;
+DO $$
+DECLARE u uuid:='00000000-0000-4000-8000-000000000002'; a uuid; b uuid; t timestamptz:='2026-01-01';
+BEGIN
+ IF public.claim_push_delivery_v2(1,1,u,t+interval '1 second') IS NOT NULL THEN RAISE EXCEPTION 'stale subscription accepted'; END IF;
+ a:=public.claim_push_delivery_v2(1,1,u,t);
+ IF a IS NULL OR public.claim_push_delivery_v2(1,1,u,t) IS NOT NULL THEN RAISE EXCEPTION 'double live claim'; END IF;
+ IF public.claim_push_delivery(1,1) THEN RAISE EXCEPTION 'legacy claim crossed fence'; END IF;
+ UPDATE public.push_delivery_attempts SET last_attempt_at=now()-interval '4 minutes' WHERE message_id=1 AND subscription_id=1;
+ b:=public.claim_push_delivery_v2(1,1,u,t);
+ IF b IS NULL OR b=a THEN RAISE EXCEPTION 'missing new fence'; END IF;
+ IF public.finish_push_delivery_v2(1,1,a,true,NULL) THEN RAISE EXCEPTION 'stale finish accepted'; END IF;
+ PERFORM public.finish_push_delivery(1,1,false,'old');
+ IF NOT public.finish_push_delivery_v2(1,1,b,true,NULL) THEN RAISE EXCEPTION 'valid finish rejected'; END IF;
+ IF public.finish_push_delivery_v2(1,1,b,false,'provider_rejected') OR public.claim_push_delivery_v2(1,1,u,t) IS NOT NULL THEN RAISE EXCEPTION 'sent not terminal'; END IF;
+ a:=public.claim_push_delivery_v2(1,2,u,t);
+ IF a IS NULL OR NOT public.finish_push_delivery_v2(1,2,a,false,'secret-like provider response') THEN RAISE EXCEPTION 'failure transition'; END IF;
+ IF (SELECT last_error FROM public.push_delivery_attempts WHERE message_id=1 AND subscription_id=2)<>'delivery_failed' THEN RAISE EXCEPTION 'unsanitized error'; END IF;
+ IF public.claim_push_delivery_v2(1,2,u,t) IS NOT NULL THEN RAISE EXCEPTION 'failed retry too early'; END IF;
+END $$;
+RESET ROLE;
+UPDATE public.chat_members SET muted=true WHERE user_id='00000000-0000-4000-8000-000000000002';
+SET ROLE service_role;
+DO $$ BEGIN IF public.claim_push_delivery_v2(2,1,'00000000-0000-4000-8000-000000000002','2026-01-01') IS NOT NULL THEN RAISE EXCEPTION 'muted recipient'; END IF; END $$;
+RESET ROLE;
+UPDATE public.chat_members SET muted=false;
+UPDATE public.user_settings SET desktop_notifications=false;
+SET ROLE service_role;
+DO $$ BEGIN IF public.claim_push_delivery_v2(2,1,'00000000-0000-4000-8000-000000000002','2026-01-01') IS NOT NULL THEN RAISE EXCEPTION 'disabled recipient'; END IF; END $$;
+RESET ROLE;
+UPDATE public.user_settings SET desktop_notifications=true;
+INSERT INTO public.blocked_users VALUES('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001');
+SET ROLE service_role;
+DO $$ BEGIN IF public.claim_push_delivery_v2(2,1,'00000000-0000-4000-8000-000000000002','2026-01-01') IS NOT NULL THEN RAISE EXCEPTION 'blocked recipient'; END IF; END $$;
+RESET ROLE;
+DELETE FROM public.blocked_users;
+UPDATE public.push_subscriptions SET user_id='00000000-0000-4000-8000-000000000001',updated_at=now() WHERE id=2;
+SET ROLE service_role;
+DO $$ BEGIN IF public.claim_push_delivery_v2(2,2,'00000000-0000-4000-8000-000000000002','2026-01-01') IS NOT NULL THEN RAISE EXCEPTION 'reassigned subscription'; END IF; END $$;
+RESET ROLE;
+SELECT 'SQL_PUSH_FENCING_RESULT=PASS';

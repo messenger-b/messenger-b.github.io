@@ -50,7 +50,8 @@ const workerSource=read('sw.js');
 const shellVersion=workerSource.match(/const ASSET_VERSION = '([^']+)'/)[1];
 const shellCache=workerSource.match(/const CACHE_NAME = '([^']+)'/)[1];
 const appAsset='/app.js?v='+shellVersion;
-function worker({ offline = false, previous = [], visible = null } = {}) {
+function worker({ offline = false, previous = [], visible = null, live = false } = {}) {
+  const active=new Map();
   const events = {}, calls = { matches: [], puts: [], added: [], deleted: [], notifications: [], posted: [], opened: [] };
   const cached = { match: async path => { calls.matches.push(path); return { cached: path }; }, put: async (...args) => { calls.puts.push(args); }, addAll: async paths => { calls.added.push(...paths); } };
   const self = {
@@ -58,7 +59,10 @@ function worker({ offline = false, previous = [], visible = null } = {}) {
     addEventListener: (name, handler) => { events[name] = handler; },
     skipWaiting: async () => {},
     clients: { claim: async () => {}, matchAll: async () => visible ? [visible] : [], openWindow: async path => calls.opened.push(path) },
-    registration: { getNotifications: async () => previous, showNotification: async (title, options) => calls.notifications.push({ title, options }) },
+    registration: { getNotifications: async ({tag})=>live?(active.has(tag)?[active.get(tag)]:[]):previous, showNotification: async (title,options)=>{
+      calls.notifications.push({title,options});
+      if(live)active.set(options.tag,{title,body:options.body,data:options.data,close:()=>active.delete(options.tag)});
+    } },
   };
   vm.runInNewContext(read('sw.js'), {
     self, URL, Response,
@@ -144,4 +148,25 @@ test('opening a chat clears only its notification group', async () => {
   await w.fire('message', { source: { url: 'https://messenger-b.github.io/oauth/consent.html' }, data: { type: 'CLEAR_CHAT_NOTIFICATION', chatId: '4' } });
   await w.fire('message', { source: { url: 'https://messenger-b.github.io/' }, data: { type: 'CLEAR_CHAT_NOTIFICATION', chatId: 'bad' } });
   assert.equal(closed, 1);
+});
+
+test('simultaneous background push events serialize per chat and preserve both lines',async()=>{
+ const w=worker({live:true}),push=(id,chatId=1)=>w.fire('push',{data:{json:()=>({messageId:id,chatId,body:'msg '+id})}});
+ await Promise.all([push(1),push(2),push(2)]);
+ assert.equal(w.calls.notifications.length,2);
+ const latest=w.calls.notifications.at(-1).options;
+ assert.equal(latest.data.count,2);assert.equal(latest.data.eventIds.join(','),'message:1,message:2');
+});
+test('chat clear is ordered after in-flight push and before later push',async()=>{
+ const w=worker({live:true}),push=id=>w.fire('push',{data:{json:()=>({messageId:id,chatId:4})}});
+ const clear=()=>w.fire('message',{source:{url:'https://messenger-b.github.io/'},data:{type:'CLEAR_CHAT_NOTIFICATION',chatId:'4'}});
+ await Promise.all([push(1),clear(),push(2)]);
+ assert.equal(w.calls.notifications.at(-1).options.data.count,1);
+ assert.equal(w.calls.notifications.at(-1).options.data.eventIds.join(','),'message:2');
+});
+test('test notification never accumulates previous test payload',async()=>{
+ const w=worker({live:true}),push=()=>w.fire('push',{data:{json:()=>({test:true,body:'test'})}});
+ await Promise.all([push(),push()]);
+ assert.equal(w.calls.notifications.at(-1).options.data.count,1);
+ assert.equal(w.calls.notifications.at(-1).options.data.lines.length,1);
 });
