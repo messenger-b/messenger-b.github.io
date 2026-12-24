@@ -199,10 +199,27 @@
   function invalidateProfileCache() { cachedProfile = null; cachedProfileAt = 0; profileLoad = null; }
   function invalidateClassesCache() { cachedClasses = null; cachedClassesAt = 0; }
 
+  function requireCloudResult(result, label) {
+    if (!result || result.error) throw Error(label + ': ' + (result?.error?.message || 'Нет ответа облака'));
+    return result;
+  }
+
+  function requireCloudRows(result, label) {
+    const data = requireCloudResult(result,label).data;
+    if (!Array.isArray(data)) throw Error(label + ': Некорректный ответ облака');
+    return data;
+  }
+
+  function affectedRowResponse(result, label) {
+    if (result?.error) return jsonRes({error:result.error.message || label},403);
+    if (!result?.data) return jsonRes({error:label + ': запись отсутствует или нет доступа'},404);
+    return null;
+  }
+
   function jsonRes(data, status = 200) {
     return new Response(JSON.stringify(data), {
       status,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     });
   }
 
@@ -212,14 +229,10 @@
 
   async function getClassesList(force = false) {
     if (!force && cachedClasses && (Date.now() - cachedClassesAt) < 60_000) return cachedClasses;
-    const { data, error } = await sb.from('classes').select('id, name').order('name');
-    if (error) console.error('[Supabase classes]', error);
-    const raw = (data && data.length > 0) ? data : [
-      { id: 1, name: '7Б' }, { id: 2, name: '7А' }, { id: 3, name: '7В' },
-      { id: 4, name: '5А' }, { id: 5, name: '5Б' }, { id: 6, name: '6А' }, { id: 7, name: '6Б' },
-      { id: 8, name: '8А' }, { id: 9, name: '8Б' }, { id: 10, name: '9А' }, { id: 11, name: '9Б' },
-      { id: 12, name: '10А' }, { id: 13, name: '10Б' }, { id: 14, name: '11А' }, { id: 15, name: '11Б' },
-    ];
+    const result = await sb.from('classes').select('id, name').order('name');
+    // A cached server directory is safe to reuse temporarily; invented IDs are not.
+    if (result.error && cachedClasses && !force) return cachedClasses;
+    const raw = requireCloudRows(result,'Список классов');
     const def = raw.find((c) => c.name === '7Б') || raw[0];
     const ordered = def ? [def, ...raw.filter((c) => c.id !== def.id)] : raw;
     cachedClasses = ordered;
@@ -390,7 +403,7 @@
     return true;
   }
 
-  async function refreshFriendIds(myId) {
+  async function refreshFriendIds(myId, strict = false) {
     const epoch = sessionEpoch;
     try {
       const { data, error } = await sb
@@ -398,7 +411,8 @@
         .select('id, requester_id, addressee_id, status, created_at')
         .or(`requester_id.eq.${myId},addressee_id.eq.${myId}`)
         .order('created_at', { ascending: false });
-      if (error) console.warn('[Supabase friendships]', error);
+      if (error) throw Error(error.message || 'Не удалось загрузить друзей');
+      if (!Array.isArray(data)) throw Error('Некорректный список друзей');
       const acceptedSet = new Set();
       const relMap = new Map();
       for (const f of (data || [])) {
@@ -411,16 +425,17 @@
         }
         if (f.status === 'accepted') acceptedSet.add(otherId);
       }
-      if (epoch !== sessionEpoch || sessionIdentity !== myId) return [];
+      if (epoch !== sessionEpoch || sessionIdentity !== myId) throw Error('Сессия изменилась');
       cachedFriendIds = acceptedSet;
       cachedFriendships = relMap;
       return data || [];
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return [];
     }
   }
 
-  async function enrichMessages(rows, myId) {
+  async function enrichMessages(rows, myId, strict = false) {
     if (!rows || rows.length === 0) return [];
     const msgIds = rows.map((r) => r.id);
     const replyIds = [...new Set(rows.map((r) => r.reply_to_id).filter(Boolean))];
@@ -432,11 +447,18 @@
       replyIds.length ? sb.from('messages').select('id, content, msg_type, deleted_at, sender_id').in('id', replyIds) : { data: [] },
       sb.rpc('get_message_read_status', { p_message_ids: msgIds }),
     ]);
+    if (strict) {
+      requireCloudRows(reactRes,'Реакции');
+      requireCloudRows(pollsRes,'Опросы');
+      requireCloudRows(repliesRes,'Ответы на сообщения');
+      requireCloudRows(readRes,'Статус прочтения');
+    }
     // Vote identities are never fetched by the browser. The SECURITY DEFINER RPC
     // returns only per-option totals and this user's own choices.
     const pollResultsRes = hasPolls && (pollsRes.data || []).length
       ? await sb.rpc('get_poll_results', { p_message_ids: msgIds })
       : { data: [], error: null };
+    if (strict) requireCloudRows(pollResultsRes,'Результаты опросов');
     if (pollsRes.error) console.warn('[Polls] Не удалось загрузить опросы:', pollsRes.error.message);
     if (pollResultsRes.error) console.warn('[Polls] Не удалось загрузить сводку голосов:', pollResultsRes.error.message);
 
@@ -450,7 +472,7 @@
       ? await sb.from('profiles').select('id, username, display_name, role, avatar_url, avatar_color, status_emoji').in('id', allSenderIds)
       : { data: [] };
 
-    const senderRows = sendersRes.data || [];
+    const senderRows = strict ? requireCloudRows(sendersRes,'Авторы сообщений') : (sendersRes.data || []);
     const [senderAvatarMap, attachmentUrlMap] = await Promise.all([
       resolveStorageUrls(senderRows.map((u) => u.avatar_url)),
       resolveStorageUrls(rows.map((r) => r.attachment_url)),
@@ -540,7 +562,7 @@
       getClassesMap(),
     ]);
     if (membershipsRes.error) throw new Error(membershipsRes.error.message || 'Не удалось загрузить список чатов');
-    const memberships = membershipsRes.data || [];
+    const memberships = requireCloudRows(membershipsRes,'Не удалось загрузить список чатов');
     if (memberships.length === 0) return [];
 
     const chatIds = memberships.map((m) => m.chat_id);
@@ -549,34 +571,14 @@
       sb.rpc('get_chat_activity', { p_chat_ids: chatIds }),
     ]);
 
-    let activityRows = activityRes.data || [];
-    if (activityRes.error) {
-      // Safe transition fallback for projects where the hardening migration is not applied yet.
-      activityRows = await Promise.all(memberships.map(async (membership) => {
-        const [lastRes, unreadRes] = await Promise.all([
-          sb.from('messages').select('id, sender_id, content, msg_type, deleted_at, created_at')
-            .eq('chat_id', membership.chat_id).order('id', { ascending: false }).limit(1).maybeSingle(),
-          sb.from('messages').select('id', { count: 'exact', head: true })
-            .eq('chat_id', membership.chat_id)
-            .gt('id', membership.last_read_message_id || 0)
-            .neq('sender_id', me.id),
-        ]);
-        const last = lastRes.data || null;
-        return {
-          chat_id: membership.chat_id,
-          last_message_id: last?.id || null,
-          last_sender_id: last?.sender_id || null,
-          last_content: last?.content || null,
-          last_msg_type: last?.msg_type || null,
-          last_deleted_at: last?.deleted_at || null,
-          last_created_at: last?.created_at || null,
-          unread_count: unreadRes.count || 0,
-        };
-      }));
-    }
+    const activityRows = requireCloudRows(activityRes,'Не удалось загрузить активность чатов');
+    // The deployed RPC is required. A transient failure must never fan out
+    // into two extra database queries per membership or fabricate zero counts.
+    const activityIds = new Set(activityRows.map(row=>Number(row.chat_id)));
+    if (chatIds.some(id=>!activityIds.has(Number(id)))) throw Error('Список чатов изменился. Повторите синхронизацию.');
 
     const membersByChat = new Map();
-    for (const row of (allMembersRes.data || [])) {
+    for (const row of requireCloudRows(allMembersRes,'Не удалось загрузить участников чатов')) {
       if (!membersByChat.has(row.chat_id)) membersByChat.set(row.chat_id, []);
       membersByChat.get(row.chat_id).push(row);
     }
@@ -900,7 +902,7 @@
       if (method === 'GET' && pathname === '/api/config') {
         const ordered = await getClassesList();
         const def = ordered[0];
-        return jsonRes({ defaultClass: def?.name || '7Б', defaultClassId: def?.id || 1, classes: ordered, isFirstUserSetup: false, maxUploadMb: 25 });
+        return jsonRes({ defaultClass: def?.name || '7Б', defaultClassId: def?.id ?? null, classes: ordered, isFirstUserSetup: false, maxUploadMb: 25 });
       }
 
       if (method === 'POST' && pathname === '/api/auth/register') {
@@ -1009,16 +1011,16 @@
       if (!me) return jsonRes({ error: 'Требуется авторизация' }, 401);
 
       if (method === 'GET' && pathname === '/api/auth/me') {
-        const [s, { data: blk }, ordered] = await Promise.all([
+        const [s, blockedRes, ordered] = await Promise.all([
           getCurrentSettings(me.id),
           sb.from('blocked_users').select('blocked_id').eq('blocker_id', me.id),
           getClassesList(),
-          refreshFriendIds(me.id),
+          refreshFriendIds(me.id,true),
         ]);
         return jsonRes({
           user: formatProfile(me),
           settings: formatSettings(s),
-          blockedIds: (blk || []).map((b) => b.blocked_id),
+          blockedIds: requireCloudRows(blockedRes,'Список блокировок').map(b=>b.blocked_id),
           classes: ordered,
           defaultClass: '7Б',
         });
@@ -1126,7 +1128,7 @@
       }
       if (method === 'DELETE' && pathname === '/api/push/subscription') {
         const endpoint = String(body.endpoint || '').trim();
-        if (endpoint) await sb.from('push_subscriptions').delete().eq('user_id', me.id).eq('endpoint', endpoint);
+        if (endpoint) requireCloudResult(await sb.from('push_subscriptions').delete().eq('user_id',me.id).eq('endpoint',endpoint),'Не удалось удалить подписку');
         return jsonRes({ ok: true });
       }
       if (method === 'POST' && pathname === '/api/push/test') {
@@ -1136,31 +1138,31 @@
       }
 
       if (method === 'GET' && pathname === '/api/privacy/blocked') {
-        const [{ data: blk }, cmap] = await Promise.all([
+        const [blockedRes, cmap] = await Promise.all([
           sb.from('blocked_users').select('blocked_id').eq('blocker_id', me.id),
           getClassesMap(),
         ]);
-        const ids = (blk || []).map((b) => b.blocked_id);
+        const ids = requireCloudRows(blockedRes,'Список блокировок').map(b=>b.blocked_id);
         if (ids.length === 0) return jsonRes({ blocked: [] });
-        const { data: profs } = await sb.from('profiles').select(PROFILE_COLUMNS).in('id', ids);
+        const profs = requireCloudRows(await sb.from('profiles').select(PROFILE_COLUMNS).in('id',ids),'Профили заблокированных');
         return jsonRes({ blocked: await formatProfiles(profs || [], cmap) });
       }
 
       let m;
       if (method === 'POST' && (m = pathname.match(/^\/api\/privacy\/block\/([^/]+)$/))) {
-        await sb.from('blocked_users').upsert({ blocker_id: me.id, blocked_id: m[1] });
+        requireCloudResult(await sb.from('blocked_users').upsert({ blocker_id: me.id, blocked_id: m[1] }),'Не удалось заблокировать пользователя');
         return jsonRes({ ok: true });
       }
       if (method === 'DELETE' && (m = pathname.match(/^\/api\/privacy\/block\/([^/]+)$/))) {
-        await sb.from('blocked_users').delete().eq('blocker_id', me.id).eq('blocked_id', m[1]);
+        requireCloudResult(await sb.from('blocked_users').delete().eq('blocker_id', me.id).eq('blocked_id', m[1]),'Не удалось снять блокировку');
         return jsonRes({ ok: true });
       }
 
       // ==================== FRIENDS & PRIVATE @USERNAME SEARCH ====================
       if (method === 'GET' && pathname === '/api/friends') {
-        const [rows, cmap] = await Promise.all([refreshFriendIds(me.id), getClassesMap()]);
+        const [rows, cmap] = await Promise.all([refreshFriendIds(me.id,true), getClassesMap()]);
         const otherIds = [...new Set(rows.map((r) => (r.requester_id === me.id ? r.addressee_id : r.requester_id)))];
-        const { data: profs } = otherIds.length ? await sb.from('profiles').select(PROFILE_COLUMNS).in('id', otherIds) : { data: [] };
+        const profs = otherIds.length ? requireCloudRows(await sb.from('profiles').select(PROFILE_COLUMNS).in('id', otherIds),'Профили друзей') : [];
         const formatted = await formatProfiles(profs || [], cmap);
         const pMap = new Map(formatted.map((p) => [p.id, p]));
 
@@ -1185,9 +1187,9 @@
         const [searchRes, cmap] = await Promise.all([
           sb.rpc('search_user_by_username', { p_username: q }),
           getClassesMap(),
-          refreshFriendIds(me.id),
+          refreshFriendIds(me.id,true),
         ]);
-        if (searchRes.error || !searchRes.data || searchRes.data.length === 0) return jsonRes({ user: null });
+        if (!requireCloudRows(searchRes,'Поиск пользователя').length) return jsonRes({ user: null });
         return jsonRes({ user: (await formatProfiles(searchRes.data, cmap))[0] || null });
       }
 
@@ -1206,21 +1208,21 @@
       }
 
       if (method === 'POST' && (m = pathname.match(/^\/api\/friends\/(\d+)\/accept$/))) {
-        const { error } = await sb.from('friendships').update({ status: 'accepted' }).eq('id', Number(m[1])).eq('addressee_id', me.id);
-        if (error) return jsonRes({ error: error.message || 'Не удалось принять заявку' }, 400);
+        const result = await sb.from('friendships').update({status:'accepted'}).eq('id',Number(m[1])).eq('addressee_id',me.id).select('id').maybeSingle();
+        const failure = affectedRowResponse(result,'Не удалось принять заявку'); if (failure) return failure;
         await refreshFriendIds(me.id);
         return jsonRes({ ok: true });
       }
 
       if (method === 'DELETE' && (m = pathname.match(/^\/api\/friends\/(\d+)$/))) {
-        const { error } = await sb.from('friendships').delete().eq('id', Number(m[1]));
-        if (error) return jsonRes({ error: error.message || 'Не удалось обновить список друзей' }, 400);
+        const result = await sb.from('friendships').delete().eq('id',Number(m[1])).select('id').maybeSingle();
+        const failure = affectedRowResponse(result,'Не удалось удалить заявку'); if (failure) return failure;
         await refreshFriendIds(me.id);
         return jsonRes({ ok: true });
       }
 
       if (method === 'GET' && pathname === '/api/users') {
-        const [cmap] = await Promise.all([getClassesMap(), refreshFriendIds(me.id)]);
+        const [cmap] = await Promise.all([getClassesMap(), refreshFriendIds(me.id,true)]);
         let q = sb.from('profiles').select(PROFILE_COLUMNS).order('display_name');
         if (me.role !== 'admin') {
           const friendArr = Array.from(cachedFriendIds);
@@ -1228,8 +1230,8 @@
           if (friendArr.length > 0) filters.push(`id.in.(${friendArr.join(',')})`);
           q = q.or(filters.join(','));
         }
-        const { data } = await q;
-        return jsonRes({ users: await formatProfiles(data || [], cmap) });
+        const data = requireCloudRows(await q,'Список пользователей');
+        return jsonRes({ users: await formatProfiles(data, cmap) });
       }
 
       if (method === 'POST' && pathname === '/api/admin/classes') {
@@ -1308,7 +1310,7 @@
           getClassesMap(),
         ]);
         if (!myMembership.data) return jsonRes({ error: 'Нет доступа к чату' }, 403);
-        const rows = memsRes.data || [];
+        const rows = requireCloudRows(memsRes,'Участники чата');
         const formatted = await formatProfiles(rows.map((x) => x.profiles).filter(Boolean), cmap);
         const byId = new Map(formatted.map((p) => [p.id, p]));
         return jsonRes({ members: rows.map((x) => ({ ...(byId.get(x.profiles?.id) || formatProfile(x.profiles, cmap)), memberRole: x.role })) });
@@ -1323,9 +1325,10 @@
         ]);
         const chat = chats.find((c) => c.id === chatId);
         if (!chat) return jsonRes({ error: 'Нет доступа' }, 403);
-        const formattedMembers = await formatProfiles((memsRes.data || []).map((x) => x.profiles), cmap);
+        const memberRows = requireCloudRows(memsRes,'Участники чата');
+        const formattedMembers = await formatProfiles(memberRows.map((x) => x.profiles), cmap);
         const memberProfiles = new Map(formattedMembers.map((p) => [p.id, p]));
-        return jsonRes({ chat, members: (memsRes.data || []).map((x) => ({ ...(memberProfiles.get(x.profiles?.id) || formatProfile(x.profiles, cmap)), memberRole: x.role })) });
+        return jsonRes({ chat, members: memberRows.map((x) => ({ ...(memberProfiles.get(x.profiles?.id) || formatProfile(x.profiles, cmap)), memberRole: x.role })) });
       }
 
       if (method === 'PATCH' && (m = pathname.match(/^\/api\/chats\/(\d+)$/))) {
@@ -1334,8 +1337,8 @@
         if (typeof body.muted === 'boolean') patch.muted = body.muted;
         if (typeof body.pinned === 'boolean') patch.pinned_chat = body.pinned;
         if (!Object.keys(patch).length) return jsonRes({ ok: true });
-        const { error } = await sb.from('chat_members').update(patch).eq('chat_id', chatId).eq('user_id', me.id);
-        if (error) return jsonRes({ error: error.message || 'Не удалось сохранить настройку чата' }, 400);
+        const result = await sb.from('chat_members').update(patch).eq('chat_id',chatId).eq('user_id',me.id).select('chat_id').maybeSingle();
+        const failure = affectedRowResponse(result,'Не удалось сохранить настройку чата'); if (failure) return failure;
         return jsonRes({ ok: true });
       }
 
@@ -1445,7 +1448,7 @@
           rows = rows.slice(0, limit).reverse();
         }
 
-        return jsonRes({ messages: await enrichMessages(rows, me.id), hasMore });
+        return jsonRes({ messages: await enrichMessages(rows, me.id, true), hasMore });
       }
 
       if (method === 'POST' && (m = pathname.match(/^\/api\/chats\/(\d+)\/upload$/))) {
@@ -1574,8 +1577,8 @@
       }
 
       if (method === 'DELETE' && (m = pathname.match(/^\/api\/messages\/(\d+)$/))) {
-        const { error } = await sb.from('messages').update({ deleted_at: new Date().toISOString(), content: '' }).eq('id', Number(m[1]));
-        if (error) return jsonRes({ error: error.message }, 403);
+        const result = await sb.from('messages').update({ deleted_at:new Date().toISOString(),content:'' }).eq('id',Number(m[1])).select('id').maybeSingle();
+        const failure = affectedRowResponse(result,'Не удалось удалить сообщение'); if (failure) return failure;
         return jsonRes({ ok: true });
       }
 
@@ -1637,7 +1640,7 @@
       // Schedule & Homework
       if (method === 'GET' && pathname === '/api/schedule') {
         const cid = (me.role === 'admin' && Number(query.classId)) ? Number(query.classId) : me.class_id;
-        const { data } = await sb.from('schedule_items').select('*').eq('class_id', cid).order('day_of_week').order('lesson_number');
+        const data = requireCloudRows(await sb.from('schedule_items').select('*').eq('class_id',cid).order('day_of_week').order('lesson_number'),'Расписание');
         return jsonRes({ items: data || [], classId: cid });
       }
       if (method === 'POST' && pathname === '/api/schedule') {
@@ -1651,26 +1654,28 @@
         return jsonRes({ item: data }, 201);
       }
       if (method === 'PATCH' && (m = pathname.match(/^\/api\/schedule\/(\d+)$/))) {
-        const { error } = await sb.from('schedule_items').update({
+        const result = await sb.from('schedule_items').update({
           day_of_week: body.dayOfWeek, lesson_number: body.lessonNumber, subject: body.subject,
           start_time: body.startTime, end_time: body.endTime, room: body.room, teacher: body.teacher, notes: body.notes,
-        }).eq('id', Number(m[1]));
-        if (error) return jsonRes({ error: error.message }, 403);
+        }).eq('id',Number(m[1])).select('id').maybeSingle();
+        const failure = affectedRowResponse(result,'Не удалось изменить расписание'); if (failure) return failure;
         return jsonRes({ ok: true });
       }
       if (method === 'DELETE' && (m = pathname.match(/^\/api\/schedule\/(\d+)$/))) {
-        const { error } = await sb.from('schedule_items').delete().eq('id', Number(m[1]));
-        if (error) return jsonRes({ error: error.message }, 403);
+        const result = await sb.from('schedule_items').delete().eq('id',Number(m[1])).select('id').maybeSingle();
+        const failure = affectedRowResponse(result,'Не удалось удалить расписание'); if (failure) return failure;
         return jsonRes({ ok: true });
       }
 
       if (method === 'GET' && pathname === '/api/homework') {
         const cid = (me.role === 'admin' && Number(query.classId)) ? Number(query.classId) : me.class_id;
-        const [{ data: items }, { data: prog }] = await Promise.all([
+        const [itemsRes, progressRes] = await Promise.all([
           sb.from('homework_items').select('*').eq('class_id', cid).order('due_date'),
           sb.from('homework_progress').select('homework_id, completed').eq('user_id', me.id),
         ]);
-        const doneSet = new Set((prog || []).filter((p) => p.completed).map((p) => p.homework_id));
+        const items = requireCloudRows(itemsRes,'Домашние задания');
+        const prog = requireCloudRows(progressRes,'Выполнение заданий');
+        const doneSet = new Set(prog.filter((p) => p.completed).map((p) => p.homework_id));
         return jsonRes({
           classId: cid,
           items: (items || []).map((h) => ({
@@ -1690,15 +1695,15 @@
         return jsonRes({ item: data }, 201);
       }
       if (method === 'PATCH' && (m = pathname.match(/^\/api\/homework\/(\d+)$/))) {
-        const { error } = await sb.from('homework_items').update({
+        const result = await sb.from('homework_items').update({
           subject: body.subject, title: body.title, description: body.description, due_date: body.dueDate, priority: body.priority,
-        }).eq('id', Number(m[1]));
-        if (error) return jsonRes({ error: error.message }, 403);
+        }).eq('id',Number(m[1])).select('id').maybeSingle();
+        const failure = affectedRowResponse(result,'Не удалось изменить задание'); if (failure) return failure;
         return jsonRes({ ok: true });
       }
       if (method === 'DELETE' && (m = pathname.match(/^\/api\/homework\/(\d+)$/))) {
-        const { error } = await sb.from('homework_items').delete().eq('id', Number(m[1]));
-        if (error) return jsonRes({ error: error.message }, 403);
+        const result = await sb.from('homework_items').delete().eq('id',Number(m[1])).select('id').maybeSingle();
+        const failure = affectedRowResponse(result,'Не удалось удалить задание'); if (failure) return failure;
         return jsonRes({ ok: true });
       }
       if (method === 'POST' && (m = pathname.match(/^\/api\/homework\/(\d+)\/toggle$/))) {

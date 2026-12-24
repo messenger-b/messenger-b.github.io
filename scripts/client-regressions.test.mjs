@@ -46,6 +46,10 @@ test('homework rejects invalid dates and month prefixes inside words', () => {
   assert.equal(dateKey({ title: '12 декабрьский' }), null);
 });
 
+const workerSource=read('sw.js');
+const shellVersion=workerSource.match(/const ASSET_VERSION = '([^']+)'/)[1];
+const shellCache=workerSource.match(/const CACHE_NAME = '([^']+)'/)[1];
+const appAsset='/app.js?v='+shellVersion;
 function worker({ offline = false, previous = [], visible = null } = {}) {
   const events = {}, calls = { matches: [], puts: [], added: [], deleted: [], notifications: [], posted: [], opened: [] };
   const cached = { match: async path => { calls.matches.push(path); return { cached: path }; }, put: async (...args) => { calls.puts.push(args); }, addAll: async paths => { calls.added.push(...paths); } };
@@ -58,7 +62,7 @@ function worker({ offline = false, previous = [], visible = null } = {}) {
   };
   vm.runInNewContext(read('sw.js'), {
     self, URL, Response,
-    caches: { open: async () => cached, keys: async () => ['other-cache','messenger-b-shell-old','messenger-b-shell-20261225-3'], delete: async key => calls.deleted.push(key) },
+    caches: { open: async () => cached, keys: async () => ['other-cache','messenger-b-shell-old',shellCache], delete: async key => calls.deleted.push(key) },
     fetch: async req => { if (offline) throw Error('offline'); return { url: req.url, ok: true }; },
   });
   const request = (path, mode = 'navigate', method = 'GET') => {
@@ -76,7 +80,7 @@ function worker({ offline = false, previous = [], visible = null } = {}) {
 test('worker precaches versioned shell and deletes only old Messenger B caches', async () => {
   const w = worker();
   await w.fire('install');
-  assert.ok(w.calls.added.includes('/app.js?v=20261225.3'));
+  assert.ok(w.calls.added.includes(appAsset));
   assert.ok(w.calls.added.includes('/index.html'));
   await w.fire('activate');
   assert.deepEqual(w.calls.deleted, ['messenger-b-shell-old']);
@@ -93,10 +97,10 @@ test('worker does not intercept OAuth, authentication, API or unknown navigation
 test('worker offline fallback uses exact current cache keys only', async () => {
   const w = worker({ offline: true });
   assert.equal((await w.request('/?openChat=1')).cached, '/index.html');
-  assert.equal((await w.request('/app.js?v=20261225.3','cors')).cached, '/app.js?v=20261225.3');
+  assert.equal((await w.request(appAsset,'cors')).cached, appAsset);
   assert.equal(w.request('/app.js?v=old','cors'), undefined);
   assert.equal(w.request('/app.js?token=test','cors'), undefined);
-  assert.deepEqual(w.calls.matches, ['/index.html','/app.js?v=20261225.3']);
+  assert.deepEqual(w.calls.matches, ['/index.html',appAsset]);
 });
 test('worker online navigation never overwrites the precached shell', async () => {
   const w = worker();
