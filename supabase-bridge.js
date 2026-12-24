@@ -1554,7 +1554,7 @@
           return jsonRes({error:denied?'Нет прав отправлять сообщения в этот чат':invalid?'Некорректные данные сообщения':'Отправка не подтверждена. Проверьте историю перед повтором.'},denied?403:invalid?400:503);
         }
 
-        if (sb.functions?.invoke) {
+        if (sb.functions?.invoke && !inserted.deleted_at) {
           sb.functions.invoke('send-web-push', { body: { messageId: inserted.id } })
             .then(({ data: pushData, error: pushError }) => {
               if (pushError) console.warn('[Push] Edge Function call failed:', pushError.message);

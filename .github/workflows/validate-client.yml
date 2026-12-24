@@ -81,5 +81,5 @@ jobs:
           b=$!
           wait "$a"; wait "$b"
           test "$(tail -1 /tmp/mb-send-a)" = "$(tail -1 /tmp/mb-send-b)"
-          test "$(docker exec "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_send_once -Atc "SELECT count(*) FROM public.messages WHERE client_operation_id='20000000-0000-4000-8000-000000000001'")" = 1
+          test "$(docker exec "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_send_once -Atc "SELECT count(*) FROM messenger_private.text_send_operations WHERE operation_id='20000000-0000-4000-8000-000000000001'")" = 1
           echo SQL_CONCURRENT_SEND_RESULT=PASS
