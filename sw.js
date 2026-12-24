@@ -1,8 +1,8 @@
 'use strict';
 
 // Change this value when any app-shell asset changes.
-const CACHE_NAME = 'messenger-b-shell-20261225-11';
-const ASSET_VERSION = '20261225.11';
+const CACHE_NAME = 'messenger-b-shell-20261225-12';
+const ASSET_VERSION = '20261225.12';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -89,17 +89,27 @@ function isMessengerWindow(client) {
   } catch { return false; }
 }
 
+// Serialize read/modify/show and clear for a chat. Two Push events may
+// otherwise both read the same old notification and overwrite each other.
+const notificationQueues = new Map();
+function queueNotification(tag, work) {
+  const prior=notificationQueues.get(tag)||Promise.resolve();
+  const next=prior.catch(()=>{}).then(work);
+  notificationQueues.set(tag,next);
+  return next.finally(()=>{if(notificationQueues.get(tag)===next)notificationQueues.delete(tag);});
+}
+
 self.addEventListener('message', (event) => {
   const chatId = String(event.data?.chatId || '');
   if (event.data?.type !== 'CLEAR_CHAT_NOTIFICATION' || !/^\d+$/.test(chatId) || !isMessengerWindow(event.source)) return;
-  event.waitUntil((async () => {
-    const notifications = await self.registration.getNotifications({ tag: 'mb-chat-' + chatId });
-    notifications.forEach(notification => notification.close());
-  })());
+  const tag='mb-chat-'+chatId;
+  event.waitUntil(queueNotification(tag,async()=>{
+    const notifications=await self.registration.getNotifications({tag});
+    notifications.forEach(notification=>notification.close());
+  }));
 });
 
 self.addEventListener('push', (event) => {
-  event.waitUntil((async () => {
     let payload = {};
     try {
       payload = event.data ? event.data.json() : {};
@@ -113,8 +123,10 @@ self.addEventListener('push', (event) => {
     const eventId = payload.eventId == null
       ? (messageId ? `message:${messageId}` : null)
       : String(payload.eventId);
-    const chatId = payload.chatId == null ? null : String(payload.chatId);
-
+    const candidateChat=String(payload.chatId??'');
+    const chatId=/^[1-9]\d{0,15}$/.test(candidateChat)&&Number.isSafeInteger(Number(candidateChat))?candidateChat:null;
+    const tag=payload.test?'messenger-b-test':chatId?'mb-chat-'+chatId:'messenger-b';
+    event.waitUntil(queueNotification(tag,async()=>{
     // When the app is visible, deliver the event to the page and let the app
     // show an in-app toast. This prevents a second OS notification over an open chat.
     if (!payload.test) {
@@ -126,12 +138,8 @@ self.addEventListener('push', (event) => {
       }
     }
 
-    const tag = payload.test
-      ? 'messenger-b-test'
-      : (chatId ? `mb-chat-${chatId}` : 'messenger-b');
-
     const existing = await self.registration.getNotifications({ tag });
-    const previous = existing[0] || null;
+    const previous = payload.test ? null : (existing[0] || null);
     const previousIds = Array.isArray(previous?.data?.messageIds)
       ? previous.data.messageIds.map(String)
       : [];
@@ -170,7 +178,7 @@ self.addEventListener('push', (event) => {
         lines,
       },
     });
-  })());
+  }));
 });
 
 self.addEventListener('notificationclick', (event) => {
