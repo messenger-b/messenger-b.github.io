@@ -13,11 +13,12 @@ function deferred() {
   return { promise, resolve };
 }
 
-function fixture({ getProfile = async () => ({ id: 'alice' }), remove = async () => {}, enrich = async rows => rows } = {}) {
+function fixture({ getProfile = async () => ({ id: 'alice' }), remove = async () => {}, enrich = async rows => rows, config = {} } = {}) {
   const channels = [], removed = [], events = [], banners = [];
   const listeners = new Map(), intervals = new Map(), writes = [];
   let timer = 0;
   const window = {
+    MESSENGER_B_CONFIG:config,
     addEventListener: (name, fn) => listeners.set('window:' + name, fn),
     removeEventListener: (name, fn) => { if (listeners.get('window:' + name) === fn) listeners.delete('window:' + name); },
   };
@@ -144,4 +145,24 @@ test('untrusted public presence and broadcast are not subscribed or tracked',asy
  assert.equal([...ch.handlers.keys()].some(k=>k.startsWith('presence:')||k.startsWith('broadcast:')),false);
  assert.equal(ch.tracks.length,0);
  assert.equal(ch.handlers.has('postgres_changes:messages:INSERT'),true);
+});
+
+test('activated private data channel is personal and excludes public presence/broadcast',async()=>{
+ const config={PRIVATE_DATA_CHANNEL:true,AUTHENTICATED_ACTIVITY:true};
+ const f=fixture({config});await f.connect();
+ const ch=f.channels[0];assert.equal(ch.topic,'mb-data:alice');assert.equal(ch.config.config.private,true);
+ assert.equal([...ch.handlers.keys()].some(k=>k.startsWith('presence:')||k.startsWith('broadcast:')),false);
+ assert.equal(ch.handlers.has('postgres_changes:messages:INSERT'),true);
+ const event=ch.handlers.get('postgres_changes:mb_chat_activity:*');
+ assert.equal(typeof event,'function');
+ const expiry=new Date(Date.now()+4500).toISOString();
+ event({new:{user_id:'bob',chat_id:5,action:'typing',expires_at:expiry}});
+ assert.equal(f.events.length,1);assert.equal(f.events[0][0],'activity:update');assert.equal(f.events[0][1].userId,'bob');assert.ok(f.events[0][1].ttl<=4200);
+ for(const row of [{user_id:'alice',chat_id:5,action:'typing',expires_at:expiry},{user_id:'bob',chat_id:5,action:'spoof',expires_at:expiry},{user_id:'bob',chat_id:5,action:'typing',expires_at:new Date(Date.now()-1000).toISOString()},{user_id:'bob',chat_id:5,action:'voice',expires_at:new Date(Date.now()+60000).toISOString()}])event({new:row});
+ assert.equal(f.events.length,1);
+ await f.disconnect();event({new:{user_id:'bob',chat_id:5,action:'voice',expires_at:expiry}});assert.equal(f.events.length,1);
+});
+test('release config enables only reviewed private activity switches',()=>{
+ const config=readFileSync(new URL('../config.js',import.meta.url),'utf8');
+ assert.match(config,/PRIVATE_DATA_CHANNEL:\s*true/);assert.match(config,/AUTHENTICATED_ACTIVITY:\s*true/);
 });

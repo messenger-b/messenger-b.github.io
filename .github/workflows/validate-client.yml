@@ -62,7 +62,7 @@ jobs:
           FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
-          cat scripts/sql/core-review-fixture.sql supabase/review/core_read_cursor_and_indexes.sql scripts/sql/core-review-assertions.sql | docker exec -i "$FIXTURE_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1
+          cat scripts/sql/core-review-fixture.sql supabase/migrations/20261225051248_mb_core_read_cursor_and_indexes.sql scripts/sql/core-review-assertions.sql | docker exec -i "$FIXTURE_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1
 
       - name: Validate idempotent text contract in a separate disposable database
         env:
@@ -91,7 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           docker exec "$FIXTURE_CONTAINER" createdb -U postgres mb_index_bench
-          { sed '/^CREATE ROLE /d' scripts/sql/core-review-fixture.sql; cat scripts/sql/index-benchmark-before.sql supabase/review/core_read_cursor_and_indexes.sql scripts/sql/index-benchmark-after.sql; } | docker exec -i "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_index_bench -v ON_ERROR_STOP=1 -At
+          { sed '/^CREATE ROLE /d' scripts/sql/core-review-fixture.sql; cat scripts/sql/index-benchmark-before.sql supabase/migrations/20261225051248_mb_core_read_cursor_and_indexes.sql scripts/sql/index-benchmark-after.sql; } | docker exec -i "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_index_bench -v ON_ERROR_STOP=1 -At
 
       - name: Validate fenced push claims against existing ledger repair
         env:
@@ -99,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           docker exec "$FIXTURE_CONTAINER" createdb -U postgres mb_push_fence
-          cat scripts/sql/push-fencing-fixture.sql supabase/repairs/20261130_push_delivery_fix.sql supabase/review/push_delivery_fencing.sql scripts/sql/push-fencing-assertions.sql | docker exec -i "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_push_fence -v ON_ERROR_STOP=1 -At
+          cat scripts/sql/push-fencing-fixture.sql supabase/repairs/20261130_push_delivery_fix.sql supabase/migrations/20261225051549_mb_push_delivery_fencing.sql scripts/sql/push-fencing-assertions.sql | docker exec -i "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_push_fence -v ON_ERROR_STOP=1 -At
           query="SET ROLE service_role; SELECT public.claim_push_delivery_v2(3,1,'00000000-0000-4000-8000-000000000002','2026-01-01');"
           docker exec "$FIXTURE_CONTAINER" psql -X -U postgres -d mb_push_fence -v ON_ERROR_STOP=1 -Atq -c "$query" > /tmp/mb-push-a &
           a=$!

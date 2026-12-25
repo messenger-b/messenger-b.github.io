@@ -126,7 +126,13 @@ const server=createServer(async(req,res)=>{
     if(url.pathname.startsWith('/__fixture_pair/'))return await handlePair(req,res,url);
     const path=url.pathname==='/'?'index.html':url.pathname.slice(1);
     let data;
-    if(path==='config.js')data='window.MESSENGER_B_CONFIG = {};';
+    if(path==='config.js'){
+      // Project only reviewed boolean flags from the actual candidate, never hosted endpoints or keys.
+      const configSource=(await readFile(join(root,'config.js'))).toString('utf8');
+      const flags=['IDEMPOTENT_TEXT_SEND','IDEMPOTENT_MEDIA_SEND','AUTHENTICATED_ACTIVITY','PRIVATE_DATA_CHANNEL'];
+      const config=Object.fromEntries(flags.map(key=>[key,new RegExp(key+':\\s*true\\b').test(configSource)]));
+      data='window.MESSENGER_B_CONFIG = '+JSON.stringify(config)+';';
+    }
     else if(path==='supabase-bridge.js')data=fixture;
     else if(staticFiles.has(path)){
       data=await readFile(join(root,path));
@@ -316,7 +322,8 @@ try{
   await click('[data-open-ctx="203"]');await click('[data-ctx-act="delete"]');
   await wait('document.querySelector("[data-msg-id=\\"203\\"] .msg-bubble").classList.contains("deleted")&&window.__fixture.stats.deletes===1','delete reflected in history');
   await check('!document.querySelector("[data-msg-id=\\"203\\"] .msg-reply-box")','deleted message removes reply and content');
-  await ev('window.__fixture.plan({delay:300,fail:true});true');
+  await check('window.MESSENGER_B_CONFIG.IDEMPOTENT_TEXT_SEND===true&&window.MESSENGER_B_CONFIG.IDEMPOTENT_MEDIA_SEND===true&&window.MESSENGER_B_CONFIG.AUTHENTICATED_ACTIVITY===true&&window.MESSENGER_B_CONFIG.PRIVATE_DATA_CHANNEL===true','release candidate loads four deployed-contract feature flags');
+  await ev('window.MESSENGER_B_CONFIG.IDEMPOTENT_TEXT_SEND=false;window.__fixture.plan({delay:300,fail:true});true');
   await fill('#message-input','Неотправленный текст');
   await click('#btn-send-msg');
   await fill('#message-input','Новый черновик');

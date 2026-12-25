@@ -27,9 +27,9 @@ test('missing RPC fails closed without unsafe fallback',async()=>{
  const {c,calls}=fixture([{data:null,error:{code:'PGRST202'},status:404}]);
  assert.equal((await c.insertTextWithOperation(1,{content:'hello',operationId:key},'alice')).error.code,'PGRST202');assert.equal(calls.length,1);
 });
-test('production feature gate defaults disabled',()=>{
+test('release candidate enables deployed text contract',()=>{
  const config=readFileSync(new URL('../config.js',import.meta.url),'utf8');
- assert.match(config,/IDEMPOTENT_TEXT_SEND:\s*false/);
+ assert.match(config,/IDEMPOTENT_TEXT_SEND:\s*true/);
 });
 
 test('enabled text contract is mandatory even when the caller forgot its operation key',async()=>{
@@ -55,9 +55,9 @@ test('media RPC retries preserve the operation key and exact typed payload',asyn
  assert.equal(calls[0].name,'send_attachment_once');assert.equal(calls[0].args,calls[1].args);
  assert.equal(calls[0].args.p_path,params.p_path);
 });
-test('media feature gate defaults disabled',()=>{
+test('release candidate enables deployed media contract',()=>{
  const config=readFileSync(new URL('../config.js',import.meta.url),'utf8');
- assert.match(config,/IDEMPOTENT_MEDIA_SEND:\s*false/);
+ assert.match(config,/IDEMPOTENT_MEDIA_SEND:\s*true/);
 });
 
 test('session replacement while reading the committed message discards stale confirmation',async()=>{

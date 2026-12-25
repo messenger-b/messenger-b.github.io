@@ -40,3 +40,6 @@ CREATE POLICY poll_read ON public.polls FOR SELECT TO authenticated USING(EXISTS
 REVOKE ALL ON public.polls FROM PUBLIC,anon,authenticated;
 GRANT SELECT ON public.polls TO authenticated;
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.polls TO service_role;
+
+-- Match deployed messages publication; activity publication comes from applied migration.
+ALTER PUBLICATION supabase_realtime ADD TABLE public.messages;
