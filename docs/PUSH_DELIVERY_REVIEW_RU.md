@@ -6,3 +6,6 @@
 
 ## Production preflight
 `supabase/review/rollout_preflight.sql` — read-only fixed catalog predicates for the currently proposed rollout. A PASS only confirms named prerequisites. Missing objects or unexpected grants are blockers; do not auto-repair. Data API exposed schema allowlist, complete RLS, real recipient-bound Push, deployment and rollback sequence, migration ledger reconciliation, lock budget and owner approval remain separate gates.
+
+## Статус 25.12.2026
+SQL-контракт fencing применён в production (20261225051549), проверены service_role grants и сохранение журнала. Edge пока не переключён на v2. См. PRODUCTION_ROLLOUT_20261225_RU.md.
