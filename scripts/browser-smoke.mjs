@@ -316,7 +316,8 @@ try{
   await click('[data-open-ctx="203"]');await click('[data-ctx-act="delete"]');
   await wait('document.querySelector("[data-msg-id=\\"203\\"] .msg-bubble").classList.contains("deleted")&&window.__fixture.stats.deletes===1','delete reflected in history');
   await check('!document.querySelector("[data-msg-id=\\"203\\"] .msg-reply-box")','deleted message removes reply and content');
-  await ev('window.__fixture.plan({delay:300,fail:true});true');
+  await check('window.MESSENGER_B_CONFIG.IDEMPOTENT_TEXT_SEND===true&&window.MESSENGER_B_CONFIG.IDEMPOTENT_MEDIA_SEND===true&&window.MESSENGER_B_CONFIG.AUTHENTICATED_ACTIVITY===true&&window.MESSENGER_B_CONFIG.PRIVATE_DATA_CHANNEL===true','release candidate loads four deployed-contract feature flags');
+  await ev('window.MESSENGER_B_CONFIG.IDEMPOTENT_TEXT_SEND=false;window.__fixture.plan({delay:300,fail:true});true');
   await fill('#message-input','Неотправленный текст');
   await click('#btn-send-msg');
   await fill('#message-input','Новый черновик');
