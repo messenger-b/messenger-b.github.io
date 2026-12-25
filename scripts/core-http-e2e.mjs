@@ -72,6 +72,69 @@ result=await req('/rest/v1/polls?message_id=eq.'+polls[0].data,as(b));check('one
 result=await rpc(a,'send_poll_once',{...pollArgs,p_question:'Different'});check('changed poll payload rejected',!result.ok,result.status);
 result=await rpc(c,'send_poll_once',pollArgs);check('outsider poll denied',!result.ok,result.status);
 result=await send(a,{p_operation_id:pollOp});check('key cannot be reused across message types',!result.ok,result.status);
+
+// Private channel admission alone does not prove event delivery or row isolation.
+// Subscribe with the same unfiltered table subscriptions as the actual bridge.
+async function openPrivateStream(user){
+ const url=new URL('/realtime/v1/websocket',base);url.protocol='ws:';url.searchParams.set('apikey',anon);url.searchParams.set('vsn','1.0.0');
+ const ws=new WebSocket(url),events=[];
+ let joined=false,ready=false,failed=false;
+ const topic='realtime:mb-data:'+user.id;
+ ws.addEventListener('open',()=>ws.send(JSON.stringify({topic,event:'phx_join',payload:{config:{private:true,broadcast:{ack:false,self:false},presence:{key:''},postgres_changes:[{event:'INSERT',schema:'public',table:'messages'},{event:'*',schema:'public',table:'mb_chat_activity'}]},access_token:user.token},ref:'1',join_ref:'1'})),{once:true});
+ ws.addEventListener('message',e=>{
+  let frame;try{frame=JSON.parse(e.data);}catch{return;}
+  if(frame.topic!==topic)return;
+  if(frame.ref==='1'&&frame.event==='phx_reply'){
+   joined=frame.payload?.status==='ok';
+   if(!joined)failed=true;
+  }
+  if(frame.event==='system'&&frame.payload?.extension==='postgres_changes'){
+   if(frame.payload.status==='ok')ready=true;
+   else if(frame.payload.status==='error')failed=true;
+  }
+  if(frame.event==='postgres_changes'&&frame.payload?.data)events.push(frame.payload.data);
+ });
+ ws.addEventListener('error',()=>{failed=true;});
+ try{
+  const until=Date.now()+15000;
+  while(!(joined&&ready)){if(failed||Date.now()>until)throw Error('private data stream did not become ready');await new Promise(r=>setTimeout(r,25));}
+  return{events,close:()=>ws.close()};
+ }catch(error){ws.close();throw error;}
+}
+async function waitEvent(stream,predicate,label){
+ const deadline=Date.now()+10000;
+ while(!stream.events.some(predicate)){if(Date.now()>deadline)throw Error('Missing Realtime event: '+label);await new Promise(r=>setTimeout(r,40));}
+}
+async function verifyPrivateEvents(){
+ const streams=[];
+ try{
+  const member=await openPrivateStream(b);streams.push(member);
+  const outsider=await openPrivateStream(c);streams.push(outsider);
+  check('both private data streams subscribed to postgres_changes',true);
+  const one=await send(a,{p_operation_id:randomUUID(),p_content:'stream member fixture'});
+  const other=await rpc(c,'send_text_once',{p_chat_id:2,p_operation_id:randomUUID(),p_content:'stream outsider control'});
+  assert.ok(one.ok&&other.ok,'Realtime control messages created');
+  const message=(id)=>e=>e.table==='messages'&&e.type==='INSERT'&&Number(e.record?.id)===Number(id);
+  await Promise.all([waitEvent(member,message(one.data),'member message'),waitEvent(outsider,message(other.data),'outsider own control')]);
+  check('member receives actual private-channel INSERT event',true);
+  check('outsider receives own allowed event (positive control)',true);
+  check('private streams do not expose other chat message events',!outsider.events.some(message(one.data))&&!member.events.some(message(other.data)));
+  const preference=await req('/rest/v1/user_settings?user_id=eq.'+a.id,as(a,{method:'PATCH',body:{show_typing:true}}));assert.ok(preference.ok,'enable fixture typing');
+  const activity=await rpc(a,'mb_set_activity',{p_chat_id:1,p_action:'voice'});assert.ok(activity.ok,'publish fixture activity');
+  const voice=e=>e.table==='mb_chat_activity'&&e.record?.user_id===a.id&&e.record?.action==='voice';
+  await waitEvent(member,voice,'authorized voice activity');
+  check('member receives actual authenticated activity event',true);
+  const stop=await rpc(a,'mb_set_activity',{p_chat_id:1,p_action:'stop'});assert.ok(stop.ok,'stop fixture activity');
+  await waitEvent(member,e=>e.table==='mb_chat_activity'&&e.record?.user_id===a.id&&e.record?.action==='stop','activity stop');
+  check('member receives actual stop event',true);
+  // A second ordered control event confirms outsider stream is still live.
+  const control=await rpc(c,'send_text_once',{p_chat_id:2,p_operation_id:randomUUID(),p_content:'stream control after activity'});
+  assert.ok(control.ok);await waitEvent(outsider,message(control.data),'post-activity outsider control');
+  check('outsider cannot observe private chat activity events',!outsider.events.some(voice)&&!outsider.events.some(e=>e.table==='mb_chat_activity'&&e.record?.user_id===a.id));
+ }finally{for(const stream of streams)stream.close();}
+}
+await verifyPrivateEvents();
+
 const object='chat_1/'+a.id+'/fixture.txt',storage='/storage/v1/object/',payload=new Blob(['synthetic fixture only'],{type:'text/plain'});
 const upload=(u,path)=>req(storage+'messenger-files/'+path,as(u,{method:'POST',body:payload,headers:{'Content-Type':'text/plain','x-upsert':'false'}}));
 result=await upload(a,object);check('member uploads own path',result.ok,result.status);
