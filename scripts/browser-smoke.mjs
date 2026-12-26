@@ -199,13 +199,13 @@ try{
   await fill('#quick-notes-area','Alice private fixture');
   await check('localStorage.getItem("mb_grades:synthetic-alice")==="[5]"&&localStorage.getItem("mb_quick_notes:synthetic-alice")==="Alice private fixture"&&document.querySelector("[data-rm-grade]").tagName==="BUTTON"','account-scoped widgets and accessible grade removal');
   await call('Page.navigate',{url:origin+'/?widgetAccount=bob'});
-  await wait('document.querySelectorAll(".chat-item").length===2&&!document.querySelector("#app-shell").classList.contains("hidden")','second widget account boot');
+  await wait('window.__fixture?.actor==="synthetic-bob"&&document.querySelectorAll(".chat-item").length===2&&!document.querySelector("#app-shell").classList.contains("hidden")','second widget account boot');
   await click('.rail-btn[data-section=widgets]');
   await check('document.querySelector("#quick-notes-area").value===""&&document.querySelectorAll("[data-rm-grade]").length===0','second account cannot read first account or legacy widgets');
   await fill('#quick-notes-area','Bob private fixture');
   await click('.grade-btn[data-grade="4"]');
   await call('Page.navigate',{url:origin+'/'});
-  await wait('document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")&&!document.querySelector("#app-shell").classList.contains("hidden")','first widget account returns');
+  await wait('window.__fixture?.actor==="synthetic-alice"&&document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")&&!document.querySelector("#app-shell").classList.contains("hidden")','first widget account returns');
   await click('.rail-btn[data-section=widgets]');
   await check('document.querySelector("#quick-notes-area").value==="Alice private fixture"&&document.querySelector("[data-rm-grade]").textContent==="5"&&localStorage.getItem("mb_grades:synthetic-bob")==="[4]"&&localStorage.getItem("mb_quick_notes")==="legacy fixture"','widgets restored without touching legacy data');
   await click('[data-rm-grade="0"]');
@@ -258,6 +258,10 @@ try{
   let minRatio=Infinity;
   for(const p of palette)for(const ratio of [contrast(p.bg,p.fg),contrast(p.hoverBg,p.hoverFg)]){minRatio=Math.min(minRatio,ratio);assert.ok(ratio>=4.5,p.theme+' '+p.accent+' contrast '+ratio);}
   console.log('BROWSER_PASS primary accent contrast '+palette.length*2+' combinations; minimum '+minRatio.toFixed(2)+':1');
+  const gradeColors=await ev('Array.from(document.querySelectorAll(".grade-btn"),el=>{const s=getComputedStyle(el);const hex=v=>v.match(/\\d+/g).slice(0,3).map(n=>Number(n).toString(16).padStart(2,"0")).join("");return {bg:hex(s.backgroundColor),fg:hex(s.color)};})');
+  assert.equal(gradeColors.length,4);
+  for(const p of gradeColors)assert.ok(contrast(p.bg,p.fg)>=4.5,'grade contrast '+p.bg);
+  console.log('BROWSER_PASS grade button contrast');
   await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await call('Page.navigate',{url:origin+'/?mobile=1'});
   await wait('document.querySelectorAll(".chat-item").length===2&&!document.querySelector("#app-shell").classList.contains("hidden")','mobile boot');

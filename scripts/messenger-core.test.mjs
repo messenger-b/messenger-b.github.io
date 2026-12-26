@@ -30,8 +30,8 @@ test('chat composer ignores IME composition keys and provides accessible search'
   assert.match(app,/class="chat-item .*aria-current=/);
 });
 
-test('draft storage is per-account, excludes unowned legacy drafts and ignores corrupt values', () => {
-  const start = app.indexOf('  function readStoredGrades('), end = app.indexOf('  function capturePrivateState()',start);
+test('draft and widget storage is per-account, excludes unowned legacy data and ignores corrupt values', () => {
+  const start = app.indexOf('  function widgetStorageKey('), end = app.indexOf('  function capturePrivateState()',start);
   assert.ok(start>=0&&end>start);
   const values = new Map([
     ['mb_drafts','{"1":"legacy"}'],
