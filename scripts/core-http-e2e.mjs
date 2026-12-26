@@ -15,7 +15,7 @@ async function user(label){
  const c=await req('/auth/v1/admin/users',{method:'POST',body:{email,password,email_confirm:true}});
  check('create '+label,c.ok,c.status);const id=c.data.id||c.data.user?.id;
  const l=await req('/auth/v1/token?grant_type=password',{token:anon,key:anon,method:'POST',body:{email,password}});
- check('login '+label,l.ok&&!!l.data.access_token,l.status);return{id,token:l.data.access_token};
+ check('login '+label,l.ok&&!!l.data.access_token,l.status);return{id,token:l.data.access_token,email,password};
 }
 async function seed(table,body){const r=await req('/rest/v1/'+table,{method:'POST',body,headers:{Prefer:'return=minimal'}});assert.ok(r.ok,'seed '+table+' '+r.status+' '+String(r.data?.code||'unknown'));}
 const a=await user('alice'),b=await user('bob'),c=await user('outsider');
@@ -118,5 +118,19 @@ check('signed URL remains loopback',signed.origin===new URL(base).origin&&signed
 const bearer=await fetch(signed,{redirect:'error'});check('existing bearer URL remains valid until TTL (documented limit)',bearer.ok&&await bearer.text()==='synthetic fixture only',bearer.status);
 await new Promise(r=>setTimeout(r,5300));
 result=await req('/rest/v1/mb_chat_activity?chat_id=eq.1',as(c));check('outsider still sees no activity',result.ok&&result.data.length===0,result.status);
+// Isolated password-change contract: never mutate any real user's credentials.
+const passwordUser=await user('password-contract');
+const newPassword='Synthetic-New-'+randomUUID()+'!';
+const wrong=await req('/auth/v1/user',as(passwordUser,{method:'PUT',body:{password:newPassword,current_password:'Incorrect-'+randomUUID()}}));
+check('wrong current password rejected',!wrong.ok,wrong.status);
+const loginPassword=pass=>req('/auth/v1/token?grant_type=password',{token:anon,key:anon,method:'POST',body:{email:passwordUser.email,password:pass}});
+const stillOld=await loginPassword(passwordUser.password);
+check('rejected change preserves old credential',stillOld.ok&&!!stillOld.data.access_token,stillOld.status);
+const changed=await req('/auth/v1/user',{token:stillOld.data.access_token,key:anon,method:'PUT',body:{password:newPassword,current_password:passwordUser.password}});
+check('correct current password changes credential',changed.ok,changed.status);
+const oldAfter=await loginPassword(passwordUser.password);
+check('old password rejected after confirmed change',!oldAfter.ok,oldAfter.status);
+const newAfter=await loginPassword(newPassword);
+check('new password authenticates after confirmed change',newAfter.ok&&!!newAfter.data.access_token,newAfter.status);
 console.log('MB_CORE_HTTP_ASSERTIONS='+count);
 console.log('MB_CORE_HTTP_RESULT=PASS');

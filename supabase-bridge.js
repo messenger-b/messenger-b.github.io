@@ -1029,6 +1029,11 @@
 
       const me = await getCurrentProfile();
       if (!me) return jsonRes({ error: 'Требуется авторизация' }, 401);
+      // A caller's expected account is a race guard, never an authorization source.
+      if (init.expectedUserId != null && init.expectedUserId !== me.id) return jsonRes({ error: 'Сессия изменилась' }, 401);
+      const requestEpoch = sessionEpoch;
+      const requestCurrent = () => requestEpoch === sessionEpoch && sessionIdentity === me.id;
+      const staleSession = () => jsonRes({ error: 'Сессия изменилась' }, 401);
 
       if (method === 'GET' && pathname === '/api/auth/me') {
         const [s, blockedRes, ordered] = await Promise.all([
@@ -1037,6 +1042,7 @@
           getClassesList(),
           refreshFriendIds(me.id,true),
         ]);
+        if (!requestCurrent()) return staleSession();
         return jsonRes({
           user: formatProfile(me),
           settings: formatSettings(s),
@@ -1047,7 +1053,13 @@
       }
 
       if (method === 'POST' && pathname === '/api/auth/change-password') {
-        const { error } = await sb.auth.updateUser({ password: String(body.newPassword || '') });
+        const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+        const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+        if (!currentPassword || newPassword.length < 6) return jsonRes({ error: 'Укажите текущий пароль и новый пароль (не менее 6 символов)' }, 400);
+        if (!requestCurrent()) return staleSession();
+        // Supabase Auth validates the current password atomically with the change.
+        const { error } = await sb.auth.updateUser({ password: newPassword, current_password: currentPassword });
+        if (!requestCurrent()) return staleSession();
         if (error) return jsonRes({ error: error.message }, 400);
         return jsonRes({ ok: true });
       }
@@ -1068,16 +1080,21 @@
       }
 
       if (method === 'PATCH' && pathname === '/api/profile') {
-        const { error } = await sb.from('profiles').update({
+        if (!requestCurrent()) return staleSession();
+        const result = await sb.from('profiles').update({
           display_name: body.displayName,
           username: String(body.username || '').toLowerCase().replace(/^@/, ''),
           bio: body.bio || '',
           status_emoji: body.statusEmoji || '',
           avatar_color: body.avatarColor || '#2AABEE',
-        }).eq('id', me.id);
-        if (error) return jsonRes({ error: error.message }, 400);
+        }).eq('id', me.id).select('id').maybeSingle();
+        if (!requestCurrent()) return staleSession();
+        const failed = affectedRowResponse(result, 'Не удалось сохранить профиль');
+        if (failed) return failed;
         invalidateProfileCache();
-        return jsonRes({ user: formatProfile(await getCurrentProfile(true)) });
+        const updated = await getCurrentProfile(true);
+        if (!requestCurrent() || updated?.id !== me.id) return staleSession();
+        return jsonRes({ user: formatProfile(updated) });
       }
 
       if (method === 'POST' && pathname === '/api/profile/avatar') {
@@ -1087,13 +1104,18 @@
         }
         const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'png';
         const pathKey = `avatars/${me.id}/${Date.now()}.${ext}`;
+        if (!requestCurrent()) return staleSession();
         const { error } = await sb.storage.from('messenger-files').upload(pathKey, file, { upsert: false, contentType: file.type, cacheControl: '300' });
+        if (!requestCurrent()) return staleSession();
         if (error) return jsonRes({ error: error.message }, 400);
-        const { error: profileError } = await sb.from('profiles').update({ avatar_url: pathKey }).eq('id', me.id);
-        if (profileError) return jsonRes({ error: profileError.message }, 400);
+        const result = await sb.from('profiles').update({ avatar_url: pathKey }).eq('id', me.id).select('id').maybeSingle();
+        if (!requestCurrent()) return staleSession();
+        const failed = affectedRowResponse(result, 'Не удалось сохранить аватар');
+        if (failed) return failed;
         invalidateProfileCache();
         const updated = await getCurrentProfile(true);
-        return jsonRes({ avatarUrl: updated?.avatar_url || null, user: formatProfile(updated) });
+        if (!requestCurrent() || updated?.id !== me.id) return staleSession();
+        return jsonRes({ avatarUrl: updated.avatar_url || null, user: formatProfile(updated) });
       }
 
       if (method === 'PATCH' && pathname === '/api/settings') {
@@ -1117,20 +1139,30 @@
         if (body.allowGroupAdd) patch.allow_group_add = body.allowGroupAdd;
         if (body.allowFriendRequests) patch.allow_friend_requests = body.allowFriendRequests;
         if (typeof body.showReadReceipts === 'boolean') patch.show_read_receipts = body.showReadReceipts;
+        if (!requestCurrent()) return staleSession();
         if (body.removeAppLockPin || body.appLockPin) {
           const pin = body.removeAppLockPin ? null : String(body.appLockPin);
           const { error: pinError } = await sb.rpc('set_my_app_lock_pin', { p_pin: pin });
+          if (!requestCurrent()) return staleSession();
           if (pinError) return jsonRes({ error: pinError.message }, 400);
         }
 
-        const { error } = await sb.from('user_settings').upsert({ user_id: me.id, ...patch }).select(SETTINGS_COLUMNS).maybeSingle();
-        if (error) return jsonRes({ error: error.message }, 400);
+        // PIN-only operations do not rewrite ordinary preference rows.
+        if (Object.keys(patch).length) {
+          const result = await sb.from('user_settings').update(patch).eq('user_id', me.id).select(SETTINGS_COLUMNS).maybeSingle();
+          if (!requestCurrent()) return staleSession();
+          const failed = affectedRowResponse(result, 'Не удалось сохранить настройки');
+          if (failed) return failed;
+        }
         const settings = await getCurrentSettings(me.id);
+        if (!requestCurrent()) return staleSession();
         return jsonRes({ settings: formatSettings(settings) });
       }
 
       if (method === 'POST' && pathname === '/api/settings/verify-pin') {
+        if (!requestCurrent()) return staleSession();
         const { data, error } = await sb.rpc('verify_my_app_lock_pin', { p_pin: String(body.pin || '') });
+        if (!requestCurrent()) return staleSession();
         if (error) return jsonRes({ error: error.message }, 400);
         return jsonRes({ valid: data === true });
       }
