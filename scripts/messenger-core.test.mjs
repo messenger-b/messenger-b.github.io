@@ -37,9 +37,14 @@ test('draft storage is per-account, excludes unowned legacy drafts and ignores c
     ['mb_drafts','{"1":"legacy"}'],
     ['mb_drafts:alice','{"1":"Alice","x":"ignored","2":5,"__proto__":"ignored"}'],
     ['mb_drafts:bob','{"1":"Bob"}'],
-    ['mb_grades','invalid'],
+    ['mb_grades','[5]'],
+    ['mb_grades:alice','[5,4,0,"5",6]'],
+    ['mb_grades:bob','[2]'],
+    ['mb_quick_notes','legacy note'],
+    ['mb_quick_notes:alice','Alice note'],
+    ['mb_quick_notes:bob','Bob note'],
   ]);
-  const context = { localStorage:{ getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v) },state:{user:{id:'alice'},drafts:{'3':'new'}} };
+  const context = { localStorage:{ getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v) },state:{user:{id:'alice'},drafts:{'3':'new'}},appLocked:false,logoutPending:false };
   vm.runInNewContext(app.slice(start,end),context);
   assert.equal(context.loadDrafts('alice')['1'],'Alice');
   assert.equal(context.loadDrafts('bob')['1'],'Bob');
@@ -48,6 +53,28 @@ test('draft storage is per-account, excludes unowned legacy drafts and ignores c
   assert.equal(context.loadDrafts('alice').x,undefined);
   assert.equal(context.loadDrafts('alice').__proto__,undefined);
   assert.equal(context.readStoredGrades().length,0);
+  assert.deepEqual(Array.from(context.readStoredGrades('alice')),[5,4]);
+  assert.deepEqual(Array.from(context.readStoredGrades('bob')),[2]);
+  assert.equal(context.readStoredGrades('charlie').length,0);
+  assert.equal(context.readStoredNotes('alice'),'Alice note');
+  assert.equal(context.readStoredNotes('bob'),'Bob note');
+  assert.equal(context.readStoredNotes('charlie'),'');
+  assert.equal(context.saveWidgetValue('grades',[3]),true);
+  assert.equal(context.saveWidgetValue('quick_notes','new note'),true);
+  assert.equal(values.get('mb_grades:alice'),'[3]');
+  assert.equal(values.get('mb_grades:bob'),'[2]');
+  assert.equal(values.get('mb_quick_notes:alice'),'new note');
+  assert.equal(values.get('mb_quick_notes:bob'),'Bob note');
+  assert.equal(values.get('mb_grades'),'[5]');
+  assert.equal(values.get('mb_quick_notes'),'legacy note');
+  context.appLocked=true;
+  assert.equal(context.saveWidgetValue('quick_notes','locked'),false);
+  context.appLocked=false; context.logoutPending=true;
+  assert.equal(context.saveWidgetValue('grades',[1]),false);
+  context.logoutPending=false;
+  context.localStorage.setItem=()=>{throw Error('quota');};
+  assert.equal(context.saveWidgetValue('quick_notes','unsaved'),false);
+  context.localStorage.setItem=(k,v)=>values.set(k,v);
   context.saveDrafts();
   assert.equal(JSON.parse(values.get('mb_drafts:alice'))['3'],'new');
   assert.equal(JSON.parse(values.get('mb_drafts:bob'))['1'],'Bob');
@@ -471,4 +498,26 @@ test('foreground notification honors mute, disabled preference and currently vie
   const f=foregroundPushFixture(opts);f.receive({chatId:1,messageId:8,body:'private'});
   assert.equal(f.displayed.length,0);assert.equal(f.sounds,0);
  }
+});
+
+test('Pomodoro derives elapsed time from a deadline and resets when private widgets clear', () => {
+  const start=app.indexOf('  function stopPomoTimer('),end=app.indexOf('  function renderGrades(',start);
+  assert.ok(start>=0&&end>start);
+  const state={pomoTimer:1,pomoDeadline:10000,pomoSeconds:25,pomoIsBreak:false,grades:[5]};
+  const nodes=new Map();
+  const context={state,clearInterval:id=>assert.equal(id,1),updatePomoUI(){},renderGrades(){},playNotificationSound(){},toast(){},$:id=>{if(!nodes.has(id))nodes.set(id,{});return nodes.get(id);}};
+  vm.runInNewContext(app.slice(start,end),context);
+  context.tickPomoTimer(7250);
+  assert.equal(state.pomoSeconds,3);
+  context.tickPomoTimer(12000);
+  assert.equal(state.pomoTimer,null);
+  assert.equal(state.pomoDeadline,0);
+  assert.equal(state.pomoIsBreak,true);
+  assert.equal(state.pomoSeconds,300);
+  nodes.set('#quick-notes-area',{value:'private note'});
+  context.clearPrivateWidgets();
+  assert.equal(state.pomoSeconds,1500);
+  assert.equal(state.pomoIsBreak,false);
+  assert.equal(state.grades.length,0);
+  assert.equal(nodes.get('#quick-notes-area').value,'');
 });

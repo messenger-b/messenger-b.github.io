@@ -69,7 +69,8 @@
     pomoSeconds: 25 * 60,
     pomoIsBreak: false,
     pomoTimer: null,
-    grades: readStoredGrades(),
+    pomoDeadline: 0,
+    grades: [],
     searchMode: false,
     emojiCat: 'popular',
     mentionQuery: null,
@@ -103,11 +104,29 @@
   const pickerContexts = new Map();
 
   // ==================== HELPERS ====================
-  function readStoredGrades() {
+  function widgetStorageKey(kind, userId) {
+    return userId && ['grades', 'quick_notes'].includes(kind) ? 'mb_' + kind + ':' + userId : null;
+  }
+  function readStoredGrades(userId) {
+    const key = widgetStorageKey('grades', userId);
+    if (!key) return [];
     try {
-      const value = JSON.parse(localStorage.getItem('mb_grades') || '[]');
+      const value = JSON.parse(localStorage.getItem(key) || '[]');
       return Array.isArray(value) ? value.filter(grade => Number.isInteger(grade) && grade >= 1 && grade <= 5) : [];
     } catch { return []; }
+  }
+  function readStoredNotes(userId) {
+    const key = widgetStorageKey('quick_notes', userId);
+    if (!key) return '';
+    try { return localStorage.getItem(key) || ''; } catch { return ''; }
+  }
+  function saveWidgetValue(kind, value) {
+    const key = widgetStorageKey(kind, state.user?.id);
+    if (!key || appLocked || logoutPending) return false;
+    try {
+      localStorage.setItem(key, kind === 'grades' ? JSON.stringify(value) : String(value));
+      return true;
+    } catch { return false; }
   }
   function draftKey(userId) { return userId ? 'mb_drafts:' + userId : null; }
   function loadDrafts(userId) {
@@ -3038,9 +3057,48 @@
     $('#pomo-mode-badge').textContent = state.pomoIsBreak ? 'Перерыв 5 мин' : 'Учёба 25 мин';
     $('#pomo-start').textContent = state.pomoTimer ? 'Пауза' : 'Старт';
   }
+  function stopPomoTimer() {
+    if (state.pomoTimer !== null) clearInterval(state.pomoTimer);
+    state.pomoTimer = null;
+    state.pomoDeadline = 0;
+  }
+  function tickPomoTimer(now = Date.now()) {
+    if (!state.pomoDeadline) return;
+    state.pomoSeconds = Math.max(0, Math.ceil((state.pomoDeadline - now) / 1000));
+    if (state.pomoSeconds === 0) {
+      stopPomoTimer();
+      playNotificationSound();
+      toast(state.pomoIsBreak ? 'Перерыв окончен!' : 'Пора на перерыв 5 мин.', 'success');
+      state.pomoIsBreak = !state.pomoIsBreak;
+      state.pomoSeconds = state.pomoIsBreak ? 300 : 1500;
+    }
+    updatePomoUI();
+  }
+  function clearPrivateWidgets() {
+    stopPomoTimer();
+    state.pomoSeconds = 1500;
+    state.pomoIsBreak = false;
+    state.grades = [];
+    $('#quick-notes-area').value = '';
+    $('#quick-notes-status').textContent = 'На этом устройстве';
+    $('#grade-storage-status').textContent = '';
+    renderGrades();
+    updatePomoUI();
+  }
+  function hydratePrivateWidgets() {
+    state.grades = readStoredGrades(state.user?.id);
+    $('#quick-notes-area').value = readStoredNotes(state.user?.id);
+    $('#quick-notes-status').textContent = 'На этом устройстве';
+    $('#grade-storage-status').textContent = '';
+    renderGrades();
+  }
+  function commitGrades() {
+    const saved = saveWidgetValue('grades', state.grades);
+    $('#grade-storage-status').textContent = saved ? '' : 'Не удалось сохранить оценки на устройстве.';
+    renderGrades();
+  }
   function renderGrades() {
-    try { localStorage.setItem('mb_grades', JSON.stringify(state.grades)); } catch {}
-    $('#grade-list-view').innerHTML = state.grades.map((g, i) => `<span class="grade-chip" data-rm-grade="${i}">${g}</span>`).join('');
+    $('#grade-list-view').innerHTML = state.grades.map((g, i) => `<button type="button" class="grade-chip" data-rm-grade="${i}" aria-label="Удалить оценку ${g}">${g}</button>`).join('');
     if (state.grades.length === 0) { $('#grade-avg-badge').textContent = '—'; $('#grade-advice').textContent = 'Добавьте оценки для прогноза.'; return; }
     const sum = state.grades.reduce((a, b) => a + b, 0), avg = sum / state.grades.length;
     $('#grade-avg-badge').textContent = avg.toFixed(2);
@@ -3351,6 +3409,8 @@
     state.attachmentJobs.clear();
     state.textOperations.clear();
     state.readReceipts.clear();
+    clearPrivateWidgets();
+    if (state.activeAudio) { state.activeAudio.audio.pause(); state.activeAudio = null; }
     renderAttachmentStatus();
     stopLiveSync();
     state.replyTo = null;
@@ -3398,6 +3458,7 @@
     const userId = state.user.id;
     const isCurrent = capturePrivateState();
     const task = (async () => {
+      hydratePrivateWidgets();
       $('#app-shell').classList.remove('hidden');
       hydrateSettingsUI();
       updateNotifPromptUI();
@@ -3472,8 +3533,11 @@
       $('#pwa-install-btn-auth').classList.remove('hidden'); $('#pwa-install-btn-settings').classList.remove('hidden');
     });
     const notesEl = $('#quick-notes-area');
-    notesEl.value = localStorage.getItem('mb_quick_notes') || '';
-    notesEl.addEventListener('input', () => localStorage.setItem('mb_quick_notes', notesEl.value));
+    notesEl.addEventListener('input', () => {
+      if (!state.user || appLocked || logoutPending) return;
+      const saved = saveWidgetValue('quick_notes', notesEl.value);
+      $('#quick-notes-status').textContent = saved ? 'На этом устройстве' : 'Не удалось сохранить';
+    });
     renderGrades(); updatePomoUI();
 
     try {
@@ -4033,15 +4097,49 @@
   });
 
   $('#pomo-start').addEventListener('click', () => {
-    if (state.pomoTimer) { clearInterval(state.pomoTimer); state.pomoTimer = null; }
-    else { state.pomoTimer = setInterval(() => { state.pomoSeconds--; if (state.pomoSeconds <= 0) { clearInterval(state.pomoTimer); state.pomoTimer = null; playNotificationSound(); toast(state.pomoIsBreak ? 'Перерыв окончен!' : 'Пора на перерыв 5 мин.', 'success'); state.pomoIsBreak = !state.pomoIsBreak; state.pomoSeconds = state.pomoIsBreak ? 300 : 1500; } updatePomoUI(); }, 1000); }
+    if (!state.user || appLocked || logoutPending) return;
+    if (state.pomoTimer !== null) {
+      tickPomoTimer();
+      stopPomoTimer();
+    } else {
+      const isCurrent = capturePrivateState();
+      state.pomoDeadline = Date.now() + state.pomoSeconds * 1000;
+      const timer = setInterval(() => {
+        if (state.pomoTimer === timer && isCurrent() && !logoutPending) tickPomoTimer();
+      }, 1000);
+      state.pomoTimer = timer;
+    }
     updatePomoUI();
   });
-  $('#pomo-reset').addEventListener('click', () => { clearInterval(state.pomoTimer); state.pomoTimer = null; state.pomoSeconds = state.pomoIsBreak ? 300 : 1500; updatePomoUI(); });
-  $('#pomo-switch').addEventListener('click', () => { clearInterval(state.pomoTimer); state.pomoTimer = null; state.pomoIsBreak = !state.pomoIsBreak; state.pomoSeconds = state.pomoIsBreak ? 300 : 1500; updatePomoUI(); });
-  $$('.grade-btn').forEach((b) => b.addEventListener('click', () => { state.grades.push(Number(b.dataset.grade)); renderGrades(); }));
-  $('#grade-clear').addEventListener('click', () => { state.grades = []; renderGrades(); });
-  $('#grade-list-view').addEventListener('click', (e) => { const c = e.target.closest('[data-rm-grade]'); if (c) { state.grades.splice(Number(c.dataset.rmGrade), 1); renderGrades(); } });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.user && !appLocked && !logoutPending) tickPomoTimer();
+  });
+  $('#pomo-reset').addEventListener('click', () => {
+    if (!state.user || appLocked || logoutPending) return;
+    stopPomoTimer(); state.pomoSeconds = state.pomoIsBreak ? 300 : 1500; updatePomoUI();
+  });
+  $('#pomo-switch').addEventListener('click', () => {
+    if (!state.user || appLocked || logoutPending) return;
+    stopPomoTimer(); state.pomoIsBreak = !state.pomoIsBreak; state.pomoSeconds = state.pomoIsBreak ? 300 : 1500; updatePomoUI();
+  });
+  $$('.grade-btn').forEach((b) => b.addEventListener('click', () => {
+    if (!state.user || appLocked || logoutPending) return;
+    state.grades.push(Number(b.dataset.grade)); commitGrades();
+  }));
+  $('#grade-clear').addEventListener('click', () => {
+    if (!state.user || appLocked || logoutPending) return;
+    state.grades = []; commitGrades();
+  });
+  $('#grade-list-view').addEventListener('click', (e) => {
+    if (!state.user || appLocked || logoutPending) return;
+    const c = e.target.closest('[data-rm-grade]');
+    if (!c) return;
+    const index = Number(c.dataset.rmGrade);
+    if (!Number.isInteger(index) || index < 0 || index >= state.grades.length) return;
+    state.grades.splice(index, 1); commitGrades();
+    const next = $('#grade-list-view').children[Math.min(index, state.grades.length - 1)];
+    (next || $('#grade-clear')).focus();
+  });
 
   $('#settings-tabs').addEventListener('click', (e) => {
     const b = e.target.closest('[data-settings-tab]'); if (!b) return;
