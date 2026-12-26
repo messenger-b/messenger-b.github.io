@@ -85,6 +85,7 @@ test('worker precaches versioned shell and deletes only old Messenger B caches',
   const w = worker();
   await w.fire('install');
   assert.ok(w.calls.added.includes(appAsset));
+  assert.ok(w.calls.added.includes('/vendor/supabase-js-2.121.0.js'));
   assert.ok(w.calls.added.includes('/index.html'));
   await w.fire('activate');
   assert.deepEqual(w.calls.deleted, ['messenger-b-shell-old']);

@@ -1,0 +1,46 @@
+name: Verify vendored SDK provenance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'vendor/**'
+      - '.github/workflows/verify-vendored-sdk.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'vendor/**'
+      - '.github/workflows/verify-vendored-sdk.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Compare exact npm release and committed files without lifecycle scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib, re, subprocess, tempfile, tarfile, hashlib
+          root=pathlib.Path.cwd()
+          meta=json.loads((root/'vendor/supabase-js.json').read_text())
+          assert meta['name']=='@supabase/supabase-js'
+          assert re.fullmatch(r'\d+\.\d+\.\d+',meta['version'])
+          assert meta['sourceFile']=='package/dist/umd/supabase.js'
+          assert meta['sdk']['path']=='vendor/supabase-js-'+meta['version']+'.js'
+          assert meta['license']['path']=='vendor/supabase-js-LICENSE'
+          with tempfile.TemporaryDirectory() as work:
+              info=json.loads(subprocess.check_output(['npm','pack','--ignore-scripts','--json',meta['name']+'@'+meta['version']],cwd=work,text=True))[0]
+              assert info['version']==meta['version'] and info['integrity']==meta['npmIntegrity']
+              with tarfile.open(pathlib.Path(work)/info['filename']) as archive:
+                  for key,source in [('sdk',meta['sourceFile']),('license','package/LICENSE')]:
+                      upstream=archive.extractfile(source).read()
+                      local=(root/meta[key]['path']).read_bytes()
+                      assert upstream==local and len(local)==meta[key]['bytes']
+                      assert hashlib.sha256(local).hexdigest()==meta[key]['sha256']
+                      print(key+': exact published bytes verified')
+          PY
