@@ -668,8 +668,8 @@
       subscriptionError = err;
       console.warn('[Web Push] Subscription failed:', err);
     }
-    try { await saveSettingPatch({ desktopNotifications: true }); }
-    catch (err) { console.warn('[Notifications] Не удалось сохранить настройку:', err); }
+    const saved = await saveSettingPatch({ desktopNotifications: true });
+    if (!saved) { updateNotifPromptUI(); return false; }
 
     if (pushReady) {
       lastWebPushError = '';
@@ -709,7 +709,7 @@
         return false;
       }
       lastWebPushError = '';
-      await saveSettingPatch({ desktopNotifications: true });
+      if (!await saveSettingPatch({ desktopNotifications: true })) { updateNotifPromptUI(); return false; }
       updateNotifPromptUI();
       toast('Фоновая Push-подписка создана и сохранена в Supabase.', 'success');
       return true;
@@ -3193,8 +3193,22 @@
     $('#prof-avatar-color').value = u.avatarColor || '#2AABEE';
     $('#prof-bio').value = u.bio || '';
 
-    $$('#pref-theme-group button').forEach((b) => b.classList.toggle('active', b.dataset.themeVal === s.theme));
-    $$('#pref-accent-group button').forEach((b) => b.classList.toggle('active', b.dataset.accentVal === s.accent));
+    hydratePreferenceUI();
+
+    const isAdmin = u.role === 'admin', isManager = u.role === 'admin' || u.role === 'teacher';
+    const isAcad = ['admin', 'teacher', 'leader'].includes(u.role);
+    $$('.admin-only').forEach((el) => el.classList.toggle('hidden', !isAdmin));
+    $$('.manager-only').forEach((el) => el.classList.toggle('hidden', !isManager));
+    $$('.academic-editor-only').forEach((el) => el.classList.toggle('hidden', !isAcad));
+    if ($('#tab-btn-manage')) $('#tab-btn-manage').innerHTML = `${ico('shield', 15)} ${isAdmin ? 'Администрирование' : 'Мой класс'}`;
+    if ($('#rail-admin-label')) $('#rail-admin-label').textContent = isAdmin ? 'Админ' : 'Класс';
+    populateClassSelectors();
+  }
+
+  function hydratePreferenceUI() {
+    const s = state.settings;
+    if (!s) return;
+    syncSettingsChoiceButtons(s);
     $('#pref-wallpaper').value = s.wallpaper;
     if ($('#pref-bubble-style')) $('#pref-bubble-style').value = s.bubbleStyle || 'classic';
     $('#pref-font-size').value = String(s.fontSize);
@@ -3219,15 +3233,6 @@
 
     $('#notif-sound').checked = s.soundEnabled;
     $('#notif-desktop').checked = s.desktopNotifications;
-
-    const isAdmin = u.role === 'admin', isManager = u.role === 'admin' || u.role === 'teacher';
-    const isAcad = ['admin', 'teacher', 'leader'].includes(u.role);
-    $$('.admin-only').forEach((el) => el.classList.toggle('hidden', !isAdmin));
-    $$('.manager-only').forEach((el) => el.classList.toggle('hidden', !isManager));
-    $$('.academic-editor-only').forEach((el) => el.classList.toggle('hidden', !isAcad));
-    if ($('#tab-btn-manage')) $('#tab-btn-manage').innerHTML = `${ico('shield', 15)} ${isAdmin ? 'Администрирование' : 'Мой класс'}`;
-    if ($('#rail-admin-label')) $('#rail-admin-label').textContent = isAdmin ? 'Админ' : 'Класс';
-    populateClassSelectors();
   }
 
   function populateClassSelectors() {
@@ -3238,50 +3243,79 @@
 
   function syncSettingsChoiceButtons(settings = state.settings) {
     if (!settings) return;
-    $$('#pref-theme-group [data-theme-val]').forEach((b) => b.classList.toggle('active', b.dataset.themeVal === settings.theme));
-    $$('#pref-accent-group [data-accent-val]').forEach((b) => b.classList.toggle('active', b.dataset.accentVal === settings.accent));
+    const mark = (button, active) => {
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    };
+    $$('#pref-theme-group [data-theme-val]').forEach((b) => mark(b, b.dataset.themeVal === settings.theme));
+    $$('#pref-accent-group [data-accent-val]').forEach((b) => mark(b, b.dataset.accentVal === settings.accent));
   }
 
   let settingsSaveQueue = Promise.resolve();
   let settingsSaveRevision = 0;
   let confirmedSettings = null;
+  let privacyLoadGeneration = 0;
+  let adminLoadGeneration = 0;
+  function setSettingsSaveStatus(message = '', error = false) {
+    const status = $('#settings-save-status');
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle('save-error', error);
+  }
   async function saveSettingPatch(patch) {
-    if (!state.settings) return;
+    if (!state.user || !state.settings || appLocked || logoutPending) return false;
+    const userId = state.user.id;
+    const isCurrent = capturePrivateState();
+    const current = () => isCurrent() && !logoutPending;
     if (!confirmedSettings) confirmedSettings = { ...state.settings };
-    const next = { ...state.settings, ...patch };
-    if (Object.prototype.hasOwnProperty.call(patch, 'appLockPin')) next.hasAppLockPin = Boolean(patch.appLockPin);
-    if (patch.removeAppLockPin) next.hasAppLockPin = false;
+    const changes = { ...patch };
+    const next = { ...state.settings, ...changes };
+    // Never put a raw PIN in state, and never optimistically claim a PIN exists.
+    delete next.appLockPin;
+    delete next.removeAppLockPin;
     const revision = ++settingsSaveRevision;
     applySettings(next);
     syncSettingsChoiceButtons(next);
-
-    const fullPatch = {
-      theme: next.theme, accent: next.accent, wallpaper: next.wallpaper,
-      fontSize: next.fontSize, bubbleRadius: next.bubbleRadius, bubbleStyle: next.bubbleStyle,
-      compactMode: next.compactMode, animationsEnabled: next.animationsEnabled,
-      largeEmojis: next.largeEmojis, sendOnEnter: next.sendOnEnter,
-      soundEnabled: next.soundEnabled, desktopNotifications: next.desktopNotifications,
-      hideNotifPreview: next.hideNotifPreview, showLastSeen: next.showLastSeen,
-      showTyping: next.showTyping, allowDm: next.allowDm, allowGroupAdd: next.allowGroupAdd,
-      allowFriendRequests: next.allowFriendRequests, showReadReceipts: next.showReadReceipts,
-    };
-    if (Object.prototype.hasOwnProperty.call(patch, 'appLockPin')) fullPatch.appLockPin = patch.appLockPin;
-    if (patch.removeAppLockPin) fullPatch.removeAppLockPin = true;
+    setSettingsSaveStatus('Сохранение…');
 
     const task = settingsSaveQueue.then(async () => {
-      const res = await api('/api/settings', { method: 'PATCH', body: fullPatch });
-      confirmedSettings = { ...res.settings };
-      if (revision === settingsSaveRevision) { applySettings(res.settings); hydrateSettingsUI(); }
-    }).catch((err) => {
-      if (revision === settingsSaveRevision) { applySettings(confirmedSettings || state.settings); hydrateSettingsUI(); toast(err.message, 'error'); }
+      if (!current()) return false;
+      try {
+        const res = await api('/api/settings', { method: 'PATCH', body: changes, expectedUserId: userId });
+        if (!current()) return false;
+        if (!res.settings || typeof res.settings !== 'object') throw Error('Сервер не подтвердил сохранение настроек');
+        if (changes.appLockPin && res.settings.hasAppLockPin !== true ||
+            changes.removeAppLockPin && res.settings.hasAppLockPin !== false) throw Error('Сервер не подтвердил изменение PIN');
+        confirmedSettings = { ...res.settings };
+        if (revision === settingsSaveRevision) {
+          applySettings(res.settings);
+          hydratePreferenceUI();
+          setSettingsSaveStatus('Настройки сохранены');
+        }
+        return true;
+      } catch (err) {
+        if (!current()) return false;
+        if (revision === settingsSaveRevision) {
+          applySettings(confirmedSettings || state.settings);
+          hydratePreferenceUI();
+          setSettingsSaveStatus('Не удалось подтвердить сохранение', true);
+        }
+        toast(err.message || 'Не удалось сохранить настройки', 'error');
+        return false;
+      }
     });
-    settingsSaveQueue = task.catch(() => {});
-    await task;
+    settingsSaveQueue = task.then(() => {}, () => {});
+    return task;
   }
 
   async function loadPrivacyLists() {
+    if (!state.user || appLocked || logoutPending) return;
+    const generation = ++privacyLoadGeneration;
+    const isCurrent = capturePrivateState();
+    const userId = state.user.id;
     try {
-      const [blk, ses] = await Promise.all([api('/api/privacy/blocked'), api('/api/auth/sessions')]);
+      const [blk, ses] = await Promise.all([api('/api/privacy/blocked', { expectedUserId: userId }), api('/api/auth/sessions', { expectedUserId: userId })]);
+      if (!isCurrent() || logoutPending || generation !== privacyLoadGeneration) return;
       state.blockedIds = new Set(blk.blocked.map((b) => b.id));
       $('#blocked-users-list').innerHTML = blk.blocked.length === 0 ? '<span class="muted small">Чёрный список пуст</span>'
         : blk.blocked.map((u) => `<div class="list-row"><span>${escapeHtml(u.displayName)} (@${escapeHtml(u.username)})</span><button type="button" class="btn btn-sm btn-ghost" data-unblock="${u.id}">Разблокировать</button></div>`).join('');
@@ -3293,9 +3327,13 @@
   }
 
   async function loadDedicatedAdminPanel() {
-    if (state.user?.role !== 'admin' && state.user?.role !== 'teacher') return;
+    if (appLocked || logoutPending || (state.user?.role !== 'admin' && state.user?.role !== 'teacher')) return;
+    const generation = ++adminLoadGeneration;
+    const isCurrent = capturePrivateState();
+    const userId = state.user.id;
     try {
-      const [st, usersData] = await Promise.all([api('/api/manage/stats'), api('/api/users')]);
+      const [st, usersData] = await Promise.all([api('/api/manage/stats', { expectedUserId: userId }), api('/api/users', { expectedUserId: userId })]);
+      if (!isCurrent() || logoutPending || generation !== adminLoadGeneration || !['admin', 'teacher'].includes(state.user?.role)) return;
       state.users = usersData.users || state.users;
       const visibleUsers = state.user.role === 'admin'
         ? state.users
@@ -3448,6 +3486,17 @@
 
   function clearPrivateAppState() {
     ++privateStateEpoch;
+    ++settingsSaveRevision;
+    ++privacyLoadGeneration;
+    ++adminLoadGeneration;
+    confirmedSettings = null;
+    setSettingsSaveStatus();
+    for (const id of ['#priv-pin-input', '#pwd-current', '#pwd-new', '#prof-display-name', '#prof-username', '#prof-status-emoji', '#prof-bio', '#avatar-upload-input']) {
+      const input = $(id);
+      if (input) input.value = '';
+    }
+    for (const id of ['#blocked-users-list', '#sessions-list', '#admin-users-list', '#adm-users-list', '#adm-stats-grid']) $(id)?.replaceChildren();
+    for (const id of ['#btn-set-pin', '#btn-remove-pin', '#profile-form button[type="submit"]', '#password-form button[type="submit"]']) if ($(id)) $(id).disabled = false;
     ++state.chatOpenToken;
     ++messageLoadGeneration;
     stopVoiceRecording(false);
@@ -3508,6 +3557,7 @@
       hydratePrivateWidgets();
       $('#app-shell').classList.remove('hidden');
       hydrateSettingsUI();
+      if (state.activeSection === 'settings' && $('#settings-tab-privacy')?.classList.contains('active')) void loadPrivacyLists();
       updateNotifPromptUI();
       renderEmojiGrid();
       connectRealtime();
@@ -3544,7 +3594,7 @@
     if (passwordRecoveryPending && options.allowRecovery !== true) return;
     if (state.user?.id !== meData.user.id) ++privateStateEpoch;
     state.user = meData.user;
-    state.drafts = loadDrafts(state.user.id);
+    state.drafts = Object.create(null);
     state.classes = meData.classes || state.classes;
     state.className = meData.user.className || meData.defaultClass || '7Б';
     state.selectedAcademicClassId = meData.user.classId || state.classes[0]?.id || null;
@@ -3565,6 +3615,7 @@
       return;
     }
 
+    state.drafts = loadDrafts(state.user.id);
     $('#pin-lock-screen').classList.add('hidden');
     await initializeAuthenticatedApp();
   }
@@ -3601,7 +3652,8 @@
       const me = await api('/api/auth/me');
       if (passwordRecoveryPending) return;
       await enterApp(me);
-    } catch {
+    } catch (error) {
+      if (error?.status !== 401) console.warn('[Boot] Initialization failed:', error?.message || 'Unknown error');
       $('#app-shell').classList.add('hidden');
       $('#auth-view').classList.remove('hidden');
     }
@@ -3753,11 +3805,24 @@
   $('#pin-unlock-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const submit = $('#pin-unlock-form button[type="submit"]');
+    if (submit.disabled || !state.user || !appLocked) return;
+    const userId = state.user.id, epoch = privateStateEpoch;
+    const current = () => state.user?.id === userId && privateStateEpoch === epoch && appLocked && !logoutPending;
     submit.disabled = true;
     $('#pin-unlock-error').classList.add('hidden');
     try {
-      const res = await api('/api/settings/verify-pin', { method: 'POST', body: { pin: $('#pin-unlock-input').value.trim() } });
+      const res = await api('/api/settings/verify-pin', { method: 'POST', body: { pin: $('#pin-unlock-input').value.trim() }, expectedUserId: userId });
+      if (!current()) return;
       if (res.valid) {
+        // Finish/cancel older preference writes before reading authoritative state.
+        await settingsSaveQueue;
+        if (!current()) return;
+        const fresh = await api('/api/auth/me', { expectedUserId: userId });
+        if (!current() || fresh.user?.id !== userId) return;
+        state.user = fresh.user;
+        state.blockedIds = new Set(fresh.blockedIds || []);
+        applySettings(fresh.settings);
+        confirmedSettings = { ...fresh.settings };
         sessionStorage.setItem('mb_pin_unlocked', String(state.user.id));
         appLocked = false;
         state.drafts = loadDrafts(state.user?.id);
@@ -3771,6 +3836,7 @@
         $('#pin-unlock-input').focus();
       }
     } catch (err) {
+      if (!current()) return;
       $('#pin-unlock-error').textContent = err.message || 'Не удалось проверить PIN-код';
       $('#pin-unlock-error').classList.remove('hidden');
     } finally { submit.disabled = false; }
@@ -4197,19 +4263,51 @@
   });
   $('#btn-upload-avatar').addEventListener('click', () => $('#avatar-upload-input').click());
   $('#avatar-upload-input').addEventListener('change', async (e) => {
-    const f = e.target.files?.[0]; if (!f) return;
-    try { const fd = new FormData(); fd.append('avatar', f); const res = await api('/api/profile/avatar', { method: 'POST', body: fd }); state.user = res.user; hydrateSettingsUI(); toast('Аватар обновлён', 'success'); }
-    catch (err) { toast(err.message, 'error'); } e.target.value = '';
+    const f = e.target.files?.[0]; if (!f || !state.user || appLocked || logoutPending) return;
+    const userId = state.user.id, isCurrent = capturePrivateState();
+    const current = () => isCurrent() && !logoutPending;
+    e.target.value = '';
+    try {
+      const fd = new FormData(); fd.append('avatar', f);
+      const res = await api('/api/profile/avatar', { method: 'POST', body: fd, expectedUserId: userId });
+      if (!current()) return;
+      if (res.user?.id !== userId) throw Error('Сервер не подтвердил обновление аватара');
+      state.user = res.user; hydrateSettingsUI(); toast('Аватар обновлён', 'success');
+    } catch (err) { if (current()) toast(err.message, 'error'); }
   });
   $('#profile-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    try { const res = await api('/api/profile', { method: 'PATCH', body: { displayName: $('#prof-display-name').value.trim(), username: $('#prof-username').value.trim(), statusEmoji: $('#prof-status-emoji').value.trim(), avatarColor: $('#prof-avatar-color').value, bio: $('#prof-bio').value.trim() } }); state.user = res.user; hydrateSettingsUI(); toast('Профиль сохранён', 'success'); }
-    catch (err) { toast(err.message, 'error'); }
+    if (!state.user || appLocked || logoutPending) return;
+    const button = e.target.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    const userId = state.user.id, isCurrent = capturePrivateState();
+    const current = () => isCurrent() && !logoutPending;
+    button.disabled = true;
+    try {
+      const res = await api('/api/profile', { method: 'PATCH', body: { displayName: $('#prof-display-name').value.trim(), username: $('#prof-username').value.trim(), statusEmoji: $('#prof-status-emoji').value.trim(), avatarColor: $('#prof-avatar-color').value, bio: $('#prof-bio').value.trim() }, expectedUserId: userId });
+      if (!current()) return;
+      if (res.user?.id !== userId) throw Error('Сервер не подтвердил сохранение профиля');
+      state.user = res.user; hydrateSettingsUI(); toast('Профиль сохранён', 'success');
+    } catch (err) { if (current()) toast(err.message, 'error'); }
+    finally { if (current()) button.disabled = false; }
   });
   $('#password-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    try { await api('/api/auth/change-password', { method: 'POST', body: { currentPassword: $('#pwd-current').value, newPassword: $('#pwd-new').value } }); e.target.reset(); toast('Пароль обновлён', 'success'); }
-    catch (err) { toast(err.message, 'error'); }
+    if (!state.user || appLocked || logoutPending) return;
+    const button = e.target.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    const userId = state.user.id, isCurrent = capturePrivateState();
+    const current = () => isCurrent() && !logoutPending;
+    button.disabled = true;
+    try {
+      const res = await api('/api/auth/change-password', { method: 'POST', body: { currentPassword: $('#pwd-current').value, newPassword: $('#pwd-new').value }, expectedUserId: userId });
+      if (!current()) return;
+      if (res.ok !== true) throw Error('Сервер не подтвердил смену пароля');
+      e.target.reset();
+      toast('Пароль обновлён', 'success');
+      if (res.cleanupFailed) toast('Не удалось подтвердить завершение временного сеанса. Проверьте настройки активных сеансов.', 'info');
+    } catch (err) { if (current()) toast(err.message, 'error'); }
+    finally { if (current()) button.disabled = false; }
   });
 
   $('#pref-theme-group').addEventListener('click', (e) => { const b = e.target.closest('[data-theme-val]'); if (b) saveSettingPatch({ theme: b.dataset.themeVal }); });
@@ -4231,8 +4329,26 @@
   $('#priv-read-receipts').addEventListener('change', (e) => saveSettingPatch({ showReadReceipts: e.target.checked }));
   $('#priv-hide-preview')?.addEventListener('change', (e) => saveSettingPatch({ hideNotifPreview: e.target.checked }));
 
-  $('#btn-set-pin').addEventListener('click', async () => { const pin = $('#priv-pin-input').value.trim(); if (!/^\d{4,6}$/.test(pin)) { toast('Введите 4–6 цифр', 'error'); return; } await saveSettingPatch({ appLockPin: pin }); sessionStorage.setItem('mb_pin_unlocked', '1'); $('#priv-pin-input').value = ''; toast('PIN установлен', 'success'); });
-  $('#btn-remove-pin').addEventListener('click', async () => { await saveSettingPatch({ removeAppLockPin: true }); toast('PIN отключён', 'success'); });
+  async function changeAppLockPin(remove) {
+    if (!state.user || appLocked || logoutPending) return;
+    const input = $('#priv-pin-input'), setButton = $('#btn-set-pin'), removeButton = $('#btn-remove-pin');
+    if (setButton.disabled || removeButton.disabled) return;
+    const pin = input.value.trim();
+    if (!remove && !/^\d{4,6}$/.test(pin)) { toast('Введите 4–6 цифр', 'error'); return; }
+    const userId = state.user.id, isCurrent = capturePrivateState();
+    const current = () => isCurrent() && !logoutPending;
+    setButton.disabled = removeButton.disabled = true;
+    try {
+      const saved = await saveSettingPatch(remove ? { removeAppLockPin: true } : { appLockPin: pin });
+      if (!saved || !current()) return;
+      if (remove) sessionStorage.removeItem('mb_pin_unlocked');
+      else sessionStorage.setItem('mb_pin_unlocked', String(userId));
+      input.value = '';
+      toast(remove ? 'PIN отключён' : 'PIN установлен', 'success');
+    } finally { if (current()) setButton.disabled = removeButton.disabled = false; }
+  }
+  $('#btn-set-pin').addEventListener('click', () => changeAppLockPin(false));
+  $('#btn-remove-pin').addEventListener('click', () => changeAppLockPin(true));
   $('#blocked-users-list').addEventListener('click', async (e) => { const b = e.target.closest('[data-unblock]'); if (b) { await api(`/api/privacy/block/${b.dataset.unblock}`, { method: 'DELETE' }); toast('Разблокирован', 'success'); loadPrivacyLists(); } });
   $('#btn-revoke-other-sessions')?.addEventListener('click', async () => {
     if (!window.confirm('Завершить все остальные сеансы этого аккаунта? Текущий телефон/браузер останется подключён.')) return;
@@ -4304,6 +4420,8 @@
 
   $('#btn-logout').addEventListener('click', async () => {
     const button = $('#btn-logout');
+    if (!state.user || appLocked || logoutPending) return;
+    saveCurrentDraft();
     if (button) button.disabled = true;
     logoutPending = true;
     pickerContexts.clear();

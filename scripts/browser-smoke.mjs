@@ -76,7 +76,7 @@ const fixture = [
   'const native=window.fetch.bind(window);',
   'const pairChannel=pair?new BroadcastChannel("mb-fixture-pair"):null;',
   'let dropRealtime=false;',
-  'window.__fixture.actor=user.id;window.__fixture.dropRealtime=value=>{dropRealtime=value;};',
+  'window.__fixture.actor=user.id;window.__fixture.dropRealtime=value=>{dropRealtime=value;};window.__fixture.remoteSetting=patch=>{settings={...settings,...patch};};',
   'if(pairChannel)pairChannel.onmessage=event=>{if(!dropRealtime&&event.data?.message)deliver(event.data.message);};',
   'async function pairRequest(url,opts,method){const target=new URL("/__fixture_pair"+url.pathname.slice(4),location.origin);target.search=url.search;target.searchParams.set("actor",pair);const response=await native(target.href,opts);if(method==="POST"&&url.pathname.endsWith("/messages")&&response.ok){const data=await response.clone().json();pairChannel.postMessage({message:data.message});}return response;}',
 
@@ -98,7 +98,9 @@ const fixture = [
   ' if(path==="/api/schedule")return out({items:[]});',
   ' if(path==="/api/homework")return out({items:[{id:1,subject:"Математика",title:"Решить пример",dueDate:"2027-01-10",completed:false,priority:"normal",description:"Синтетическое задание"}]});',
   ' if(path==="/api/settings/verify-pin")return out({valid:body.pin==="1234"});',
-  ' if(path==="/api/settings"&&method==="PATCH"){settings={...settings,...body};return out({settings});}',
+  ' if(path==="/api/privacy/blocked")return out({blocked:[]});',
+  ' if(path==="/api/auth/sessions")return out({sessions:[],complete:false});',
+  ' if(path==="/api/settings"&&method==="PATCH"){(stats.settingPatches||=[]).push(Object.keys(body).sort());if(window.__fixture.rejectSettingsOnce){window.__fixture.rejectSettingsOnce=false;return out({error:"Синтетический отказ настройки"},403);}const {appLockPin,removeAppLockPin,...ordinary}=body;settings={...settings,...ordinary};if(appLockPin)settings.hasAppLockPin=true;if(removeAppLockPin)settings.hasAppLockPin=false;return out({settings});}',
   ' if(/^\\/api\\/chats\\/\\d+\\/members$/.test(path))return out({members:[user,peer]});',
   ' if(/^\\/api\\/chats\\/\\d+\\/read$/.test(path)){stats.reads.push({chatId:Number(path.split("/")[3]),messageId:body.messageId});return out({ok:true});}',
   ' if(/^\\/api\\/chats\\/\\d+\\/upload$/.test(path)&&method==="POST"){const chatId=Number(path.split("/")[3]),file=opts.body.get("file"),id="fixture-file-"+(++uploadSeq);const attachment={id,name:file.name,mimeType:file.type||"application/octet-stream",size:file.size,url:location.origin+"/icons/icon.svg"};uploads.set(id,{attachment,chatId});stats.uploads.push({chatId,name:file.name});if(uploadGate)await uploadGate;return out({attachment},201);}',
@@ -140,7 +142,7 @@ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const origin='http://127.0.0.1:'+server.address().port;
 const temp=await mkdtemp(join(tmpdir(),'mb-chrome-'));
 let chrome,ws,ws2;
-const exceptions=[];
+const exceptions=[], bootDiagnostics=[];
 async function until(fn,label,ms=12000){
   const end=Date.now()+ms; let last;
   while(Date.now()<end){try{const value=await fn();if(value)return value;}catch(error){last=error;}await sleep(100);}
@@ -168,6 +170,7 @@ try{
   ws.addEventListener('message',event=>{
     const data=JSON.parse(event.data);
     if(data.method==='Runtime.exceptionThrown')exceptions.push(data.params.exceptionDetails.exception?.description||data.params.exceptionDetails.text);
+    if(data.method==='Runtime.consoleAPICalled'&&['warning','error'].includes(data.params.type))bootDiagnostics.push(data.params.args.map(a=>a.value||a.description||'').join(' '));
     if(data.id&&pending.has(data.id)){
       const {resolve,reject}=pending.get(data.id);pending.delete(data.id);
       if(data.error)reject(Error(data.error.message));else resolve(data.result);
@@ -190,7 +193,12 @@ try{
   const fill=(selector,value)=>ev('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');el.value='+JSON.stringify(value)+';el.dispatchEvent(new Event("input",{bubbles:true}));return true;})()');
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   await call('Page.navigate',{url:origin+'/'});
-  await wait('document.querySelector("#app-shell")&&!document.querySelector("#app-shell").classList.contains("hidden")&&document.querySelectorAll(".chat-item").length===2','desktop boot and chat list');
+  try {
+    await wait('document.querySelector("#app-shell")&&!document.querySelector("#app-shell").classList.contains("hidden")&&document.querySelectorAll(".chat-item").length===2','desktop boot and chat list');
+  } catch (error) {
+    console.error('Desktop boot diagnostics',JSON.stringify({exceptions,bootDiagnostics,state:await ev('JSON.stringify({actor:window.__fixture?.actor,app:document.querySelector("#app-shell")?.className,auth:document.querySelector("#auth-view")?.className,chats:document.querySelectorAll(".chat-item").length,config:!!window.MESSENGER_B_CONFIG})').catch(()=>null)}));
+    throw error;
+  }
   await wait('document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")','desktop message history');
   await check('!document.querySelector("[data-section=alce],#section-alce")&&document.querySelector(".chat-item").tagName==="BUTTON"','desktop navigation without retired module');
   await ev('localStorage.setItem("mb_grades","[2]");localStorage.setItem("mb_quick_notes","legacy fixture");true');
@@ -256,9 +264,25 @@ try{
   await check('document.querySelector("#section-homework").classList.contains("active")&&document.querySelector("#homework-list").textContent.includes("Решить пример")','homework navigation');
   await click('.rail-btn[data-section=schedule]');
   await check('document.querySelector("#section-schedule").classList.contains("active")','schedule navigation');
+  await click('.rail-btn[data-section=settings]');
+  await fill('#prof-display-name','Несохранённое имя');
+  await ev('window.__fixture.remoteSetting({showLastSeen:"nobody"});true');
   await click('#quick-theme-btn');
-  await wait('document.documentElement.dataset.theme==="light"','theme switch');
+  await wait('document.documentElement.dataset.theme==="light"&&document.querySelector("#settings-save-status").textContent==="Настройки сохранены"','theme switch');
   await check('document.documentElement.dataset.theme==="light"','light theme');
+  await check('JSON.stringify(window.__fixture.stats.settingPatches.at(-1))===JSON.stringify(["theme"])&&document.querySelector("#priv-last-seen").value==="nobody"','narrow settings PATCH preserves remote privacy preference');
+  await check('document.querySelector("#prof-display-name").value==="Несохранённое имя"','settings acknowledgement preserves unsaved profile form');
+  await click('[data-settings-tab=privacy]');
+  await ev('window.__fixture.rejectSettingsOnce=true;true');
+  await fill('#priv-pin-input','1234');
+  await click('#btn-set-pin');
+  await wait('document.querySelector("#settings-save-status").textContent==="Не удалось подтвердить сохранение"&&!document.querySelector("#btn-set-pin").disabled','PIN save rejected');
+  await check('sessionStorage.getItem("mb_pin_unlocked")===null&&document.querySelector("#priv-pin-input").value==="1234"&&document.querySelector("#btn-remove-pin").classList.contains("hidden")','failed PIN save is not acknowledged');
+  await click('#btn-set-pin');
+  await wait('sessionStorage.getItem("mb_pin_unlocked")==="synthetic-alice"&&!document.querySelector("#btn-set-pin").disabled','PIN save confirmed');
+  await check('document.querySelector("#priv-pin-input").value===""&&!document.querySelector("#btn-remove-pin").classList.contains("hidden")','confirmed PIN changes visible state');
+  await click('#btn-remove-pin');
+  await wait('sessionStorage.getItem("mb_pin_unlocked")===null&&document.querySelector("#btn-remove-pin").classList.contains("hidden")','PIN removal confirmed');
   const palette=await ev('(()=>{const root=document.documentElement,oldTheme=root.dataset.theme,oldAccent=root.dataset.accent,rows=[];for(const theme of ["dark","light"]){root.dataset.theme=theme;for(const accent of ["blue","emerald","violet","indigo","pink","coral","amber","teal"]){root.dataset.accent=accent;const css=getComputedStyle(root);rows.push({theme,accent,bg:css.getPropertyValue("--accent").trim(),fg:css.getPropertyValue("--on-accent").trim(),hoverBg:css.getPropertyValue("--accent-hover").trim(),hoverFg:css.getPropertyValue("--on-accent-hover").trim()});}}root.dataset.theme=oldTheme;root.dataset.accent=oldAccent;return rows;})()');
   function luminance(hex){let h=hex.slice(1);if(h.length===3)h=h.split('').map(c=>c+c).join('');assert.equal(h.length,6);const c=h.match(/../g).map(x=>parseInt(x,16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*c[0]+.7152*c[1]+.0722*c[2];}
   function contrast(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}

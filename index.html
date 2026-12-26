@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227.1" />
+  <link rel="stylesheet" href="/styles.css?v=20261227.2" />
 </head>
 <body>
   <div id="connection-banner" class="connection-banner hidden">
@@ -517,6 +517,7 @@
             <div>
               <h2>Настройки</h2>
               <p class="muted">Профиль, персонализация, конфиденциальность и уведомления</p>
+              <p id="settings-save-status" class="settings-save-status muted small" role="status" aria-live="polite"></p>
             </div>
             <button id="btn-logout" class="btn btn-danger btn-sm"><span data-ico="logout" data-ico-size="15"></span> Выйти</button>
           </div>
@@ -544,14 +545,14 @@
               </div>
               <form id="profile-form" class="settings-form">
                 <div class="form-grid-2">
-                  <div class="field"><label>Имя и фамилия</label><input type="text" id="prof-display-name" required /></div>
-                  <div class="field"><label>Логин (@username)</label><input type="text" id="prof-username" required /></div>
+                  <div class="field"><label for="prof-display-name">Имя и фамилия</label><input type="text" id="prof-display-name" required /></div>
+                  <div class="field"><label for="prof-username">Логин (@username)</label><input type="text" id="prof-username" required /></div>
                 </div>
                 <div class="form-grid-2">
-                  <div class="field"><label>Эмодзи-статус</label><input type="text" id="prof-status-emoji" maxlength="8" placeholder="Например: 📚 или 🔥" /></div>
-                  <div class="field"><label>Цвет аватара</label><input type="color" id="prof-avatar-color" /></div>
+                  <div class="field"><label for="prof-status-emoji">Эмодзи-статус</label><input type="text" id="prof-status-emoji" maxlength="8" placeholder="Например: 📚 или 🔥" /></div>
+                  <div class="field"><label for="prof-avatar-color">Цвет аватара</label><input type="color" id="prof-avatar-color" /></div>
                 </div>
-                <div class="field"><label>О себе (био)</label><textarea id="prof-bio" rows="2" maxlength="180" placeholder="Расскажите немного о себе..."></textarea></div>
+                <div class="field"><label for="prof-bio">О себе (био)</label><textarea id="prof-bio" rows="2" maxlength="180" placeholder="Расскажите немного о себе..."></textarea></div>
                 <button type="submit" class="btn btn-primary">Сохранить профиль</button>
               </form>
             </div>
@@ -559,8 +560,8 @@
               <h3>Смена пароля</h3>
               <form id="password-form" class="settings-form" style="margin-top:10px">
                 <div class="form-grid-2">
-                  <div class="field"><label>Текущий пароль</label><input type="password" id="pwd-current" required /></div>
-                  <div class="field"><label>Новый пароль (мин. 6 символов)</label><input type="password" id="pwd-new" required minlength="6" /></div>
+                  <div class="field"><label for="pwd-current">Текущий пароль</label><input type="password" id="pwd-current" autocomplete="current-password" required /></div>
+                  <div class="field"><label for="pwd-new">Новый пароль (мин. 6 символов)</label><input type="password" id="pwd-new" autocomplete="new-password" required minlength="6" /></div>
                 </div>
                 <button type="submit" class="btn btn-ghost">Обновить пароль</button>
               </form>
@@ -704,7 +705,7 @@
               <h3>Код-пароль (блокировка экрана)</h3>
               <p class="muted small">PIN хранится в виде bcrypt-хеша и блокирует интерфейс на этом устройстве. Это дополнительная локальная блокировка, а не замена паролю аккаунта.</p>
               <div class="inline-actions" style="margin-top:12px">
-                <input type="password" id="priv-pin-input" inputmode="numeric" maxlength="6" placeholder="Новый PIN (4–6 цифр)" class="text-input-sm" />
+                <input type="password" id="priv-pin-input" aria-label="Новый PIN-код" autocomplete="off" inputmode="numeric" maxlength="6" placeholder="Новый PIN (4–6 цифр)" class="text-input-sm" />
                 <button id="btn-set-pin" class="btn btn-primary btn-sm">Установить PIN</button>
                 <button id="btn-remove-pin" class="btn btn-ghost btn-sm hidden">Отключить PIN</button>
               </div>
@@ -789,12 +790,12 @@
   <div id="msg-context-menu" class="context-menu hidden"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="/icons.js?v=20261227.1"></script>
-  <script src="/config.js?v=20261227.1"></script>
-  <script src="/fcm-bridge.js?v=20261227.1"></script>
-  <script src="/supabase-bridge.js?v=20261227.1"></script>
-  <script src="/homework-date.js?v=20261227.1"></script>
-  <script src="/message-grouping.js?v=20261227.1"></script>
-  <script src="/app.js?v=20261227.1"></script>
+  <script src="/icons.js?v=20261227.2"></script>
+  <script src="/config.js?v=20261227.2"></script>
+  <script src="/fcm-bridge.js?v=20261227.2"></script>
+  <script src="/supabase-bridge.js?v=20261227.2"></script>
+  <script src="/homework-date.js?v=20261227.2"></script>
+  <script src="/message-grouping.js?v=20261227.2"></script>
+  <script src="/app.js?v=20261227.2"></script>
 </body>
 </html>
