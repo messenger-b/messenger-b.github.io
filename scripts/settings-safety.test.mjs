@@ -75,7 +75,7 @@ test('PIN and preference APIs require a current session and confirmed affected r
  assert.match(settings,/if \(!requestCurrent\(\)\) return staleSession\(\)/);
  assert.match(bridge,/init\.expectedUserId != null && init\.expectedUserId !== me\.id/);
  const password=slice(bridge,"      if (method === 'POST' && pathname === '/api/auth/change-password')","      if (method === 'GET' && pathname === '/api/auth/sessions')");
- assert.match(password,/updateUser\(\{ password: newPassword, current_password: currentPassword \}\)/);
+ assert.match(password,/changePasswordWithReauth\(/);
  assert.match(password,/if \(!currentPassword \|\| newPassword\.length < 6\)/);
 });
 test('privacy and administrator snapshots ignore stale account responses',async()=>{
@@ -91,4 +91,19 @@ test('privacy and administrator snapshots ignore stale account responses',async(
  epoch++;state.user={id:'bob',role:'student'};state.blockedIds=new Set(['bob-only']);
  requests[0].resolve({blocked:[{id:'foreign'}]});requests[1].resolve({sessions:[]});requests[2].resolve({users:99});requests[3].resolve({users:[{id:'foreign'}]});
  await Promise.all([privacy,admin]);assert.deepEqual([...state.blockedIds],['bob-only']);assert.equal(state.users.length,0);assert.equal(writes,0);
+});
+
+test('password verification mismatch or stale account never performs a credential update',async()=>{
+ const helper=slice(bridge,'  async function changePasswordWithReauth(','  function jsonRes(');
+ const calls=[];let current=true;
+ const c={URL,Response};vm.runInNewContext(helper,c);
+ const config={projectUrl:'https://synthetic.example.invalid',apiKey:'public-key',email:'synthetic@example.invalid',userId:'alice',currentPassword:'old',newPassword:'new-secret',isCurrent:()=>current};
+ let answer=await c.changePasswordWithReauth({...config,fetcher:async(url,opts)=>{calls.push([url,opts.method]);return new Response(JSON.stringify({error:'invalid credentials'}),{status:400});}});
+ assert.equal(answer.status,400);assert.equal(calls.length,1);assert.match(calls[0][0],/token\?grant_type=password/);
+ calls.length=0;
+ answer=await c.changePasswordWithReauth({...config,fetcher:async(url,opts)=>{calls.push([url,opts.method]);if(url.includes('token?'))return new Response(JSON.stringify({access_token:'synthetic-token',user:{id:'bob'}}));return new Response(null,{status:204});}});
+ assert.equal(answer.status,400);assert.equal(calls.length,2);assert.match(calls[1][0],/logout\?scope=local/);assert.ok(calls.every(x=>x[1]!=='PUT'));
+ calls.length=0;
+ answer=await c.changePasswordWithReauth({...config,fetcher:async(url,opts)=>{calls.push([url,opts.method]);if(url.includes('token?')){current=false;return new Response(JSON.stringify({access_token:'synthetic-token',user:{id:'alice'}}));}return new Response(null,{status:204});}});
+ assert.equal(answer.status,401);assert.equal(calls.length,2);assert.ok(calls.every(x=>x[1]!=='PUT'));
 });

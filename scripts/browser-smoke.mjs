@@ -142,7 +142,7 @@ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const origin='http://127.0.0.1:'+server.address().port;
 const temp=await mkdtemp(join(tmpdir(),'mb-chrome-'));
 let chrome,ws,ws2;
-const exceptions=[];
+const exceptions=[], bootDiagnostics=[];
 async function until(fn,label,ms=12000){
   const end=Date.now()+ms; let last;
   while(Date.now()<end){try{const value=await fn();if(value)return value;}catch(error){last=error;}await sleep(100);}
@@ -170,6 +170,7 @@ try{
   ws.addEventListener('message',event=>{
     const data=JSON.parse(event.data);
     if(data.method==='Runtime.exceptionThrown')exceptions.push(data.params.exceptionDetails.exception?.description||data.params.exceptionDetails.text);
+    if(data.method==='Runtime.consoleAPICalled'&&['warning','error'].includes(data.params.type))bootDiagnostics.push(data.params.args.map(a=>a.value||a.description||'').join(' '));
     if(data.id&&pending.has(data.id)){
       const {resolve,reject}=pending.get(data.id);pending.delete(data.id);
       if(data.error)reject(Error(data.error.message));else resolve(data.result);
@@ -192,7 +193,12 @@ try{
   const fill=(selector,value)=>ev('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');el.value='+JSON.stringify(value)+';el.dispatchEvent(new Event("input",{bubbles:true}));return true;})()');
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   await call('Page.navigate',{url:origin+'/'});
-  await wait('document.querySelector("#app-shell")&&!document.querySelector("#app-shell").classList.contains("hidden")&&document.querySelectorAll(".chat-item").length===2','desktop boot and chat list');
+  try {
+    await wait('document.querySelector("#app-shell")&&!document.querySelector("#app-shell").classList.contains("hidden")&&document.querySelectorAll(".chat-item").length===2','desktop boot and chat list');
+  } catch (error) {
+    console.error('Desktop boot diagnostics',JSON.stringify({exceptions,bootDiagnostics,state:await ev('JSON.stringify({actor:window.__fixture?.actor,app:document.querySelector("#app-shell")?.className,auth:document.querySelector("#auth-view")?.className,chats:document.querySelectorAll(".chat-item").length,config:!!window.MESSENGER_B_CONFIG})').catch(()=>null)}));
+    throw error;
+  }
   await wait('document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")','desktop message history');
   await check('!document.querySelector("[data-section=alce],#section-alce")&&document.querySelector(".chat-item").tagName==="BUTTON"','desktop navigation without retired module');
   await ev('localStorage.setItem("mb_grades","[2]");localStorage.setItem("mb_quick_notes","legacy fixture");true');

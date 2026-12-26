@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 const {API_URL:base,ANON_KEY:anon,SERVICE_ROLE_KEY:service}=process.env;
 if(process.env.MB_SYNTHETIC_ONLY!=='1'||!['http://127.0.0.1:54321','http://localhost:54321'].includes(base)||!anon||!service) throw Error('Disposable loopback only');
 let count=0;
@@ -118,16 +119,26 @@ check('signed URL remains loopback',signed.origin===new URL(base).origin&&signed
 const bearer=await fetch(signed,{redirect:'error'});check('existing bearer URL remains valid until TTL (documented limit)',bearer.ok&&await bearer.text()==='synthetic fixture only',bearer.status);
 await new Promise(r=>setTimeout(r,5300));
 result=await req('/rest/v1/mb_chat_activity?chat_id=eq.1',as(c));check('outsider still sees no activity',result.ok&&result.data.length===0,result.status);
-// Isolated password-change contract: never mutate any real user's credentials.
+// Exercise the exact client bridge password helper against real disposable Auth.
+// The global current-password policy may be off; the app must still fail closed.
 const passwordUser=await user('password-contract');
 const newPassword='Synthetic-New-'+randomUUID()+'!';
-const wrong=await req('/auth/v1/user',as(passwordUser,{method:'PUT',body:{password:newPassword,current_password:'Incorrect-'+randomUUID()}}));
-check('wrong current password rejected',!wrong.ok,wrong.status);
+const bridgeSource=readFileSync(new URL('../supabase-bridge.js',import.meta.url),'utf8');
+const helperStart=bridgeSource.indexOf('  async function changePasswordWithReauth(');
+const helperEnd=bridgeSource.indexOf('  function jsonRes(',helperStart);
+assert.ok(helperStart>=0&&helperEnd>helperStart);
+const changePassword=new Function(bridgeSource.slice(helperStart,helperEnd)+';return changePasswordWithReauth;')();
+const trace=[];
+const runChange=pass=>changePassword({projectUrl:base,apiKey:anon,email:passwordUser.email,userId:passwordUser.id,currentPassword:pass,newPassword,isCurrent:()=>true,fetcher:(url,options)=>{const target=new URL(url);assert.equal(target.origin,new URL(base).origin);trace.push(options.method+' '+target.pathname+target.search);return fetch(url,options);}});
+const wrong=await runChange('Incorrect-'+randomUUID());
+check('wrong current password rejected by exact bridge helper',wrong.status===400,wrong.status);
+check('failed password verification never sends update',!trace.some(x=>x.startsWith('PUT ')));
 const loginPassword=pass=>req('/auth/v1/token?grant_type=password',{token:anon,key:anon,method:'POST',body:{email:passwordUser.email,password:pass}});
 const stillOld=await loginPassword(passwordUser.password);
 check('rejected change preserves old credential',stillOld.ok&&!!stillOld.data.access_token,stillOld.status);
-const changed=await req('/auth/v1/user',{token:stillOld.data.access_token,key:anon,method:'PUT',body:{password:newPassword,current_password:passwordUser.password}});
-check('correct current password changes credential',changed.ok,changed.status);
+const changed=await runChange(passwordUser.password);
+check('correct current password changes credential',changed.ok===true,changed.status);
+check('temporary verification session revoked',!changed.cleanupFailed&&trace.some(x=>x==='POST /auth/v1/logout?scope=local'));
 const oldAfter=await loginPassword(passwordUser.password);
 check('old password rejected after confirmed change',!oldAfter.ok,oldAfter.status);
 const newAfter=await loginPassword(newPassword);

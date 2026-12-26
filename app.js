@@ -3652,7 +3652,8 @@
       const me = await api('/api/auth/me');
       if (passwordRecoveryPending) return;
       await enterApp(me);
-    } catch {
+    } catch (error) {
+      if (error?.status !== 401) console.warn('[Boot] Initialization failed:', error?.message || 'Unknown error');
       $('#app-shell').classList.add('hidden');
       $('#auth-view').classList.remove('hidden');
     }
@@ -4302,7 +4303,9 @@
       const res = await api('/api/auth/change-password', { method: 'POST', body: { currentPassword: $('#pwd-current').value, newPassword: $('#pwd-new').value }, expectedUserId: userId });
       if (!current()) return;
       if (res.ok !== true) throw Error('Сервер не подтвердил смену пароля');
-      e.target.reset(); toast('Пароль обновлён', 'success');
+      e.target.reset();
+      toast('Пароль обновлён', 'success');
+      if (res.cleanupFailed) toast('Не удалось подтвердить завершение временного сеанса. Проверьте настройки активных сеансов.', 'info');
     } catch (err) { if (current()) toast(err.message, 'error'); }
     finally { if (current()) button.disabled = false; }
   });

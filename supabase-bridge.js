@@ -254,6 +254,48 @@
     return null;
   }
 
+  // Reauthenticate independently of the persistent app session. Some Auth
+  // deployments ignore current_password unless their global requirement is on.
+  // The verification session is never persisted and is locally revoked.
+  async function changePasswordWithReauth({ projectUrl, apiKey, email, userId, currentPassword, newPassword, isCurrent, fetcher }) {
+    const changedSession = { status: 401, error: 'Сессия изменилась' };
+    if (!isCurrent()) return changedSession;
+    if (!email || !currentPassword || newPassword.length < 6) return { status: 400, error: 'Укажите текущий пароль и новый пароль (не менее 6 символов)' };
+    const root = new URL(projectUrl);
+    const loopback = root.hostname === '127.0.0.1' || root.hostname === 'localhost';
+    if (root.username || root.password || root.search || root.hash || root.pathname !== '/' ||
+        !(root.protocol === 'https:' || root.protocol === 'http:' && loopback)) return { status: 400, error: 'Некорректный адрес сервера авторизации' };
+    const request = (path, method, token, body) => fetcher(new URL('/auth/v1/' + path, root).href, {
+      method, redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
+      headers: { apikey: apiKey, Authorization: 'Bearer ' + (token || apiKey), 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    let temporaryToken = null, result;
+    try {
+      const login = await request('token?grant_type=password', 'POST', null, { email, password: currentPassword });
+      const auth = await login.json().catch(() => null);
+      if (login.ok && typeof auth?.access_token === 'string') temporaryToken = auth.access_token;
+      if (!isCurrent()) result = changedSession;
+      else if (!login.ok || !temporaryToken || auth?.user?.id !== userId) result = { status: 400, error: 'Не удалось подтвердить текущий пароль' };
+      else {
+        const updated = await request('user', 'PUT', temporaryToken, { password: newPassword, current_password: currentPassword });
+        const updatedUser = await updated.json().catch(() => null);
+        if (!updated.ok || (updatedUser?.id || updatedUser?.user?.id) !== userId) result = { status: 400, error: 'Сервер не подтвердил смену пароля' };
+        else result = { status: 200, ok: true };
+      }
+    } catch {
+      result = { status: 503, error: 'Не удалось подтвердить смену пароля. Проверьте соединение и возможность входа.' };
+    } finally {
+      if (temporaryToken) {
+        try {
+          const ended = await request('logout?scope=local', 'POST', temporaryToken);
+          if (!ended.ok && result?.ok) result.cleanupFailed = true;
+        } catch { if (result?.ok) result.cleanupFailed = true; }
+      }
+    }
+    return result;
+  }
+
   function jsonRes(data, status = 200) {
     return new Response(JSON.stringify(data), {
       status,
@@ -1057,11 +1099,12 @@
         const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
         if (!currentPassword || newPassword.length < 6) return jsonRes({ error: 'Укажите текущий пароль и новый пароль (не менее 6 символов)' }, 400);
         if (!requestCurrent()) return staleSession();
-        // Supabase Auth validates the current password atomically with the change.
-        const { error } = await sb.auth.updateUser({ password: newPassword, current_password: currentPassword });
+        const result = await changePasswordWithReauth({
+          projectUrl: SUPABASE_URL, apiKey: SUPABASE_ANON_KEY, email: me.email, userId: me.id,
+          currentPassword, newPassword, isCurrent: requestCurrent, fetcher: nativeFetch,
+        });
         if (!requestCurrent()) return staleSession();
-        if (error) return jsonRes({ error: error.message }, 400);
-        return jsonRes({ ok: true });
+        return result.ok ? jsonRes({ ok: true, cleanupFailed: result.cleanupFailed === true }) : jsonRes({ error: result.error }, result.status);
       }
 
       if (method === 'GET' && pathname === '/api/auth/sessions') {
