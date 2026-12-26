@@ -258,7 +258,7 @@ try{
   let minRatio=Infinity;
   for(const p of palette)for(const ratio of [contrast(p.bg,p.fg),contrast(p.hoverBg,p.hoverFg)]){minRatio=Math.min(minRatio,ratio);assert.ok(ratio>=4.5,p.theme+' '+p.accent+' contrast '+ratio);}
   console.log('BROWSER_PASS primary accent contrast '+palette.length*2+' combinations; minimum '+minRatio.toFixed(2)+':1');
-  const gradeColors=await ev('Array.from(document.querySelectorAll(".grade-btn"),el=>{const s=getComputedStyle(el);const hex=v=>v.match(/\\d+/g).slice(0,3).map(n=>Number(n).toString(16).padStart(2,"0")).join("");return {bg:hex(s.backgroundColor),fg:hex(s.color)};})');
+  const gradeColors=await ev('Array.from(document.querySelectorAll(".grade-btn"),el=>{const s=getComputedStyle(el);const hex=v=>"#"+v.match(/\\d+/g).slice(0,3).map(n=>Number(n).toString(16).padStart(2,"0")).join("");return {bg:hex(s.backgroundColor),fg:hex(s.color)};})');
   assert.equal(gradeColors.length,4);
   for(const p of gradeColors)assert.ok(contrast(p.bg,p.fg)>=4.5,'grade contrast '+p.bg);
   console.log('BROWSER_PASS grade button contrast');
