@@ -80,7 +80,7 @@ const fixture = [
   'if(pairChannel)pairChannel.onmessage=event=>{if(!dropRealtime&&event.data?.message)deliver(event.data.message);};',
   'async function pairRequest(url,opts,method){const target=new URL("/__fixture_pair"+url.pathname.slice(4),location.origin);target.search=url.search;target.searchParams.set("actor",pair);const response=await native(target.href,opts);if(method==="POST"&&url.pathname.endsWith("/messages")&&response.ok){const data=await response.clone().json();pairChannel.postMessage({message:data.message});}return response;}',
 
-  'window.__cloudConnectRealtime=async(onEvent,onBanner)=>{listener=onEvent;onBanner(false);};',
+  'window.__cloudConnectRealtime=async(onEvent,onBanner)=>{listener=onEvent;window.__fixture.setRealtimeHealth=healthy=>onBanner(!healthy);onBanner(false);};',
   'window.__cloudDisconnectRealtime=async()=>{listener=null;};',
   'window.__cloudSendActivity=()=>{};',
   'window.fetch=async (input,opts={})=>{',
@@ -212,6 +212,13 @@ try{
   await check('document.activeElement.id==="grade-clear"&&localStorage.getItem("mb_grades:synthetic-alice")==="[]"','grade deletion preserves keyboard focus');
   await click('.rail-btn[data-section=chats]');
   await wait('document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")','chat after widgets');
+  await wait('window.__fixture.stats.after.length>0&&typeof window.__fixture.setRealtimeHealth==="function"','incremental polling initialized');
+  await ev('window.__fixture.pollBaseline=window.__fixture.stats.after.length;true');
+  await sleep(2200);
+  await check('window.__fixture.stats.after.length-window.__fixture.pollBaseline<=1','healthy Realtime reduces incremental polling');
+  await ev('window.__fixture.pollBaseline=window.__fixture.stats.after.length;window.__fixture.setRealtimeHealth(false);true');
+  await until(()=>ev('window.__fixture.stats.after.length-window.__fixture.pollBaseline>=2'),'failed Realtime restores fast polling',3500);
+  await ev('window.__fixture.setRealtimeHealth(true);true');
   // Use real CDP input and an active emulated tab, not a document-only
   // synthetic key event. Confirm ordinary focus works before shortcut testing.
   await ev('document.querySelector("#chat-search-input").focus();true');

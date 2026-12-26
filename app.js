@@ -92,6 +92,9 @@
   let liveSyncInFlight = false;
   let liveMessageSyncTimer = null;
   let liveMessageSyncInFlight = false;
+  let realtimeReady = false;
+  let realtimeConnectGeneration = 0;
+  let nextIncrementalPollAt = 0;
   let mobileChatHistoryActive = false;
   let privateStateEpoch = 0;
   let messageLoadGeneration = 0;
@@ -778,18 +781,36 @@
 
   function connectRealtime() {
     if (appLocked || !state.user) return;
+    realtimeReady = false;
+    nextIncrementalPollAt = 0;
+    const generation = ++realtimeConnectGeneration;
+    const isCurrent = capturePrivateState();
+    const current = () => isCurrent() && generation === realtimeConnectGeneration;
     if (typeof window.__cloudConnectRealtime === 'function') {
-      const userId = state.user.id;
-      window.__cloudConnectRealtime(handleRealtimeEvent, setConnectionBanner).catch(error => {
-        if (!appLocked && state.user?.id === userId) {
-          setConnectionBanner(true, 'Не удалось подключиться к облаку...');
+      const onStatus = (offline, text) => {
+        if (!current()) return;
+        realtimeReady = !offline && navigator.onLine;
+        nextIncrementalPollAt = 0;
+        setConnectionBanner(offline, text);
+        // A failed subscription must not wait for the slower healthy cadence.
+        if (offline) void pollNewChatMessages();
+      };
+      window.__cloudConnectRealtime((...args) => {
+        if (current()) handleRealtimeEvent(...args);
+      }, onStatus).catch(error => {
+        if (current()) {
+          onStatus(true, 'Не удалось подключиться к облаку...');
           console.warn('[Realtime] Ошибка подключения:', error?.message || error);
         }
       });
     }
   }
 
-  window.addEventListener('offline', () => setConnectionBanner(true, 'Нет интернет-соединения. Черновики сохранены локально.'));
+  window.addEventListener('offline', () => {
+    realtimeReady = false;
+    nextIncrementalPollAt = 0;
+    setConnectionBanner(true, 'Нет интернет-соединения. Черновики сохранены локально.');
+  });
   window.addEventListener('online', () => { setConnectionBanner(true, 'Сеть восстановлена...'); connectRealtime(); void pollLiveState(); void pollNewChatMessages(); });
 
   function getActivityText(chatId) {
@@ -1332,7 +1353,8 @@
     if (scroll && !nearBottom && newMessages.length) scroll.scrollTop = oldScrollTop;
   }
 
-  // One-second incremental fetch: request only new IDs, never the full message history.
+  // Incremental fetch requests only new IDs, never the full message history.
+  // Explicit recovery calls bypass the periodic cadence.
   async function pollNewChatMessages() {
     if (!canPollActiveChat() || !state.chatMessagesReady
       || liveMessageSyncInFlight || !navigator.onLine || document.visibilityState !== 'visible') return;
@@ -1362,11 +1384,32 @@
         state.messageCache.get(chatId).syncCursor = state.syncCursor;
       }
       if (!unseen.length && follow && state.syncCursor > highWaterId) void markChatRead(chatId,state.syncCursor);
+      return incoming.length >= 30;
     } catch (error) {
       console.warn('[Live Sync] Не удалось получить новые сообщения:', error?.message || error);
     } finally {
       if (isCurrent()) liveMessageSyncInFlight = false;
     }
+  }
+
+  function incrementalPollDelay(ready) {
+    return ready ? 4000 : 1000;
+  }
+
+  function pollIncrementalTick(now = performance.now()) {
+    if (now < nextIncrementalPollAt || !canPollActiveChat() || !state.chatMessagesReady ||
+        state.syncCursor === null || liveMessageSyncInFlight || !navigator.onLine ||
+        document.visibilityState !== 'visible') return;
+    const isCurrent = capturePrivateState();
+    const token = state.chatOpenToken;
+    const generation = realtimeConnectGeneration;
+    nextIncrementalPollAt = now + incrementalPollDelay(realtimeReady);
+    return pollNewChatMessages().then(fullPage => {
+      // Drain a backlog at the fast cadence, even while the socket is healthy.
+      if (fullPage && isCurrent() && token === state.chatOpenToken && generation === realtimeConnectGeneration) {
+        nextIncrementalPollAt = Math.min(nextIncrementalPollAt, performance.now() + 1000);
+      }
+    });
   }
 
   async function pollLiveState() {
@@ -1391,8 +1434,9 @@
   function startLiveSync() {
     if (liveSyncTimer) clearInterval(liveSyncTimer);
     if (liveMessageSyncTimer) clearInterval(liveMessageSyncTimer);
+    nextIncrementalPollAt = 0;
     liveSyncTimer = setInterval(pollLiveState, 4000);
-    liveMessageSyncTimer = setInterval(pollNewChatMessages, 1000);
+    liveMessageSyncTimer = setInterval(pollIncrementalTick, 1000);
     pollLiveState();
     pollNewChatMessages();
   }
@@ -1404,6 +1448,9 @@
     liveMessageSyncTimer = null;
     liveSyncInFlight = false;
     liveMessageSyncInFlight = false;
+    realtimeReady = false;
+    nextIncrementalPollAt = 0;
+    ++realtimeConnectGeneration;
   }
 
   document.addEventListener('visibilitychange', () => {

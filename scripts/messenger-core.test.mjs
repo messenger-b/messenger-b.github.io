@@ -521,3 +521,26 @@ test('Pomodoro derives elapsed time from a deadline and resets when private widg
   assert.equal(state.grades.length,0);
   assert.equal(nodes.get('#quick-notes-area').value,'');
 });
+
+test('incremental polling uses healthy cadence, fast fallback and bounded catch-up', async () => {
+  const start=app.indexOf('  function incrementalPollDelay('),end=app.indexOf('  async function pollLiveState(',start);
+  assert.ok(start>=0&&end>start);
+  let now=0,calls=0,full=false;
+  const state={chatMessagesReady:true,syncCursor:1,chatOpenToken:1};
+  const context={state,realtimeReady:true,nextIncrementalPollAt:0,realtimeConnectGeneration:1,liveMessageSyncInFlight:false,navigator:{onLine:true},document:{visibilityState:'visible'},performance:{now:()=>now},canPollActiveChat:()=>true,capturePrivateState:()=>()=>true,pollNewChatMessages:async()=>{calls++;return full;}};
+  vm.runInNewContext(app.slice(start,end),context);
+  await context.pollIncrementalTick(now);
+  assert.equal(calls,1);
+  assert.equal(context.nextIncrementalPollAt,4000);
+  now=1000; await context.pollIncrementalTick(now); assert.equal(calls,1);
+  now=4000; full=true; await context.pollIncrementalTick(now); assert.equal(calls,2);
+  assert.equal(context.nextIncrementalPollAt,5000);
+  now=5000; full=false; await context.pollIncrementalTick(now); assert.equal(calls,3);
+  assert.equal(context.nextIncrementalPollAt,9000);
+  context.realtimeReady=false; context.nextIncrementalPollAt=0;
+  now=6000; await context.pollIncrementalTick(now); assert.equal(calls,4);
+  assert.equal(context.nextIncrementalPollAt,7000);
+  context.document.visibilityState='hidden'; now=8000; await context.pollIncrementalTick(now); assert.equal(calls,4);
+  context.document.visibilityState='visible'; context.liveMessageSyncInFlight=true; await context.pollIncrementalTick(now); assert.equal(calls,4);
+  context.liveMessageSyncInFlight=false; context.navigator.onLine=false; await context.pollIncrementalTick(now); assert.equal(calls,4);
+});
