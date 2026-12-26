@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
-const staticFiles=new Set(['index.html','styles.css','icons.js','fcm-bridge.js','homework-date.js','message-grouping.js','app.js','sw.js','manifest.webmanifest','icons/icon.svg']);
+const staticFiles=new Set(['index.html','styles.css','icons.js','fcm-bridge.js','homework-date.js','message-grouping.js','app.js','sw.js','manifest.webmanifest','icons/icon.svg','vendor/supabase-js-2.121.0.js']);
 const mime={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',svg:'image/svg+xml',webmanifest:'application/manifest+json'};
 const pairUsers={
   alice:{id:'synthetic-alice',username:'alice',displayName:'Алиса Тест',role:'student',classId:1,className:'7Б',avatarColor:'#2AABEE',isOnline:true,canSeeLastSeen:true},
@@ -199,6 +199,7 @@ try{
     console.error('Desktop boot diagnostics',JSON.stringify({exceptions,bootDiagnostics,state:await ev('JSON.stringify({actor:window.__fixture?.actor,app:document.querySelector("#app-shell")?.className,auth:document.querySelector("#auth-view")?.className,chats:document.querySelectorAll(".chat-item").length,config:!!window.MESSENGER_B_CONFIG})').catch(()=>null)}));
     throw error;
   }
+  await check('typeof window.supabase?.createClient==="function"','pinned Supabase SDK loads locally without external network');
   await wait('document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")','desktop message history');
   await check('!document.querySelector("[data-section=alce],#section-alce")&&document.querySelector(".chat-item").tagName==="BUTTON"','desktop navigation without retired module');
   await ev('localStorage.setItem("mb_grades","[2]");localStorage.setItem("mb_quick_notes","legacy fixture");true');

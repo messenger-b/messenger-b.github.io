@@ -1,0 +1,17 @@
+{
+  "name": "@supabase/supabase-js",
+  "version": "2.121.0",
+  "npmIntegrity": "sha512-SvsOszZwEBWk3UFlt8uaRcrKjPVnL56rj3qTEVk7FpoB4neJfZac4cc9yKSpvSeYamtJUAL23nkedcfzjAZavQ==",
+  "sourceFile": "package/dist/umd/supabase.js",
+  "sdk": {
+    "path": "vendor/supabase-js-2.121.0.js",
+    "sha256": "4ec3b7e87b1e41c3b11e62ff3a5a066bb8f35cc18a9f06ea97e03ed58952b782",
+    "bytes": 223499,
+    "sri": "sha256-TsO36HseQcOxHmL/OloGa7jzXMGKnwbql+A+1YlSt4I="
+  },
+  "license": {
+    "path": "vendor/supabase-js-LICENSE",
+    "sha256": "334dd6820e2eaeab2064e7c59001b810566728a28a41a7c1dbf69bbee17d0936",
+    "bytes": 1065
+  }
+}

@@ -1,11 +1,12 @@
 'use strict';
 
 // Change this value when any app-shell asset changes.
-const CACHE_NAME = 'messenger-b-shell-20261227-2';
-const ASSET_VERSION = '20261227.2';
+const CACHE_NAME = 'messenger-b-shell-20261227-3';
+const ASSET_VERSION = '20261227.3';
 const APP_SHELL = [
   '/',
   '/index.html',
+  '/vendor/supabase-js-2.121.0.js',
   '/styles.css?v=' + ASSET_VERSION,
   '/icons.js?v=' + ASSET_VERSION,
   '/config.js?v=' + ASSET_VERSION,
