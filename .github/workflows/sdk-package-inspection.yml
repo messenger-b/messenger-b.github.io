@@ -1,0 +1,35 @@
+name: Inspect pinned published SDK
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/sdk-package-inspection.yml'
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch and identify the published package without lifecycle scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          npm pack --ignore-scripts --json @supabase/supabase-js@2.121.0 > pack.json
+          python3 - <<'PY'
+          import json, pathlib, tarfile, hashlib, base64
+          info=json.load(open('pack.json'))[0]
+          assert info['version']=='2.121.0'
+          print('MB_NPM_INTEGRITY',info['integrity'])
+          with tarfile.open(info['filename']) as t:
+              names=t.getnames()
+              print('MB_UMD_FILES', [n for n in names if '/umd/' in n])
+              for label,name in [('sdk','package/dist/umd/supabase.js'),('license','package/LICENSE')]:
+                  b=t.extractfile(name).read()
+                  assert 0<len(b)<1000000
+                  encoded=base64.b64encode(b).decode()
+                  print('MB_VENDOR_FILE',label,hashlib.sha256(b).hexdigest(),len(b),len(encoded))
+                  for i in range(0,len(encoded),3072):
+                      print('MB_VENDOR_CHUNK',label,i//3072,encoded[i:i+3072])
+          PY
