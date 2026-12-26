@@ -3247,8 +3247,8 @@
       button.classList.toggle('active', active);
       button.setAttribute('aria-pressed', String(active));
     };
-    $('#pref-theme-group [data-theme-val]').forEach((b) => mark(b, b.dataset.themeVal === settings.theme));
-    $('#pref-accent-group [data-accent-val]').forEach((b) => mark(b, b.dataset.accentVal === settings.accent));
+    $$('#pref-theme-group [data-theme-val]').forEach((b) => mark(b, b.dataset.themeVal === settings.theme));
+    $$('#pref-accent-group [data-accent-val]').forEach((b) => mark(b, b.dataset.accentVal === settings.accent));
   }
 
   let settingsSaveQueue = Promise.resolve();

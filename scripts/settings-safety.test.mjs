@@ -107,3 +107,14 @@ test('password verification mismatch or stale account never performs a credentia
  answer=await c.changePasswordWithReauth({...config,fetcher:async(url,opts)=>{calls.push([url,opts.method]);if(url.includes('token?')){current=false;return new Response(JSON.stringify({access_token:'synthetic-token',user:{id:'alice'}}));}return new Response(null,{status:204});}});
  assert.equal(answer.status,401);assert.equal(calls.length,2);assert.ok(calls.every(x=>x[1]!=='PUT'));
 });
+
+test('theme and accent choices enumerate buttons, with accessible pressed state',()=>{
+ const make=(key,value)=>({dataset:{[key]:value},active:false,pressed:null,classList:{toggle(name,active){this.owner.active=active;}},setAttribute(name,value){if(name==='aria-pressed')this.pressed=value;}});
+ const theme=[make('themeVal','dark'),make('themeVal','light')],accent=[make('accentVal','blue'),make('accentVal','emerald')];
+ for(const item of [...theme,...accent])item.classList.owner=item;
+ const c={state:{settings:{theme:'light',accent:'emerald'}},$$:selector=>selector.includes('theme')?theme:accent};
+ vm.runInNewContext(slice(app,'  function syncSettingsChoiceButtons(','  let settingsSaveQueue'),c);
+ c.syncSettingsChoiceButtons();
+ assert.deepEqual(theme.map(x=>[x.active,x.pressed]),[[false,'false'],[true,'true']]);
+ assert.deepEqual(accent.map(x=>[x.active,x.pressed]),[[false,'false'],[true,'true']]);
+});
