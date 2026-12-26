@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261225.12" />
+  <link rel="stylesheet" href="/styles.css?v=20261227.1" />
 </head>
 <body>
   <div id="connection-banner" class="connection-banner hidden">
@@ -443,15 +443,16 @@
                 <button id="grade-clear" class="btn btn-ghost btn-sm">Очистить</button>
               </div>
               <div id="grade-list-view" class="grade-chips"></div>
-              <div id="grade-advice" class="muted small"></div>
+              <div id="grade-advice" class="muted small" aria-live="polite"></div>
+              <div id="grade-storage-status" class="muted small" role="status"></div>
             </div>
 
             <div class="widget-card">
               <div class="widget-head">
                 <h3 class="ico-title"><span data-ico="note" data-ico-size="17"></span> Быстрая заметка</h3>
-                <span class="muted small">Локально</span>
+                <span id="quick-notes-status" class="muted small" role="status">На этом устройстве</span>
               </div>
-              <textarea id="quick-notes-area" class="quick-notes-area" rows="4" placeholder="Формулы, идеи, список дел..."></textarea>
+              <textarea id="quick-notes-area" class="quick-notes-area" rows="4" aria-label="Быстрая заметка" placeholder="Формулы, идеи, список дел..."></textarea>
             </div>
           </div>
 
@@ -788,12 +789,12 @@
   <div id="msg-context-menu" class="context-menu hidden"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="/icons.js?v=20261225.12"></script>
-  <script src="/config.js?v=20261225.12"></script>
-  <script src="/fcm-bridge.js?v=20261225.12"></script>
-  <script src="/supabase-bridge.js?v=20261225.12"></script>
-  <script src="/homework-date.js?v=20261225.12"></script>
-  <script src="/message-grouping.js?v=20261225.12"></script>
-  <script src="/app.js?v=20261225.12"></script>
+  <script src="/icons.js?v=20261227.1"></script>
+  <script src="/config.js?v=20261227.1"></script>
+  <script src="/fcm-bridge.js?v=20261227.1"></script>
+  <script src="/supabase-bridge.js?v=20261227.1"></script>
+  <script src="/homework-date.js?v=20261227.1"></script>
+  <script src="/message-grouping.js?v=20261227.1"></script>
+  <script src="/app.js?v=20261227.1"></script>
 </body>
 </html>

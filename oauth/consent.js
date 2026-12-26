@@ -19,7 +19,9 @@ function renderScopes(scopeValue){
  for(const scope of scopes){const li=root.createElement('li');li.textContent=scope;list.append(li)}
 }
 function redirectSafely(value){
- const target=new URL(String(value||''));if(target.protocol!=='https:'&&target.hostname!=='localhost'&&target.hostname!=='127.0.0.1')throw new Error('Auth вернул небезопасный адрес перенаправления.');
+ const target=new URL(String(value||''));
+ const loopback=target.hostname==='localhost'||target.hostname==='127.0.0.1'||target.hostname==='[::1]';
+ if(target.username||target.password||!(target.protocol==='https:'||(target.protocol==='http:'&&loopback)))throw new Error('Auth вернул небезопасный адрес перенаправления.');
  location.assign(target.href);
 }
 async function loadAuthorization(){
@@ -45,8 +47,8 @@ async function continueAfterLogin(){
  show(logoutButton);hide(loginPanel);if(authorizationId){hide(grantsPanel);await loadAuthorization()}else{hide(consentPanel);await loadGrants();setStatus('Управление ранее выданными OAuth-доступами.')}
 }
 $('#login-form').addEventListener('submit',async e=>{e.preventDefault();loginButton.disabled=true;setStatus('Выполняется вход в Supabase Auth…');try{const {error}=await sb.auth.signInWithPassword({email:$('#email').value.trim(),password:$('#password').value});$('#password').value='';if(error)throw error;await continueAfterLogin()}catch(error){$('#password').value='';setStatus(error instanceof Error?error.message:'Не удалось войти.',true);show(loginPanel)}finally{loginButton.disabled=false}});
-approveButton.addEventListener('click',async()=>{approveButton.disabled=true;denyButton.disabled=true;try{await requireServiceAccount();const {data,error}=await sb.auth.oauth.approveAuthorization(authorizationId);if(error)throw error;redirectSafely(data.redirect_url)}catch(error){setStatus(error instanceof Error?error.message:'Не удалось подтвердить OAuth-доступ.',true);approveButton.disabled=false;denyButton.disabled=false}});
-denyButton.addEventListener('click',async()=>{approveButton.disabled=true;denyButton.disabled=true;try{await requireServiceAccount();const {data,error}=await sb.auth.oauth.denyAuthorization(authorizationId);if(error)throw error;redirectSafely(data.redirect_url)}catch(error){setStatus(error instanceof Error?error.message:'Не удалось отклонить OAuth-доступ.',true);approveButton.disabled=false;denyButton.disabled=false}});
+approveButton.addEventListener('click',async()=>{approveButton.disabled=true;denyButton.disabled=true;try{if(!await requireServiceAccount())throw new Error('Сессия истекла. Войдите повторно.');const {data,error}=await sb.auth.oauth.approveAuthorization(authorizationId);if(error)throw error;redirectSafely(data.redirect_url)}catch(error){setStatus(error instanceof Error?error.message:'Не удалось подтвердить OAuth-доступ.',true);approveButton.disabled=false;denyButton.disabled=false}});
+denyButton.addEventListener('click',async()=>{approveButton.disabled=true;denyButton.disabled=true;try{if(!await requireServiceAccount())throw new Error('Сессия истекла. Войдите повторно.');const {data,error}=await sb.auth.oauth.denyAuthorization(authorizationId);if(error)throw error;redirectSafely(data.redirect_url)}catch(error){setStatus(error instanceof Error?error.message:'Не удалось отклонить OAuth-доступ.',true);approveButton.disabled=false;denyButton.disabled=false}});
 logoutButton.addEventListener('click',async()=>{const {error}=await sb.auth.signOut({scope:'local'});if(error){setStatus(error.message,true);return}location.reload()});
 continueAfterLogin().catch(error=>{show(loginPanel);hide(consentPanel);hide(grantsPanel);setStatus(error instanceof Error?error.message:'Не удалось проверить сессию.',true)});
 })();

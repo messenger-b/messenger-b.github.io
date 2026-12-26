@@ -63,7 +63,7 @@ const fixture = [
   'const alice={id:"synthetic-alice",email:"alice@example.invalid",username:"alice",displayName:"Алиса Тест",role:"student",classId:1,className:"7Б",avatarColor:"#2AABEE",isOnline:true};',
   'const bob={id:"synthetic-bob",username:"bob",displayName:"Борис Тест",role:"student",classId:1,className:"7Б",avatarColor:"#805ad5",isOnline:true,canSeeLastSeen:true};',
   'const pair=new URLSearchParams(location.search).get("pair");',
-  'const user=pair==="bob"?bob:alice, peer=pair==="bob"?alice:bob;',
+  'const isBob=pair==="bob"||new URLSearchParams(location.search).get("widgetAccount")==="bob";const user=isBob?bob:alice, peer=isBob?alice:bob;',
   'const classes=[{id:1,name:"7Б"}];',
   'let settings={theme:"dark",accent:"blue",wallpaper:"tg-dots",fontSize:15,bubbleRadius:18,bubbleStyle:"classic",animationsEnabled:false,largeEmojis:true,compactMode:false,sendOnEnter:true,soundEnabled:false,desktopNotifications:false,hideNotifPreview:true,showLastSeen:"all",showTyping:true,allowDm:"all",allowGroupAdd:"class_friends",allowFriendRequests:"all",showReadReceipts:true,hasAppLockPin:new URLSearchParams(location.search).has("pin")};',
   'let chats=[{id:1,title:"Общий чат",type:"class",classId:1,canPost:true,canPin:true,memberCount:2,avatarColor:"#2AABEE",unreadCount:0,updatedAt:Date.now(),lastMessage:{id:1,content:"Тестовое сообщение",senderId:peer.id,createdAt:Date.now()}},{id:2,title:"Борис Тест",type:"dm",canPost:true,canPin:true,memberCount:2,otherUser:peer,unreadCount:2,updatedAt:Date.now()-1000}];',
@@ -80,7 +80,7 @@ const fixture = [
   'if(pairChannel)pairChannel.onmessage=event=>{if(!dropRealtime&&event.data?.message)deliver(event.data.message);};',
   'async function pairRequest(url,opts,method){const target=new URL("/__fixture_pair"+url.pathname.slice(4),location.origin);target.search=url.search;target.searchParams.set("actor",pair);const response=await native(target.href,opts);if(method==="POST"&&url.pathname.endsWith("/messages")&&response.ok){const data=await response.clone().json();pairChannel.postMessage({message:data.message});}return response;}',
 
-  'window.__cloudConnectRealtime=async(onEvent,onBanner)=>{listener=onEvent;onBanner(false);};',
+  'window.__cloudConnectRealtime=async(onEvent,onBanner)=>{listener=onEvent;window.__fixture.setRealtimeHealth=healthy=>onBanner(!healthy);onBanner(false);};',
   'window.__cloudDisconnectRealtime=async()=>{listener=null;};',
   'window.__cloudSendActivity=()=>{};',
   'window.fetch=async (input,opts={})=>{',
@@ -193,6 +193,32 @@ try{
   await wait('document.querySelector("#app-shell")&&!document.querySelector("#app-shell").classList.contains("hidden")&&document.querySelectorAll(".chat-item").length===2','desktop boot and chat list');
   await wait('document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")','desktop message history');
   await check('!document.querySelector("[data-section=alce],#section-alce")&&document.querySelector(".chat-item").tagName==="BUTTON"','desktop navigation without retired module');
+  await ev('localStorage.setItem("mb_grades","[2]");localStorage.setItem("mb_quick_notes","legacy fixture");true');
+  await click('.rail-btn[data-section=widgets]');
+  await click('.grade-btn[data-grade="5"]');
+  await fill('#quick-notes-area','Alice private fixture');
+  await check('localStorage.getItem("mb_grades:synthetic-alice")==="[5]"&&localStorage.getItem("mb_quick_notes:synthetic-alice")==="Alice private fixture"&&document.querySelector("[data-rm-grade]").tagName==="BUTTON"','account-scoped widgets and accessible grade removal');
+  await call('Page.navigate',{url:origin+'/?widgetAccount=bob'});
+  await wait('window.__fixture?.actor==="synthetic-bob"&&document.querySelectorAll(".chat-item").length===2&&!document.querySelector("#app-shell").classList.contains("hidden")','second widget account boot');
+  await click('.rail-btn[data-section=widgets]');
+  await check('document.querySelector("#quick-notes-area").value===""&&document.querySelectorAll("[data-rm-grade]").length===0','second account cannot read first account or legacy widgets');
+  await fill('#quick-notes-area','Bob private fixture');
+  await click('.grade-btn[data-grade="4"]');
+  await call('Page.navigate',{url:origin+'/'});
+  await wait('window.__fixture?.actor==="synthetic-alice"&&document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")&&!document.querySelector("#app-shell").classList.contains("hidden")','first widget account returns');
+  await click('.rail-btn[data-section=widgets]');
+  await check('document.querySelector("#quick-notes-area").value==="Alice private fixture"&&document.querySelector("[data-rm-grade]").textContent==="5"&&localStorage.getItem("mb_grades:synthetic-bob")==="[4]"&&localStorage.getItem("mb_quick_notes")==="legacy fixture"','widgets restored without touching legacy data');
+  await click('[data-rm-grade="0"]');
+  await check('document.activeElement.id==="grade-clear"&&localStorage.getItem("mb_grades:synthetic-alice")==="[]"','grade deletion preserves keyboard focus');
+  await click('.rail-btn[data-section=chats]');
+  await wait('document.querySelector("#messages-list").textContent.includes("Тестовое сообщение")','chat after widgets');
+  await wait('window.__fixture.stats.after.length>0&&typeof window.__fixture.setRealtimeHealth==="function"','incremental polling initialized');
+  await ev('window.__fixture.pollBaseline=window.__fixture.stats.after.length;true');
+  await sleep(2200);
+  await check('window.__fixture.stats.after.length-window.__fixture.pollBaseline<=1','healthy Realtime reduces incremental polling');
+  await ev('window.__fixture.pollBaseline=window.__fixture.stats.after.length;window.__fixture.setRealtimeHealth(false);true');
+  await until(()=>ev('window.__fixture.stats.after.length-window.__fixture.pollBaseline>=2'),'failed Realtime restores fast polling',3500);
+  await ev('window.__fixture.setRealtimeHealth(true);true');
   // Use real CDP input and an active emulated tab, not a document-only
   // synthetic key event. Confirm ordinary focus works before shortcut testing.
   await ev('document.querySelector("#chat-search-input").focus();true');
@@ -239,6 +265,10 @@ try{
   let minRatio=Infinity;
   for(const p of palette)for(const ratio of [contrast(p.bg,p.fg),contrast(p.hoverBg,p.hoverFg)]){minRatio=Math.min(minRatio,ratio);assert.ok(ratio>=4.5,p.theme+' '+p.accent+' contrast '+ratio);}
   console.log('BROWSER_PASS primary accent contrast '+palette.length*2+' combinations; minimum '+minRatio.toFixed(2)+':1');
+  const gradeColors=await ev('Array.from(document.querySelectorAll(".grade-btn"),el=>{const s=getComputedStyle(el);const hex=v=>"#"+v.match(/\\d+/g).slice(0,3).map(n=>Number(n).toString(16).padStart(2,"0")).join("");return {bg:hex(s.backgroundColor),fg:hex(s.color)};})');
+  assert.equal(gradeColors.length,4);
+  for(const p of gradeColors)assert.ok(contrast(p.bg,p.fg)>=4.5,'grade contrast '+p.bg);
+  console.log('BROWSER_PASS grade button contrast');
   await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await call('Page.navigate',{url:origin+'/?mobile=1'});
   await wait('document.querySelectorAll(".chat-item").length===2&&!document.querySelector("#app-shell").classList.contains("hidden")','mobile boot');
@@ -255,10 +285,12 @@ try{
   await check('document.querySelector("#app-shell").classList.contains("in-mobile-chat")','mobile chat resumes after polling suspension');
   await call('Page.navigate',{url:origin+'/?pin=1'});
   await wait('document.querySelector("#pin-lock-screen")&&!document.querySelector("#pin-lock-screen").classList.contains("hidden")','PIN lock screen');
+  await check('document.querySelector("#quick-notes-area").value===""&&document.querySelectorAll("[data-rm-grade]").length===0','locked page does not hydrate private widgets');
   await fill('#pin-unlock-input','1234');
   await click('#pin-unlock-form button[type=submit]');
   await wait('!document.querySelector("#app-shell").classList.contains("hidden")&&document.querySelectorAll(".chat-item").length===2','PIN unlock');
   await check('sessionStorage.getItem("mb_pin_unlocked")==="synthetic-alice"','PIN scoped to account');
+  await check('document.querySelector("#quick-notes-area").value==="Alice private fixture"','unlock restores own private widget');
   // Real browser stress journey. The second participant and the network are simulated.
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   await call('Page.navigate',{url:origin+'/?stress=1'});

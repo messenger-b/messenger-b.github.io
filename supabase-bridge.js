@@ -984,7 +984,7 @@
         const { error } = await sb.auth.signInWithPassword({ email, password: String(body.password || '') });
         if (error) {
           const msg = /email not confirmed/i.test(error.message)
-            ? 'Подтвердите email или отключите Confirm email в настройках Supabase Authentication'
+            ? 'Подтвердите электронную почту по ссылке из письма. Если письма нет, обратитесь к администратору.'
             : 'Неверная почта/логин или пароль';
           return jsonRes({ error: msg }, 401);
         }
